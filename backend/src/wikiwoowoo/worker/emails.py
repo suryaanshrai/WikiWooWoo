@@ -43,6 +43,10 @@ SendEmailFn = Callable[..., Awaitable[None]]
 
 def _is_permanent_smtp_error(exc: Exception) -> bool:
     """Return True for hard SMTP 5xx permanent rejections (no retry)."""
+    if isinstance(exc, aiosmtplib.SMTPAuthenticationError):
+        return False  # our login is wrong, not the mail: an operator can still fix it
+    if isinstance(exc, aiosmtplib.SMTPRecipientsRefused):
+        return all(500 <= int(r.code) < 600 for r in exc.recipients)
     if isinstance(exc, aiosmtplib.SMTPResponseException):
         return 500 <= int(exc.code) < 600
     return False
@@ -144,15 +148,14 @@ async def reclaim_stale_email_leases(conn: AsyncConnection[Any]) -> int:
     )
     rows = await cur.fetchall()
     for row in rows:
-        if row["status"] == "failed":
-            await conn.execute(
-                """
-                UPDATE notifications
-                SET status = 'failed', last_error = COALESCE(last_error, 'sending_lease_expired')
-                WHERE email_id = %s AND status IN ('pending_email', 'sending', 'pending_retry')
-                """,
-                (row["id"],),
-            )
+        await conn.execute(
+            """
+            UPDATE notifications
+            SET status = %s, last_error = COALESCE(last_error, 'sending_lease_expired')
+            WHERE email_id = %s AND status IN ('pending_email', 'sending', 'pending_retry')
+            """,
+            ("failed" if row["status"] == "failed" else "pending_retry", row["id"]),
+        )
     return len(rows)
 
 
@@ -193,6 +196,13 @@ async def claim_due_emails(
         (worker_id, lease_seconds, batch_size),
     )
     rows = await cur.fetchall()
+    await conn.execute(
+        """
+        UPDATE notifications SET status = 'sending'
+        WHERE email_id = ANY(%s) AND status IN ('pending_email', 'pending_retry')
+        """,
+        ([r["id"] for r in rows],),
+    )
     return [dict(r) for r in rows]
 
 
@@ -204,14 +214,20 @@ async def dispatch_email_batch(
     batch_size: int = 10,
     send_fn: SendEmailFn | None = None,
 ) -> dict[str, int]:
-    """Reclaim stale leases, claim due emails, deliver via SMTP, and settle state."""
+    """Reclaim stale leases, then claim, send and settle up to ``batch_size`` due emails.
+
+    One at a time: a lease is 60 s and one send may take 30 s, so a claimed batch could run out
+    of its leases and be sent again by another worker.
+    """
     sender = send_fn or default_send_smtp
     reclaimed = await reclaim_stale_email_leases(conn)
-    claimed = await claim_due_emails(conn, worker_id=worker_id, batch_size=batch_size)
-    await conn.commit()
-
     stats = {"reclaimed": reclaimed, "sent": 0, "retry_wait": 0, "failed": 0}
-    for row in claimed:
+    for _ in range(batch_size):
+        claimed = await claim_due_emails(conn, worker_id=worker_id, batch_size=1)
+        await conn.commit()
+        if not claimed:
+            break
+        row = claimed[0]
         email_id: uuid.UUID = row["id"]
         kind = str(row["kind"])
         attempts = int(row["attempts"])
@@ -428,6 +444,8 @@ class EmailDispatcher:
     async def stop(self) -> None:
         self._stop_event.set()
         if self._task is not None:
+            # A mail the server already accepted would be sent again if we cut it off here.
+            await asyncio.wait({self._task}, timeout=SMTP_OPERATION_TIMEOUT_SECONDS)
             self._task.cancel()
             try:
                 await self._task
@@ -441,13 +459,16 @@ class EmailDispatcher:
                 conn,
                 self._settings,
                 worker_id=self._worker_id,
+                batch_size=1,
                 send_fn=self._send_fn,
             )
 
     async def _run_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
-                await self.run_once()
+                stats = await self.run_once()
+                if stats["sent"] + stats["retry_wait"] + stats["failed"] > 0:
+                    continue  # more may be waiting
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

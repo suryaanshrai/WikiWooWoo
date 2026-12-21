@@ -275,7 +275,12 @@ async def ack_notification(
             SET status = 'sent',
                 last_error = 'superseded_by_browser_ack',
                 sent_at = COALESCE(sent_at, now())
-            WHERE id = %s AND status = 'queued'
+            WHERE id = (
+                -- Never wait here: the mail worker locks these two rows in the other order.
+                SELECT id FROM outbound_emails
+                WHERE id = %s AND status = 'queued'
+                FOR UPDATE SKIP LOCKED
+            )
             """,
             (prev["email_id"],),
         )

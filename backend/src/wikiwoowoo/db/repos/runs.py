@@ -1222,6 +1222,61 @@ async def _announce_end(
     await conn.execute("SELECT pg_notify('wk_queue', %s)", (str(run_id),))
 
 
+async def _cancel_waiting(
+    conn: AsyncConnection[Any],
+    run: dict[str, Any],
+    *,
+    end_reason: Literal["user_cancelled", "operator_cancelled"],
+) -> None:
+    """Transitions T8/T10a: end a queued or paused run whose row the caller has locked."""
+    run_id: uuid.UUID = run["id"]
+    await conn.execute(
+        "UPDATE clarifications SET status = 'cancelled' WHERE run_id = %s AND status = 'open'",
+        (run_id,),
+    )
+    await conn.execute(
+        """
+        UPDATE runs
+        SET status = 'cancelled',
+            end_reason = %s,
+            phase = NULL,
+            queued_reason = NULL,
+            finished_at = now(),
+            cancel_requested_at = COALESCE(cancel_requested_at, now())
+        WHERE id = %s AND status = %s
+        """,
+        (end_reason, run_id, run["status"]),
+    )
+    if run["status"] == "awaiting_clarification":
+        await delete_checkpoint_thread(conn, run_id)
+    await _announce_end(
+        conn,
+        run_id=run_id,
+        run=run,
+        status="cancelled",
+        end_reason=end_reason,
+        event_key="run:cancelled",
+        event_type="run.cancelled",
+    )
+
+
+async def cancel_waiting_runs_of_disabled_users(conn: AsyncConnection[Any]) -> int:
+    """Leader 10s job: a disabled user's queued and paused runs end (state-machine.md 8)."""
+    cur = await conn.execute(
+        """
+        SELECT r.id, r.user_id, r.chat_id, r.question, r.status
+        FROM runs r
+        JOIN users u ON u.id = r.user_id
+        WHERE u.status = 'disabled' AND r.status IN ('queued', 'awaiting_clarification')
+        FOR UPDATE OF r SKIP LOCKED
+        """
+    )
+    rows = await cur.fetchall()
+    for row in rows:
+        await _cancel_waiting(conn, row, end_reason="operator_cancelled")
+    return len(rows)
+
+
 async def cancel_run(
     conn: AsyncConnection[Any],
     ctx: UserContext,
@@ -1259,41 +1314,7 @@ async def cancel_run(
         )
 
     if status in ("queued", "awaiting_clarification"):
-        if status == "awaiting_clarification":
-            await conn.execute(
-                """
-                UPDATE clarifications
-                SET status = 'cancelled'
-                WHERE run_id = %s AND status = 'open'
-                """,
-                (run_id,),
-            )
-        await conn.execute(
-            """
-            UPDATE runs
-            SET status = 'cancelled',
-                end_reason = 'user_cancelled',
-                phase = NULL,
-                queued_reason = NULL,
-                finished_at = now(),
-                lease_owner = NULL,
-                lease_expires_at = NULL,
-                cancel_requested_at = COALESCE(cancel_requested_at, now())
-            WHERE id = %s AND status = %s
-            """,
-            (run_id, status),
-        )
-        if status == "awaiting_clarification":
-            await delete_checkpoint_thread(conn, run_id)
-        await _announce_end(
-            conn,
-            run_id=run_id,
-            run=row,
-            status="cancelled",
-            end_reason="user_cancelled",
-            event_key="run:cancelled",
-            event_type="run.cancelled",
-        )
+        await _cancel_waiting(conn, row, end_reason="user_cancelled")
         return {"run_id": run_id, "status": "cancelled", "end_reason": "user_cancelled"}, 200
 
     # status == 'running': request cooperative cancel (T9)

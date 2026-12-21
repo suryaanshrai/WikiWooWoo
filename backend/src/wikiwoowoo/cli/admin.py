@@ -355,6 +355,7 @@ def outbox_retry_failed(
                 """
                 UPDATE outbound_emails
                 SET status = 'queued',
+                    attempts = 0,
                     next_attempt_at = now(),
                     lease_owner = NULL,
                     lease_expires_at = NULL
@@ -362,6 +363,11 @@ def outbox_retry_failed(
                 RETURNING id
                 """
             ).fetchall()
+            conn.execute(
+                "UPDATE notifications SET status = 'pending_retry'"
+                " WHERE status = 'failed' AND email_id = ANY(%s)",
+                ([r["id"] for r in rows],),
+            )
             record_audit(
                 conn,
                 command="outbox retry-failed",

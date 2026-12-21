@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import UTC, date, datetime
 from typing import Any
@@ -39,6 +40,7 @@ logger = structlog.get_logger(__name__)
 
 # Session-level advisory lock key (noted in docs/spec/PROGRESS.md; §20.10).
 LEADER_LOCK_KEY = 7002
+_PRUNE_BATCH = 200
 
 
 class MaintenanceLeader:
@@ -131,12 +133,15 @@ class MaintenanceLeader:
             max_attempts=runs_repo.MAX_RUN_ATTEMPTS,
             browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS,
         )
+        await runs_repo.cancel_waiting_runs_of_disabled_users(conn)
+        await conn.commit()  # freed slots must not depend on the sweeps below
         timed_out = await runs_repo.sweep_rel5_timeouts(
             conn,
             fast_max_seconds=self._settings.RUN_MAX_ACTIVE_SECONDS_FAST,
             detailed_max_seconds=self._settings.RUN_MAX_ACTIVE_SECONDS_DETAILED,
             browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS,
         )
+        await conn.commit()
         orphaned = await ledger_repo.sweep_orphaned_reservations(
             conn,
             older_than_seconds=120,
@@ -197,9 +202,13 @@ class MaintenanceLeader:
             conn,
             browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS,
         )
+        # Mail and webhooks below are slow: hold no locks or open transaction during them.
+        await conn.commit()
         stalled = await self._check_outbox_stalled(conn)
         try:
-            await self._notifier.notify(await evaluate_alerts(conn, self._settings))
+            alerts = await evaluate_alerts(conn, self._settings)
+            await conn.commit()
+            await self._notifier.notify(alerts)
         except Exception as exc:  # alerting must never break maintenance
             logger.warning("alert_evaluator_failed", error=type(exc).__name__)
         await ping_heartbeat(self._settings.HEARTBEAT_URL)
@@ -216,6 +225,7 @@ class MaintenanceLeader:
             """
         )
         row = await cur.fetchone()
+        await conn.commit()
         stalled_count = int(row["cnt"]) if row else 0
         if stalled_count <= 0:
             return False
@@ -258,27 +268,46 @@ class MaintenanceLeader:
         return True
 
     async def run_daily_maintenance(self, conn: AsyncConnection[Any]) -> dict[str, int]:
-        """Run 7d TTL article purge (batch 100) and 30d checkpoint/ledger retention prune."""
+        """Purge expired articles, old checkpoints and ledger results, and old auth rows."""
         purged_count = await purge_expired_articles(self._pool, batch_size=100)
-        days = self._settings.CHECKPOINT_RETENTION_DAYS
-        old_cur = await conn.execute(
-            """
-            SELECT id FROM runs
-            WHERE status IN ('completed', 'completed_with_gaps', 'failed', 'cancelled')
-              AND finished_at < now() - make_interval(days => %s)
-            LIMIT 200
-            """,
-            (days,),
-        )
-        old_rows = await old_cur.fetchall()
         pruned = 0
-        for row in old_rows:
-            await runs_repo.delete_checkpoint_thread(conn, row["id"])
-            await conn.execute(
-                "UPDATE budget_ledger SET result = NULL WHERE run_id = %s AND result IS NOT NULL",
-                (row["id"],),
+        while True:
+            # Only runs that still hold data, or the same pruned runs would fill every batch.
+            old_cur = await conn.execute(
+                """
+                SELECT r.id FROM runs r
+                WHERE r.status IN ('completed', 'completed_with_gaps', 'failed', 'cancelled')
+                  AND r.finished_at < now() - make_interval(days => %s)
+                  AND (
+                      EXISTS (SELECT 1 FROM checkpoints c WHERE c.thread_id = r.id::text)
+                      OR EXISTS (
+                          SELECT 1 FROM budget_ledger b
+                          WHERE b.run_id = r.id AND b.result IS NOT NULL
+                      )
+                  )
+                LIMIT %s
+                """,
+                (self._settings.CHECKPOINT_RETENTION_DAYS, _PRUNE_BATCH),
             )
-            pruned += 1
+            old_rows = await old_cur.fetchall()
+            for row in old_rows:
+                await runs_repo.delete_checkpoint_thread(conn, row["id"])
+                await conn.execute(
+                    "UPDATE budget_ledger SET result = NULL"
+                    " WHERE run_id = %s AND result IS NOT NULL",
+                    (row["id"],),
+                )
+            await conn.commit()
+            pruned += len(old_rows)
+            if len(old_rows) < _PRUNE_BATCH:
+                break
+        for sql in (  # database-ops.md 4: auth and rate cleanup
+            "DELETE FROM email_verifications WHERE created_at < now() - interval '7 days'",
+            "DELETE FROM password_resets WHERE created_at < now() - interval '7 days'",
+            "DELETE FROM auth_sessions WHERE expires_at < now() - interval '30 days'",
+            "DELETE FROM rate_counters WHERE window_start < now() - interval '2 days'",
+        ):
+            await conn.execute(sql)
         wk_maintenance_job_last_success_timestamp.labels(job="daily_purge").set(time.time())
         return {"purged_articles": purged_count, "pruned_runs": pruned}
 
@@ -304,7 +333,7 @@ class MaintenanceLeader:
                     self._is_leader = True
                     backoff = 1.0
                     logger.info("maintenance_leader_elected", lock_key=LEADER_LOCK_KEY)
-                    await self._run_elected_schedule()
+                    await self._run_elected_schedule(lock_conn)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -316,46 +345,53 @@ class MaintenanceLeader:
             finally:
                 self._is_leader = False
 
-    async def _run_elected_schedule(self) -> None:
+    async def _run_job(self, job: Callable[[AsyncConnection[Any]], Awaitable[Any]]) -> bool:
+        """Run one job in its own transaction; a failing job must not stop the others."""
+        try:
+            async with self._pool.connection() as conn:
+                await job(conn)
+                await conn.commit()
+        except Exception as exc:
+            logger.exception(
+                "maintenance_job_failed",
+                job=getattr(job, "__name__", "job"),
+                error=type(exc).__name__,
+            )
+            return False
+        return True
+
+    async def _run_elected_schedule(self, lock_conn: psycopg.AsyncConnection[Any]) -> None:
         t5 = t10 = t15 = t60 = 0.0
         while not self._stop_event.is_set():
+            # The lock lives as long as this connection. If it is gone, so is our election.
+            await lock_conn.execute("SELECT 1")
             now = time.monotonic()
             now_utc = datetime.now(UTC)
 
             if now - t5 >= 5.0:
                 t5 = now
-                async with self._pool.connection() as conn:
-                    await self.run_5s_jobs(conn)
-                    await conn.commit()
+                await self._run_job(self.run_5s_jobs)
 
             if now - t10 >= 10.0:
                 t10 = now
-                async with self._pool.connection() as conn:
-                    await self.run_10s_jobs(conn)
-                    await conn.commit()
+                await self._run_job(self.run_10s_jobs)
 
             if now - t15 >= 15.0:
                 t15 = now
-                async with self._pool.connection() as conn:
-                    await self.run_15s_gauges(conn)
-                    await conn.commit()
+                await self._run_job(self.run_15s_gauges)
+
+            if self._last_rollover_day != now_utc.date():
+                await self._run_job(self.run_midnight_rollover)
 
             if now - t60 >= 60.0:
                 t60 = now
-                async with self._pool.connection() as conn:
-                    await self.run_60s_jobs(conn)
-                    await conn.commit()
-
-            if self._last_rollover_day != now_utc.date():
-                async with self._pool.connection() as conn:
-                    await self.run_midnight_rollover(conn)
-                    await conn.commit()
-
-            if now_utc.hour >= 3 and self._last_daily_purge_day != now_utc.date():
-                self._last_daily_purge_day = now_utc.date()
-                async with self._pool.connection() as conn:
-                    await self.run_daily_maintenance(conn)
-                    await conn.commit()
+                await self._run_job(self.run_60s_jobs)
+                if (
+                    now_utc.hour >= 3
+                    and self._last_daily_purge_day != now_utc.date()
+                    and await self._run_job(self.run_daily_maintenance)
+                ):
+                    self._last_daily_purge_day = now_utc.date()
 
             with suppress(TimeoutError):
                 await asyncio.wait_for(self._stop_event.wait(), timeout=1.0)
