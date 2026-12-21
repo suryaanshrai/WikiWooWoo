@@ -28,7 +28,7 @@ Read slices with offset = L-number.
   - L196 Open questions (environment / operator inputs needed before deploy)
   - L206 Decisions needed
 
-## `decisions-log.md` (116 lines)
+## `decisions-log.md` (117 lines)
 - L5 2026-12-21: planning session
 - L30 2026-12-21: FRD open questions
 - L41 2026-12-21: checkpoint 1 (wave 1: design review, LangGraph, sources)

@@ -41,6 +41,8 @@ Precedence: `00-frd/decisions-log.md` (D-01..D-78, later wins) > `00-frd/consist
 
 
 ## 20. Gaps & TBDs
+
+C-1..C-7 resolved: recommended option for each (decisions-log D-79).
 1. **C-1 (`WIKIMEDIA_RATE_PER_MIN`):** 150(D-40, rec.) vs 120(`09-sources/`).
 2. **C-2 (UA env var):** `WIKIMEDIA_USER_AGENT_CONTACT`(rec.) vs `WIKIMEDIA_USER_AGENT`(`07-deployment/`).
 3. **C-3 (`/v1/_selftest/stream` ticks):** 0/2/4s(`reverse-proxy.md`, rec.) vs 250ms(`api-contracts.md`).

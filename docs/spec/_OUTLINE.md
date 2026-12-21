@@ -34,7 +34,7 @@ Read slices with offset = L-number.
 - L5 17. Observability
 - L13 18. Testing & Evals
 
-## `README.md` (53 lines)
+## `README.md` (55 lines)
 - L15 Spec files per milestone
 - L31 19. Build Milestones (M0..M8)
 - L43 20. Gaps & TBDs
