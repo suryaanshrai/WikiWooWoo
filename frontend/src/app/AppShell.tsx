@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { usePublicConfig } from '../features/auth/Turnstile'
 import { get, patch, post } from '../lib/api/client'
 import { logout, useAuth } from '../lib/auth/authStore'
 import type { ChatSummary, Me } from '../lib/types'
@@ -103,11 +104,12 @@ function Banners() {
   const online = useOnline()
   const { data: me } = useQuery({ queryKey: ['me'], queryFn: () => get<Me>('/v1/me') })
   const [sent, setSent] = useState(false)
+  const { email_verification } = usePublicConfig()
   const resend = () =>
     post('/v1/auth/verify/resend').then(() => setSent(true)).catch((e) => toastError('Couldn’t resend the link', e))
   return (
     <>
-      {user && !user.email_verified && (
+      {email_verification && user && !user.email_verified && (
         <div className="banner" role="status">
           Verify your email to start research.
           <button className="btn" disabled={sent} onClick={() => void resend()}>{sent ? 'Sent' : 'Resend link'}</button>

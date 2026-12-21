@@ -55,7 +55,11 @@ async def test_spa_fallback_and_public_config(
             assert (await c.get("/v1/nope")).status_code == 404
             assert "spa" in (await c.get("/%2e%2e/secret.txt")).text  # no traversal
             cfg = (await c.get("/v1/config")).json()
-            assert cfg == {"turnstile_site_key": "site-key-1", "registration_mode": "open"}
+            assert cfg == {
+                "turnstile_site_key": "site-key-1",
+                "registration_mode": "open",
+                "email_verification": True,
+            }
 
 
 @pytest.mark.asyncio

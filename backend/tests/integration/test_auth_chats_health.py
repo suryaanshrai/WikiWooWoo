@@ -27,7 +27,9 @@ BASE_URL = "https://research.example.com"
 CSRF_HEADERS = {"X-WK-CSRF": "1", "Origin": BASE_URL}
 
 
-def _make_settings(db_url: str, *, captcha_enabled: bool = True) -> Settings:
+def _make_settings(
+    db_url: str, *, captcha_enabled: bool = True, email_verification: bool = True
+) -> Settings:
     return Settings(
         PUBLIC_BASE_URL=BASE_URL,
         GLOBAL_DAILY_SPEND_CAP_USD=Decimal("10.00"),
@@ -37,6 +39,7 @@ def _make_settings(db_url: str, *, captcha_enabled: bool = True) -> Settings:
         SMTP_FROM="noreply@wikiwoowoo.test",
         SMTP_TLS_MODE="none",
         CAPTCHA_ENABLED=captcha_enabled,
+        EMAIL_VERIFICATION_ENABLED=email_verification,
         TAVILY_FALLBACK_ENABLED=False,
         LANGFUSE_ENABLED=False,
         FORWARDED_ALLOW_IPS="127.0.0.1,172.30.0.1,testclient",
@@ -613,3 +616,32 @@ async def test_healthz_readyz_and_csp_headers(
     unauth = await client.get("/v1/me")
     assert unauth.status_code == 401
     assert unauth.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.integration
+async def test_verification_disabled_registers_active_user(
+    test_db_url: str, db_conn: psycopg.Connection[dict[str, object]]
+) -> None:
+    settings = _make_settings(test_db_url, captcha_enabled=False, email_verification=False)
+    app = create_app(settings)
+    creds = {"email": "noverify@example.com", "password": "valid-password-12345"}
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+            reg = await client.post("/v1/auth/register", json=creds)
+            assert reg.status_code == 202, reg.text
+            login = await client.post("/v1/auth/login", json=creds)
+            assert login.status_code == 200, login.text
+            token = login.json()["access_token"]
+            # Verified-only endpoint works straight away.
+            made = await client.post(
+                "/v1/tokens",
+                json={"name": "cli", "scopes": ["runs:read"]},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert made.status_code == 201, made.text
+
+    user = db_conn.execute("SELECT status, email_verified_at FROM users").fetchone()
+    # Never recorded as verified, so re-enabling the flag gates this account again.
+    assert user == {"status": "active", "email_verified_at": None}
+    assert db_conn.execute("SELECT count(*) AS n FROM outbound_emails").fetchone() == {"n": 0}

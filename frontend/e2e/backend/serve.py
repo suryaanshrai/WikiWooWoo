@@ -30,7 +30,7 @@ from wikiwoowoo.worker.runner import RunExecutionContext, RunWorker
 ADMIN = os.environ.get(
     "WK_E2E_ADMIN_URL", "postgresql://wk_dev:wk_dev_password@127.0.0.1:5432/wikiwoowoo"
 )
-DB = "wikiwoowoo_e2e"
+DB = os.environ.get("WK_E2E_DB", "wikiwoowoo_e2e")
 DB_URL = urlunparse(urlparse(ADMIN)._replace(path=f"/{DB}"))
 PORT = int(os.environ.get("WK_E2E_API_PORT", "18080"))
 PUBLIC = os.environ.get("WK_E2E_PUBLIC_URL", "http://localhost:5173")

@@ -1,28 +1,31 @@
 import { useEffect, useRef, useState } from 'react'
 
 const ENV_KEY = (import.meta.env.VITE_TURNSTILE_SITE_KEY as string | undefined) ?? ''
-let keyPromise: Promise<string> | undefined
+interface PublicConfig { turnstile_site_key: string; email_verification: boolean }
+const FALLBACK: PublicConfig = { turnstile_site_key: ENV_KEY, email_verification: false }
+let configPromise: Promise<PublicConfig> | undefined
 
-/** Site key from GET /v1/config, falling back to the build-time VITE_TURNSTILE_SITE_KEY. */
-function loadSiteKey(): Promise<string> {
-  keyPromise ??= fetch('/v1/config')
+/** GET /v1/config once, falling back to build-time defaults. */
+export function loadConfig(): Promise<PublicConfig> {
+  configPromise ??= fetch('/v1/config')
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error('config'))))
-    .then((c: { turnstile_site_key?: string }) => c.turnstile_site_key ?? '')
-    .catch(() => ENV_KEY)
-  return keyPromise
+    .catch(() => FALLBACK)
+  return configPromise
 }
 
-export function useSiteKey(): string {
-  const [key, setKey] = useState(ENV_KEY)
+export function usePublicConfig(): PublicConfig {
+  const [config, setConfig] = useState(FALLBACK)
   useEffect(() => {
     let live = true
-    void loadSiteKey().then((k) => live && setKey(k))
+    void loadConfig().then((c) => live && setConfig(c))
     return () => {
       live = false
     }
   }, [])
-  return key
+  return config
 }
+
+export const useSiteKey = () => usePublicConfig().turnstile_site_key
 
 declare global {
   interface Window {

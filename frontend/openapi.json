@@ -1180,7 +1180,7 @@
      "config"
     ],
     "summary": "Public Config",
-    "description": "Turnstile site key (empty when captcha is disabled) and registration mode.",
+    "description": "Turnstile site key (empty when captcha is disabled) registration mode, email verification flag.",
     "operationId": "public_config_v1_config_get",
     "responses": {
      "200": {
@@ -2078,12 +2078,17 @@
      "registration_mode": {
       "type": "string",
       "title": "Registration Mode"
+     },
+     "email_verification": {
+      "type": "boolean",
+      "title": "Email Verification"
      }
     },
     "type": "object",
     "required": [
      "turnstile_site_key",
-     "registration_mode"
+     "registration_mode",
+     "email_verification"
     ],
     "title": "PublicConfig"
    },

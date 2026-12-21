@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router'
 import { api, post, ApiError } from '../../lib/api/client'
 import { setSession } from '../../lib/auth/authStore'
 import { Icon, Wordmark } from '../../app/Icon'
-import { Turnstile, useSiteKey } from './Turnstile'
+import { Turnstile, loadConfig, useSiteKey } from './Turnstile'
 
 /** The signature in miniature: a claim, the thread, and the sentence that proves it. Decoration only. */
 const Specimen = () => (
@@ -56,6 +56,11 @@ function Field({ label, type, ...p }: { label: string } & React.InputHTMLAttribu
   )
 }
 
+async function signIn(email: string, password: string) {
+  const r = await post<{ access_token: string; expires_in: number; user: never }>('/v1/auth/login', { email, password })
+  setSession(r.access_token, r.expires_in, r.user)
+}
+
 function useSubmit(fn: () => Promise<void>) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -83,8 +88,7 @@ export function Login() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const { error, busy, submit } = useSubmit(async () => {
-    const r = await post<{ access_token: string; expires_in: number; user: never }>('/v1/auth/login', { email, password })
-    setSession(r.access_token, r.expires_in, r.user)
+    await signIn(email, password)
     const next = sp.get('next')
     nav(next && next.startsWith('/') && !next.startsWith('//') ? next : '/', { replace: true })
   })
@@ -102,6 +106,7 @@ export function Login() {
 }
 
 export function Register() {
+  const nav = useNavigate()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [name, setName] = useState('')
@@ -111,7 +116,9 @@ export function Register() {
   const siteKey = useSiteKey()
   const { error, busy, submit } = useSubmit(async () => {
     await post('/v1/auth/register', { email, password, display_name: name || undefined, turnstile_token: token })
-    setSent(true)
+    if ((await loadConfig()).email_verification) return setSent(true)
+    await signIn(email, password)
+    nav('/', { replace: true })
   })
   if (sent)
     return (

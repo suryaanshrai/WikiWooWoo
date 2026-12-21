@@ -287,6 +287,7 @@ async def escalate_due_browser_notifications(
     conn: AsyncConnection[Any],
     *,
     public_base_url: str,
+    require_verified_email: bool,
     include_answer_summary: bool = True,
     batch_size: int = 50,
 ) -> int:
@@ -312,7 +313,9 @@ async def escalate_due_browser_notifications(
     escalated = 0
     for row in rows:
         notif_id: uuid.UUID = row["id"]
-        if row["user_status"] != "active" or row["email_verified_at"] is None:
+        if row["user_status"] == "disabled" or (
+            require_verified_email and row["email_verified_at"] is None
+        ):
             await conn.execute(
                 "UPDATE notifications SET status = 'skipped' WHERE id = %s",
                 (notif_id,),

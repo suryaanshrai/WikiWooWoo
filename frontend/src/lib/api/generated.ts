@@ -444,7 +444,7 @@ export interface paths {
         };
         /**
          * Public Config
-         * @description Turnstile site key (empty when captcha is disabled) and registration mode.
+         * @description Turnstile site key (empty when captcha is disabled) registration mode, email verification flag.
          */
         get: operations["public_config_v1_config_get"];
         put?: never;
@@ -788,6 +788,8 @@ export interface components {
             turnstile_site_key: string;
             /** Registration Mode */
             registration_mode: string;
+            /** Email Verification */
+            email_verification: boolean;
         };
         /** QuotaInfo */
         QuotaInfo: {

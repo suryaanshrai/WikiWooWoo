@@ -198,7 +198,7 @@ async def require_verified_user(
     if user["status"] == "disabled":
         state.revocation_cache.mark_user_disabled(ctx.user_id)
         raise ForbiddenError("This account has been disabled.", code="account_disabled")
-    if user["status"] == "unverified" or user.get("email_verified_at") is None:
+    if state.settings.EMAIL_VERIFICATION_ENABLED and user.get("email_verified_at") is None:
         raise ForbiddenError(
             "Please verify your email address before performing this action.",
             code="email_unverified",
