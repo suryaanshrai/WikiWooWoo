@@ -34,6 +34,7 @@ Multi-user web service: user asks a question, agent searches English Wikipedia (
 - Escalate Helium to Neon after 2 failed attempts on the same task (tests still red). Never start at Neon for mechanical work.
 - Always `-high` effort: small models gain most from extra effort, and it is cheaper than moving up a tier. Avoid `xhigh`. Carbon and Orchestrator are unused.
 - One milestone (or smaller) per run. Prompt = `docs/spec/README.md` milestone row + its spec files + its "Read:" pointers + "tests must pass" + "write only in <dirs>". Main session commits after checking the diff and tests.
+- Fallback when agy Gemini 5-hour quota is under ~5%: Claude Code subagent (`Agent`, `general-purpose`, `model: sonnet`), one at a time, same milestone prompt. Not Claude models inside agy (separate tiny pool).
 - Helium is Google's default model; keep checking `agy usage` deltas per milestone and update this table if costs change.
 
 ## Decided stack
