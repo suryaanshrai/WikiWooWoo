@@ -13,7 +13,7 @@ presets:
     stages:
       analyze:
         max_input_tokens: 3000
-        max_output_tokens: 600
+        max_output_tokens: 1000
         timeout_seconds: 20
         prompt_cache: false
         chain:
@@ -22,7 +22,7 @@ presets:
           - "google_genai:gemini-3.1-flash-lite"
       write:
         max_input_tokens: 14000
-        max_output_tokens: 1800
+        max_output_tokens: 4000
         timeout_seconds: 90
         prompt_cache: false
         chain:
@@ -31,7 +31,7 @@ presets:
           - "google_genai:gemini-4-hydrogen"
       light_judge:
         max_input_tokens: 8000
-        max_output_tokens: 600
+        max_output_tokens: 1500
         timeout_seconds: 30
         prompt_cache: false
         chain:
@@ -44,7 +44,7 @@ presets:
     stages:
       analyze:
         max_input_tokens: 4000
-        max_output_tokens: 600
+        max_output_tokens: 1000
         timeout_seconds: 20
         prompt_cache: false
         chain:
@@ -80,7 +80,7 @@ presets:
           - "google_genai:gemini-3.1-flash-lite"
       write:
         max_input_tokens: 16000
-        max_output_tokens: 4000
+        max_output_tokens: 8000
         timeout_seconds: 90
         prompt_cache: true
         chain:
@@ -89,7 +89,7 @@ presets:
           - "google_genai:gemini-4-hydrogen"
       judge:
         max_input_tokens: 9000
-        max_output_tokens: 1800
+        max_output_tokens: 4000
         timeout_seconds: 30
         prompt_cache: false
         chain:
@@ -98,7 +98,7 @@ presets:
           - "google_genai:gemini-3.1-flash-lite"
       rewrite:
         max_input_tokens: 16000
-        max_output_tokens: 4000
+        max_output_tokens: 8000
         timeout_seconds: 90
         prompt_cache: false
         chain:

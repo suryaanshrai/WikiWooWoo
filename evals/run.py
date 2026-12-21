@@ -36,9 +36,9 @@ from evals.smoke_fixtures import (
     ScriptedSmokeWikimedia,
     build_smoke_fixtures,
 )
-from wikiwoowoo.agent.runner import AgentRunner
+from wikiwoowoo.agent.runner import AgentRunner, build_default_agent_runner
 from wikiwoowoo.agent.tools import AgentDeps
-from wikiwoowoo.core.config import Settings
+from wikiwoowoo.core.config import Settings, load_settings
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.pools import (
@@ -246,6 +246,7 @@ async def _execute_job(
     report_dir: Path,
     record: bool,
     smoke_fixtures: dict[str, Any],
+    db_url: str = "",
 ) -> dict[str, Any]:
     await _reset_eval_tables(app_pool)
     case_id = str(case["id"])
@@ -259,7 +260,8 @@ async def _execute_job(
     cassette_mode = "record" if record else "replay"
     store = CassetteStore(root=cassettes_dir, mode=cassette_mode)
 
-    if net_mode == "offline" or record:
+    live_wiki: Any = None
+    if net_mode == "offline":
         fx = smoke_fixtures.get(case_id)
         if record and fx is None:
             msg = f"No scripted smoke fixture defined for case {case_id}"
@@ -284,31 +286,32 @@ async def _execute_job(
             backend=DeterministicFakeEmbeddings(),
             usage_recorder=None,
         )
-    else:
-        msg = (
-            "Live eval execution requires configured provider/Wikimedia keys "
-            "(run with --offline or use recorded cassettes)."
+        pipeline = IngestionPipeline(
+            pool=app_pool,
+            wikimedia=wiki,
+            embeddings=embeddings,
         )
-        raise RuntimeError(msg)
-
-    pipeline = IngestionPipeline(
-        pool=app_pool,
-        wikimedia=wiki,
-        embeddings=embeddings,
-    )
-    retriever = HybridRrfRetriever(embeddings)
-    deps = AgentDeps(
-        pool=app_pool,
-        wikimedia=wiki,
-        ingestion=pipeline,
-        embeddings=embeddings,
-        retriever_fast=retriever,
-        retriever_detailed=retriever,
-        gateway=gateway,
-        settings=settings,
-    )
-    checkpointer = AsyncPostgresSaver(cp_pool)
-    runner = AgentRunner(deps, checkpointer=checkpointer)
+        retriever = HybridRrfRetriever(embeddings)
+        deps = AgentDeps(
+            pool=app_pool,
+            wikimedia=wiki,
+            ingestion=pipeline,
+            embeddings=embeddings,
+            retriever_fast=retriever,
+            retriever_detailed=retriever,
+            gateway=gateway,
+            settings=settings,
+        )
+        checkpointer = AsyncPostgresSaver(cp_pool)
+        runner = AgentRunner(deps, checkpointer=checkpointer)
+    else:
+        # Live: real Wikimedia, model gateway and embeddings (keys from WK_SECRETS_DIR).
+        # shortcut: live runs are not recorded to cassettes and skip failure-injection
+        # preconditions; add a recording wrapper when live regression replay is needed.
+        runner, live_wiki = build_default_agent_runner(
+            app_pool=app_pool, cp_pool=cp_pool, db_url=db_url, settings=settings
+        )
+        pipeline = runner._deps.ingestion
 
     pre = case.get("preconditions") or {}
     seed_titles = [str(t) for t in pre.get("seed_articles") or []]
@@ -445,6 +448,8 @@ async def _execute_job(
     )
     write_json(art_dir / "ledger.json", {"budget": final_detail.get("budget"), "rows": ledger_rows})
     write_json(art_dir / "bundle.json", bundle)
+    if live_wiki is not None:
+        await live_wiki.aclose()
     return det
 
 
@@ -468,7 +473,9 @@ async def run_plan(
 
     cases_by_id = {str(c["id"]): c for c in plan.get("cases") or []}
     smoke_fixtures = build_smoke_fixtures()
-    settings = _make_settings()
+    any_live = any(str(j.get("network_mode")) == "live" for j in plan.get("jobs") or [])
+    # Live jobs use the operator's real config (env + WK_SECRETS_DIR); offline uses fixed fakes.
+    settings = load_settings() if any_live else _make_settings()
 
     app_pool = create_app_pool(target_db_url, max_size=6, min_size=1)
     cp_pool = create_checkpointer_pool(target_db_url, max_size=6, min_size=1)
@@ -481,6 +488,7 @@ async def run_plan(
         for job in plan.get("jobs") or []:
             case = cases_by_id[str(job["case_id"])]
             det = await _execute_job(
+                db_url=target_db_url,
                 app_pool=app_pool,
                 cp_pool=cp_pool,
                 settings=settings,

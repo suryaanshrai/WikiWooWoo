@@ -555,6 +555,14 @@ class ModelGateway:
                         attempts=total_attempts,
                     )
 
+                _meta = getattr(_raw, "response_metadata", None) or {}
+                logger.warning(
+                    "llm_parse_error",
+                    stage=stage,
+                    model=model_spec,
+                    stop_reason=_meta.get("stop_reason") or _meta.get("finish_reason"),
+                    error=f"{type(parse_err).__name__}: {str(parse_err)[:400]}",
+                )
                 # Parse error: retry SAME model ONCE with error hint; never fall back.
                 wk_llm_calls_total.labels(
                     provider=provider, model=model_name, stage=stage, outcome="parse_error"
