@@ -1,4 +1,11 @@
+import { create } from 'zustand'
+
 export type Theme = 'system' | 'light' | 'dark'
+
+export const currentTheme = (): Theme => (localStorage.getItem('wk_theme') as Theme) || 'system'
+
+/** The theme this device shows, so Settings stays in step with the toggle and the palette. */
+export const useTheme = create<{ theme: Theme }>(() => ({ theme: currentTheme() }))
 
 export function applyTheme(t: Theme) {
   const v = t === 'system' ? 'light dark' : t
@@ -7,9 +14,8 @@ export function applyTheme(t: Theme) {
   document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', v)
   if (t === 'system') localStorage.removeItem('wk_theme')
   else localStorage.setItem('wk_theme', t)
+  useTheme.setState({ theme: t })
 }
-
-export const currentTheme = (): Theme => (localStorage.getItem('wk_theme') as Theme) || 'system'
 
 export function toggleTheme() {
   const dark = document.documentElement.getAttribute('data-theme') === 'dark' || (currentTheme() === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)

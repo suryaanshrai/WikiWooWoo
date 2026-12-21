@@ -54,26 +54,27 @@ export function Composer({ chatId }: { chatId?: string }) {
     }
   }
   return (
-    <div className="composer-wrap">
+    <div className={chatId ? 'composer-wrap' : 'composer-home'}>
       <form className="composer" onSubmit={submit} aria-label="Ask a question">
         <textarea
           ref={taRef}
           aria-label="Your question"
-          placeholder="Ask anything English Wikipedia can answer…"
+          placeholder={chatId ? 'Ask a follow-up…' : 'Ask anything English Wikipedia can answer…'}
           value={text}
-          rows={2}
+          rows={chatId ? 1 : 2}
           maxLength={2000}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void submit(e as unknown as FormEvent) }}
         />
-        <div className="row">
+        <div className="controls">
           <div className="seg" role="group" aria-label="Research mode">
             <button type="button" aria-pressed={mode === 'fast'} title="Quick answer from a few articles" onClick={() => setMode('fast')}>Fast</button>
             <button type="button" aria-pressed={mode === 'detailed'} title="Deeper research with answer checking; takes longer" onClick={() => setMode('detailed')}>Detailed</button>
           </div>
-          <button className="btn primary" disabled={!valid || busy}>Ask</button>
+          {!chatId && <span className="mode-note">{mode === 'fast' ? 'Quick answer from a few articles' : 'Deeper research with answer checking'}</span>}
+          <button className="btn primary" disabled={!valid || busy}>{busy ? 'Asking…' : 'Ask'}</button>
         </div>
-        {err && <p role="alert" className="err" style={{ margin: 0 }}>{err}</p>}
+        {err && <p role="alert" className="err">{err}</p>}
       </form>
     </div>
   )

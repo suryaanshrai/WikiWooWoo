@@ -1,8 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { post } from '../../lib/api/client'
 import { isTerminal, type Answer, type Clarification, type Mode } from '../../lib/types'
+import { Icon, type IconName } from '../../app/Icon'
+import { toastError } from '../../app/Toasts'
 import { AnswerView } from './AnswerView'
+import { describeEvent } from './describeEvent'
 import { useDraft } from './draftStore'
 import { useRun } from './useRun'
 
@@ -14,12 +17,22 @@ const DONE_LABEL: Record<string, string> = {
   expired: 'Expired',
 }
 
+function stepIcon(type: string, text: string): IconName {
+  const s = `${type} ${text}`
+  if (/search|retrieval/i.test(s)) return 'search'
+  if (/judge|citations|check|review|verif/i.test(s)) return 'check'
+  if (/answer|writ|draft/i.test(s)) return 'write'
+  if (/article|^\S+ read/i.test(s)) return 'article'
+  return 'dot'
+}
+
 function ClarificationCard({ runId, c }: { runId: string; c: Clarification }) {
   const qc = useQueryClient()
   const [text, setText] = useState('')
   const [err, setErr] = useState('')
-  const raw = c.options as unknown
-  const options = (Array.isArray(raw) ? raw : ((raw as { items?: Clarification['options'] })?.items ?? [])) as Clarification['options']
+  const raw = c.options as unknown as Clarification['options'] | { items?: Clarification['options']; allow_free_text?: boolean } | null
+  const options = Array.isArray(raw) ? raw : (raw?.items ?? [])
+  const freeText = Array.isArray(raw) || raw?.allow_free_text !== false
   const send = async (body: object) => {
     setErr('')
     try {
@@ -30,17 +43,19 @@ function ClarificationCard({ runId, c }: { runId: string; c: Clarification }) {
     }
   }
   return (
-    <div className="card" role="group" aria-label="Clarification needed">
-      <h2>{c.prompt}</h2>
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', margin: '10px 0' }}>
+    <div className="clarify" role="group" aria-label="Clarification needed">
+      <h3>{c.prompt}</h3>
+      <div className="options">
         {options.map((o) => (
-          <button key={o.id ?? o.label} className="btn" onClick={() => send({ option_id: o.id ?? o.option_id })}>{o.label}</button>
+          <button key={o.id ?? o.label} className="btn large" onClick={() => send({ option_id: o.id ?? o.option_id })}>{o.label}</button>
         ))}
       </div>
-      <form onSubmit={(e) => { e.preventDefault(); if (text.trim()) void send({ free_text: text.trim() }) }} style={{ display: 'flex', gap: 8 }}>
-        <input className="input" aria-label="Your clarification" placeholder="Or type your own answer" value={text} onChange={(e) => setText(e.target.value)} />
-        <button className="btn primary" disabled={!text.trim()}>Send</button>
-      </form>
+      {freeText && (
+        <form onSubmit={(e) => { e.preventDefault(); if (text.trim()) void send({ free_text: text.trim() }) }}>
+          <input className="input" aria-label="Your clarification" placeholder="Or type your own answer" value={text} onChange={(e) => setText(e.target.value)} />
+          <button className="btn" disabled={!text.trim()}>Send</button>
+        </form>
+      )}
       {err && <p role="alert" className="err">{err}</p>}
     </div>
   )
@@ -50,7 +65,7 @@ function NotifyPrompt() {
   const [hidden, setHidden] = useState(() => localStorage.getItem('wk_notif_dismissed') === '1')
   if (hidden || typeof Notification === 'undefined' || Notification.permission !== 'default') return null
   return (
-    <div className="banner" style={{ borderRadius: 10 }}>
+    <div className="notify">
       <span>Want a desktop alert when research finishes?</span>
       <button className="btn" onClick={() => void Notification.requestPermission().then(() => setHidden(true))}>Enable notifications</button>
       <button className="btn ghost" onClick={() => { localStorage.setItem('wk_notif_dismissed', '1'); setHidden(true) }}>Not now</button>
@@ -58,71 +73,112 @@ function NotifyPrompt() {
   )
 }
 
-export function RunBlock({ runId, showNotifyPrompt }: { runId: string; showNotifyPrompt?: boolean }) {
+function Meter({ label, used, max }: { label: string; used: number; max: number }) {
+  return (
+    <span className="meter">
+      {label}
+      <span className="ticks" aria-hidden="true">
+        {Array.from({ length: max }, (_, i) => <i key={i} className={i < used ? 'on' : ''} />)}
+      </span>
+      <span>{used} of {max}</span>
+    </span>
+  )
+}
+
+export function RunBlock({ runId, showNotifyPrompt, scrollTo }: { runId: string; showNotifyPrompt?: boolean; scrollTo?: boolean }) {
   const qc = useQueryClient()
   const setDraft = useDraft((s) => s.setDraft)
   const { detail, events, liveState, error } = useRun(runId)
   const [showDetail, setShowDetail] = useState(false)
-  if (error && !detail) return <p role="alert" className="err">Could not load this run.</p>
+  const root = useRef<HTMLElement>(null)
+  const scrolled = useRef(false)
+  const loaded = !!detail
+  useEffect(() => {
+    if (!scrollTo) scrolled.current = false
+    else if (loaded && !scrolled.current) {
+      scrolled.current = true
+      root.current?.scrollIntoView?.({ block: 'start' })
+    }
+  }, [scrollTo, loaded])
+  if (error && !detail) return <p role="alert" className="err">Couldn’t load this run.</p>
   if (!detail) return <div className="skeleton" aria-busy="true" />
   const terminal = isTerminal(detail.status)
-  const visible = events.filter((e) => showDetail || e.visibility === 'headline')
-  const detailCount = events.filter((e) => e.visibility === 'detail').length
+  const steps = events.flatMap((e) => {
+    const text = describeEvent(e)
+    return text === null ? [] : [{ ...e, text }]
+  })
+  const visible = steps.filter((e) => showDetail || e.visibility === 'headline')
+  const detailCount = steps.filter((e) => e.visibility === 'detail').length
+  const headlines = steps.filter((e) => e.visibility === 'headline')
   const b = detail.budget
   const answer = detail.answer as unknown as Answer | null
   const retry = () => setDraft({ text: detail.question, mode: detail.mode as Mode })
+  const waiting = detail.status === 'awaiting_clarification'
+  const queued = detail.status === 'queued'
+  const now = waiting ? 'Waiting for you' : queued ? 'Waiting in the queue' : (headlines.at(-1)?.text ?? 'Getting started')
+  const cancel = () =>
+    post(`/v1/runs/${runId}/cancel`)
+      .then(() => qc.invalidateQueries({ queryKey: ['run', runId] }))
+      .catch((e) => toastError('Couldn’t cancel the run', e))
   const timeline = (
     <ol className="timeline" aria-label="Research progress">
       {visible.map((e, i) => (
-        <li key={e.seq} className={!terminal && i === visible.length - 1 ? 'active' : ''}>
-          {e.headline ?? e.type}
+        <li key={e.seq} className={(e.visibility === 'detail' ? 'detail ' : '') + (!terminal && i === visible.length - 1 ? 'active' : '')}>
+          <span className="node"><Icon name={stepIcon(e.type, e.text)} size={14} /></span>
+          {e.text}
         </li>
       ))}
     </ol>
   )
+  const toggle = detailCount > 0 && (
+    <button className="btn ghost" aria-pressed={showDetail} onClick={() => setShowDetail((v) => !v)}>
+      {showDetail ? 'Hide details' : `Show details (${detailCount})`}
+    </button>
+  )
   return (
-    <section className="run" aria-label={`Run: ${detail.question}`} data-status={detail.status}>
-      <h2 className="q">{detail.question}</h2>
-      <div className="meter" aria-live="polite">
-        <span className="pill">{detail.mode}</span>
-        <span>Searches {b.searches_used}/{b.searches_max}</span>
-        <span>Articles {b.fetches_used}/{b.fetches_max}</span>
-        {!terminal && <span>{detail.status === 'queued' ? `Queued${detail.queue_position ? ` (position ${detail.queue_position})` : ''}` : detail.status === 'awaiting_clarification' ? 'Waiting for you' : (detail.phase ?? 'Working')}</span>}
+    <section ref={root} className="run" aria-label={`Run: ${detail.question}`} data-status={detail.status}>
+      <h2 className="question">{detail.question}</h2>
+      {!terminal && (
+        <p className="live" aria-live="polite">
+          <span className="running-dot" aria-hidden="true" />
+          {now}
+        </p>
+      )}
+      <div className="meta">
+        {terminal && <span className={detail.status === 'failed' ? 'err' : 'done'}>{DONE_LABEL[detail.status]}</span>}
+        <span>{detail.mode === 'fast' ? 'Fast mode' : 'Detailed mode'}</span>
+        <Meter label="Searches" used={b.searches_used} max={b.searches_max} />
+        <Meter label="Articles" used={b.fetches_used} max={b.fetches_max} />
+        {queued && <span>Queued{detail.queue_position ? ` (position ${detail.queue_position})` : ''}</span>}
         {liveState === 'reconnecting' && <span>Reconnecting…</span>}
         {liveState === 'limited' && <span>Live stream limit reached across open tabs; updating every 5 seconds.</span>}
-        {terminal && <span className={detail.status === 'failed' ? 'status-failed' : 'status-ok'}>{DONE_LABEL[detail.status]}</span>}
       </div>
       {!terminal && showNotifyPrompt && <NotifyPrompt />}
-      {detail.status === 'awaiting_clarification' && detail.clarification && (
-        <ClarificationCard runId={runId} c={detail.clarification as unknown as Clarification} />
-      )}
+      {waiting && detail.clarification && <ClarificationCard runId={runId} c={detail.clarification as unknown as Clarification} />}
       {terminal ? (
-        <details>
-          <summary>Research steps ({events.filter((e) => e.visibility === 'headline').length})</summary>
+        <details className="steps">
+          <summary>Research steps ({headlines.length})</summary>
           {timeline}
+          {toggle}
         </details>
       ) : (
-        timeline
-      )}
-      {detailCount > 0 && (
-        <button className="btn ghost" style={{ justifySelf: 'start' }} aria-pressed={showDetail} onClick={() => setShowDetail((v) => !v)}>
-          {showDetail ? 'Hide details' : `Show details (${detailCount})`}
-        </button>
-      )}
-      {!terminal && (
-        <button className="btn" style={{ justifySelf: 'start' }} onClick={() => void post(`/v1/runs/${runId}/cancel`).then(() => qc.invalidateQueries({ queryKey: ['run', runId] }))}>
-          Cancel run
-        </button>
+        <>
+          {timeline}
+          <div className="run-actions">
+            <button className="btn" onClick={() => void cancel()}>Cancel run</button>
+            {toggle}
+          </div>
+        </>
       )}
       {(detail.status === 'completed' || detail.status === 'completed_with_gaps') && <AnswerView answer={answer} />}
       {detail.status === 'failed' && (
-        <div role="alert" className="card">
-          <p className="status-failed">This run failed{detail.error && typeof detail.error.message === 'string' ? `: ${detail.error.message}` : '.'}</p>
+        <div role="alert" className="failed">
+          <p>This run failed{detail.error && typeof detail.error.message === 'string' ? `: ${detail.error.message}` : '.'}</p>
           <button className="btn primary" onClick={retry}>Try again</button>
         </div>
       )}
       {detail.status === 'cancelled' && detail.end_reason === 'inactivity_timeout' && (
-        <button className="btn" style={{ justifySelf: 'start' }} onClick={retry}>Ask again</button>
+        <button className="btn start" onClick={retry}>Ask again</button>
       )}
     </section>
   )

@@ -1,27 +1,64 @@
 @font-face { font-family: 'Geist'; src: url('./Geist-Variable.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
 @font-face { font-family: 'Geist Mono'; src: url('./GeistMono-Regular.woff2') format('woff2'); font-weight: 400; font-display: swap; }
+/* Libertinus = maintained fork of Linux Libertine, the face of the Wikipedia wordmark. OFL, see Libertinus-OFL.txt. */
+@font-face { font-family: 'Libertinus Display'; src: url('./libertinus-serif-display-latin-400-normal.woff2') format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: 'Libertinus'; src: url('./libertinus-serif-latin-ext-400-normal.woff2') format('woff2'); font-weight: 400; font-display: swap; unicode-range: U+0100-02FF, U+1E00-1EFF, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Libertinus'; src: url('./libertinus-serif-latin-400-normal.woff2') format('woff2'); font-weight: 400; font-display: swap; unicode-range: U+0000-00FF, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212; }
+@font-face { font-family: 'Libertinus'; src: url('./libertinus-serif-latin-600-normal.woff2') format('woff2'); font-weight: 600; font-display: swap; }
+@font-face { font-family: 'Libertinus'; src: url('./libertinus-serif-latin-400-italic.woff2') format('woff2'); font-weight: 400; font-style: italic; font-display: swap; }
 
 :root {
   color-scheme: light dark;
   --font-sans: 'Geist', system-ui, sans-serif;
   --font-mono: 'Geist Mono', ui-monospace, monospace;
-  --bg: light-dark(#f9fafb, #141518);
-  --surface-1: light-dark(#f4f5f7, #18191d);
-  --surface-2: light-dark(#ffffff, #202226);
-  --sunken: light-dark(#eef0f3, #0f1013);
-  --fg: light-dark(#14161a, #e8eaee);
-  --muted: light-dark(#575e6b, #a0a7b4);
-  --border: light-dark(#d5d9e0, #2e3138);
-  --accent: light-dark(#2e62c9, #81aaf7); /* OKLCH hue 262 */
-  --on-accent: light-dark(#ffffff, #0b1220);
-  --accent-soft: light-dark(#e6edfb, #1c2740);
-  --danger: light-dark(#b42318, #fda29b);
-  --ok: light-dark(#067647, #75e0a7);
-  --cite-highlight: light-dark(#faedbc, #3a2f0a); /* marker yellow: evidence-trace signature */
-  --cite-highlight-strong: light-dark(#f6dd90, #4e3e01);
-  --radius: 10px;
-  --shadow: 0 1px 2px light-dark(rgb(16 24 40 / 0.06), rgb(0 0 0 / 0.4)), 0 8px 24px light-dark(rgb(16 24 40 / 0.08), rgb(0 0 0 / 0.35));
-  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --font-read: 'Libertinus', Georgia, serif;
+  --font-display: 'Libertinus Display', 'Libertinus', Georgia, serif;
+
+  /* ground */
+  --bg: light-dark(#f5f8ff, #0a1033);
+  --raised: light-dark(#ffffff, #131b49);
+  --sunken: light-dark(#e6edfc, #070b26);
+  /* ink */
+  --fg: light-dark(#0e1a42, #e9eefc);
+  --muted: light-dark(#4b5884, #a7b3dc);
+  --hairline: light-dark(rgb(14 26 66 / 0.14), rgb(233 238 252 / 0.16));
+  --control: light-dark(#6f7ca8, #6c79ad); /* input borders, 3:1 */
+  /* link blue: links and the saturated field */
+  --accent: light-dark(#2148c7, #a3bbff);
+  --field: light-dark(#2148c7, #18349b);
+  --field-deep: light-dark(#17369f, #0f2478);
+  --on-field: #ffffff;
+  --on-field-muted: #d3defe;
+  /* marker yellow: evidence and the one primary action. Same in both themes, always with --on-marker text. */
+  --marker: #ffe14d;
+  --on-marker: #0e1a42;
+  --danger: light-dark(#b3203a, #ffa3b0);
+  --ok: light-dark(#0b6b4f, #7fe0b8);
+
+  /* type */
+  --t-display: clamp(2.75rem, 1.2rem + 5.2vw, 6.25rem);
+  --t-h1: clamp(2rem, 1.3rem + 2.2vw, 3.375rem);
+  --t-h2: 1.625rem;
+  --t-read: 1.25rem;
+  --t-lead: 1.125rem;
+  --t-ui: 0.9375rem;
+  --t-small: 0.8125rem;
+
+  /* space and rulers */
+  --margin: clamp(1.25rem, 4.5vw, 5rem);
+  --measure: 60ch;
+  --rail: 340px;
+
+  /* shape: paper is square, controls are pills, nothing in between */
+  --r-paper: 2px;
+  --r-control: 999px;
+  --r-sheet: 20px;
+  --shadow: 0 18px 50px -12px light-dark(rgb(14 26 66 / 0.28), rgb(0 0 0 / 0.6));
+
+  /* motion */
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-draw: 900ms;
+  --dur-ui: 220ms;
 }
 
 :root[data-theme='light'] { color-scheme: light; }

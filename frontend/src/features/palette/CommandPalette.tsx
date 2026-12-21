@@ -17,27 +17,35 @@ export function CommandPalette({ onSignOut }: { onSignOut: () => void }) {
   const opener = useRef<Element | null>(null)
 
   useEffect(() => {
+    const show = (toggle: boolean) => {
+      // inside the palette the focused element is its own input, never the thing to return to
+      if (!document.activeElement?.closest('.palette')) opener.current = document.activeElement
+      setOpen((o) => (toggle ? !o : true))
+      setQ('')
+      setSel(0)
+    }
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
-        opener.current = document.activeElement
-        setOpen((o) => !o)
-        setQ('')
-        setSel(0)
+        show(true)
       }
     }
+    const onOpen = () => show(false)
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('wk:palette', onOpen)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('wk:palette', onOpen)
+    }
   }, [])
   useEffect(() => {
     if (open) inputRef.current?.focus()
     else (opener.current as HTMLElement | null)?.focus?.()
   }, [open])
-
   const cmds = useMemo<Cmd[]>(() => {
     const chats = qc.getQueryData<{ items: ChatSummary[] }>(['chats'])?.items ?? []
     return [
-      { id: 'new', label: 'New chat', run: () => nav('/') },
+      { id: 'new', label: 'New question', run: () => nav('/') },
       ...chats.filter((c) => c.status === 'active').map((c) => ({ id: c.id, label: `Open: ${c.title}`, run: () => nav(`/chats/${c.id}`) })),
       { id: 'settings', label: 'Settings', run: () => nav('/settings') },
       { id: 'theme', label: 'Toggle theme', run: toggleTheme },
@@ -46,6 +54,10 @@ export function CommandPalette({ onSignOut }: { onSignOut: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, qc, nav, onSignOut])
   const shown = cmds.filter((c) => c.label.toLowerCase().includes(q.toLowerCase()))
+  const selected = shown[sel]?.id
+  useEffect(() => {
+    document.getElementById(`pal-${selected}`)?.scrollIntoView?.({ block: 'nearest' })
+  }, [selected])
   if (!open) return null
   const go = (c?: Cmd) => { if (c) { setOpen(false); c.run() } }
   return (
@@ -62,7 +74,8 @@ export function CommandPalette({ onSignOut }: { onSignOut: () => void }) {
           value={q}
           onChange={(e) => { setQ(e.target.value); setSel(0) }}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') setOpen(false)
+            if (e.key === 'Tab') e.preventDefault() // the input is the dialog's only stop
+            else if (e.key === 'Escape') setOpen(false)
             else if (e.key === 'ArrowDown') { e.preventDefault(); setSel((s) => Math.min(shown.length - 1, s + 1)) }
             else if (e.key === 'ArrowUp') { e.preventDefault(); setSel((s) => Math.max(0, s - 1)) }
             else if (e.key === 'Enter') go(shown[sel])

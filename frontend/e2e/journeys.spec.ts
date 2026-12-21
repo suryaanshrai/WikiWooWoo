@@ -10,6 +10,8 @@ async function axe(page: Page) {
 test.use({ reducedMotion: 'reduce' }) // also exercises the reduced-motion path; avoids axe sampling mid-animation
 
 test('register, verify, ask, live timeline, answer with citations and gaps', async ({ page }) => {
+  const nesting: string[] = []
+  page.on('console', (m) => m.type() === 'error' && /cannot be a descendant|cannot contain a nested|validateDOMNesting/.test(m.text()) && nesting.push(m.text()))
   await page.goto('/login')
   await axe(page)
   await page.goto('/register')
@@ -37,6 +39,13 @@ test('register, verify, ask, live timeline, answer with citations and gaps', asy
   // Sidebar lists the chat; the desktop-notification toast arrives and the run was ACKed.
   await expect(page.getByRole('navigation', { name: 'Chat list' }).getByRole('link')).toHaveCount(1)
   await expect(page.getByText(/Research finished/).first()).toBeVisible()
+  // The toast must not sit on the composer.
+  const hit = await page.getByRole('button', { name: 'Ask', exact: true }).evaluate((b) => {
+    const r = b.getBoundingClientRect()
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b
+  })
+  expect(hit).toBe(true)
+  expect(nesting).toEqual([])
 
   // Sign out then log back in.
   await page.keyboard.press('Control+k')
@@ -73,15 +82,15 @@ test('dark mode via OS preference and settings, settings page is accessible', as
   await page.emulateMedia({ colorScheme: 'dark' })
   await registerAndVerify(page)
   const bg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor)
-  expect(await bg()).toBe('rgb(20, 21, 24)')
+  expect(await bg()).toBe('rgb(10, 16, 51)')
   await axe(page)
   await page.goto('/settings')
   await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
   await axe(page)
   await page.getByLabel('Theme').selectOption('light')
-  await expect.poll(bg).toBe('rgb(249, 250, 251)')
+  await expect.poll(bg).toBe('rgb(245, 248, 255)')
   await page.reload()
-  await expect.poll(bg).toBe('rgb(249, 250, 251)') // persisted before first paint via theme-init.js
+  await expect.poll(bg).toBe('rgb(245, 248, 255)') // persisted before first paint via theme-init.js
   // API token create + revoke.
   await page.getByLabel('Token name').fill('ci')
   await page.getByRole('button', { name: 'Create token' }).click()

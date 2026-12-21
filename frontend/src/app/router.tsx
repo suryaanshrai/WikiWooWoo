@@ -1,14 +1,21 @@
-import { Navigate, Outlet, createBrowserRouter, useLocation } from 'react-router'
+import { Link, Navigate, Outlet, createBrowserRouter, useLocation } from 'react-router'
 import { useAuth } from '../lib/auth/authStore'
 import { Forgot, Login, Register, ResetPassword, Verify } from '../features/auth/AuthPages'
 import { ChatPage, NewChat } from '../features/chats/ChatPage'
 import { Settings } from '../features/settings/Settings'
 import { AppShell } from './AppShell'
+import { Wordmark } from './Icon'
 
 function Guard() {
   const status = useAuth((s) => s.status)
   const loc = useLocation()
-  if (status === 'booting') return <p role="status" style={{ padding: 24 }}>Loading…</p>
+  if (status === 'booting')
+    return (
+      <div className="boot">
+        <Wordmark />
+        <p role="status" className="sr-only">Loading…</p>
+      </div>
+    )
   if (status === 'anon') return <Navigate to={`/login?next=${encodeURIComponent(loc.pathname + loc.search)}`} replace />
   return <Outlet />
 }
@@ -22,7 +29,10 @@ function Public() {
 }
 
 const NotFound = () => (
-  <main className="auth"><div className="card"><h1>Page not found</h1><a href="/">Go home</a></div></main>
+  <div className="notfound">
+    <h1>Page not found</h1>
+    <Link to="/">Go home</Link>
+  </div>
 )
 
 export const router = createBrowserRouter([

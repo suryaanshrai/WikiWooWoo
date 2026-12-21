@@ -1,26 +1,58 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { api, post, ApiError } from '../../lib/api/client'
 import { setSession } from '../../lib/auth/authStore'
+import { Icon, Wordmark } from '../../app/Icon'
 import { Turnstile, useSiteKey } from './Turnstile'
+
+/** The signature in miniature: a claim, the thread, and the sentence that proves it. Decoration only. */
+const Specimen = () => (
+  <div className="specimen" aria-hidden="true">
+    <p className="specimen-claim"><span>A year on Mercury lasts about 88 Earth days.</span></p>
+    <svg width="360" height="120" viewBox="0 0 360 120">
+      <circle cx="12" cy="8" r="6" />
+      <path className="draw" pathLength="1" d="M 12 8 C 12 96 290 24 290 120" />
+    </svg>
+    <div className="specimen-source">
+      <strong>Mercury (planet)</strong>
+      <p>It takes 87.969 Earth days to complete an orbit.</p>
+    </div>
+  </div>
+)
 
 function Card({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <main className="auth">
-      <div className="card">
-        <h1>{title}</h1>
-        {children}
+    <div className="auth">
+      <div className="auth-field">
+        <Wordmark />
+        <Specimen />
       </div>
-    </main>
+      <main className="auth-main">
+        <div className="auth-form">
+          <h1>{title}</h1>
+          {children}
+        </div>
+      </main>
+    </div>
   )
 }
 
-function Field({ label, ...p }: { label: string } & React.InputHTMLAttributes<HTMLInputElement>) {
+function Field({ label, type, ...p }: { label: string } & React.InputHTMLAttributes<HTMLInputElement>) {
+  const id = useId()
+  const [show, setShow] = useState(false)
+  const secret = type === 'password'
   return (
-    <label className="field">
-      <span>{label}</span>
-      <input {...p} />
-    </label>
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <span className="input-wrap">
+        <input id={id} className="input" type={secret && show ? 'text' : type} {...p} />
+        {secret && (
+          <button type="button" className="icon-btn" aria-label="Show characters" aria-pressed={show} onClick={() => setShow((v) => !v)}>
+            <Icon name={show ? 'eyeoff' : 'eye'} />
+          </button>
+        )}
+      </span>
+    </div>
   )
 }
 
@@ -58,13 +90,13 @@ export function Login() {
   })
   return (
     <Card title="Sign in">
-      <form onSubmit={submit}>
+      <form className="stack" onSubmit={submit}>
         <Field label="Email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
         <Field label="Password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         <Err text={error} />
-        <button className="btn primary" disabled={busy}>Sign in</button>
+        <button className="btn primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
       </form>
-      <p><Link to="/forgot-password">Forgot password?</Link> · <Link to="/register">Create account</Link></p>
+      <p className="auth-links"><Link to="/forgot-password">Forgot password?</Link><Link to="/register">Create account</Link></p>
     </Card>
   )
 }
@@ -89,15 +121,15 @@ export function Register() {
     )
   return (
     <Card title="Create account">
-      <form onSubmit={submit}>
+      <form className="stack" onSubmit={submit}>
         <Field label="Name (optional)" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} />
         <Field label="Email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
         <Field label="Password (10+ characters)" type="password" autoComplete="new-password" minLength={10} required value={password} onChange={(e) => setPassword(e.target.value)} />
         <Turnstile onToken={onToken} />
         <Err text={error} />
-        <button className="btn primary" disabled={busy || (!!siteKey && !token)}>Create account</button>
+        <button className="btn primary" disabled={busy || (!!siteKey && !token)}>{busy ? 'Creating account…' : 'Create account'}</button>
       </form>
-      <p>Already registered? <Link to="/login">Sign in</Link></p>
+      <p className="auth-links"><span>Already registered? <Link to="/login">Sign in</Link></span></p>
     </Card>
   )
 }
@@ -155,14 +187,14 @@ export function Forgot() {
       {sent ? (
         <p role="status">If that address has an account, a reset link is on its way.</p>
       ) : (
-        <form onSubmit={submit}>
+        <form className="stack" onSubmit={submit}>
           <Field label="Email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
           <Turnstile onToken={onToken} />
           <Err text={error} />
-          <button className="btn primary" disabled={busy || (!!siteKey && !token)}>Send reset link</button>
+          <button className="btn primary" disabled={busy || (!!siteKey && !token)}>{busy ? 'Sending…' : 'Send reset link'}</button>
         </form>
       )}
-      <p><Link to="/login">Back to sign in</Link></p>
+      <p className="auth-links"><Link to="/login">Back to sign in</Link></p>
     </Card>
   )
 }
@@ -177,10 +209,10 @@ export function ResetPassword() {
   })
   return (
     <Card title="Choose a new password">
-      <form onSubmit={submit}>
+      <form className="stack" onSubmit={submit}>
         <Field label="New password (10+ characters)" type="password" autoComplete="new-password" minLength={10} required value={pw} onChange={(e) => setPw(e.target.value)} />
         <Err text={error} />
-        <button className="btn primary" disabled={busy || !token}>Set password</button>
+        <button className="btn primary" disabled={busy || !token}>{busy ? 'Saving…' : 'Set password'}</button>
       </form>
     </Card>
   )

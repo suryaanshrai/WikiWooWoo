@@ -6,6 +6,8 @@ export interface Toast {
   text: string
   href?: string
   action?: string
+  /** Stays until dismissed. */
+  sticky?: boolean
 }
 export const useToasts = create<{ toasts: Toast[]; push: (t: Toast) => void; dismiss: (id: string) => void }>((set) => ({
   toasts: [],
@@ -65,7 +67,7 @@ export async function handleNotification(n: DueNotification): Promise<void> {
   await lock(key, async () => {
     if (!claim(key)) return
     if (n.ack !== false) void sendAck(n.id)
-    useToasts.getState().push({ id: key, text: `${n.title}: ${n.body}`, href: n.targetPath, action: n.ack === false ? 'Reply now' : 'View answer' })
+    useToasts.getState().push({ id: key, text: `${n.title}: ${n.body}`, href: n.targetPath, action: n.ack === false ? 'Reply now' : 'Open chat', sticky: n.ack === false })
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.visibilityState === 'hidden') {
       const o = new Notification(n.title, { body: n.body, tag: 'wk-' + key })
       o.onclick = () => {

@@ -1,40 +1,55 @@
-import { useParams, useSearchParams } from 'react-router'
+import { Link, useParams, useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
-import { get } from '../../lib/api/client'
+import { get, ApiError } from '../../lib/api/client'
 import type { ChatDetail } from '../../lib/types'
 import { RunBlock } from '../runs/RunBlock'
 import { Composer } from './Composer'
+import { Threads } from './Threads'
 
 export function NewChat() {
   return (
-    <>
-      <div className="thread">
-        <div className="empty">
-          <h1>What do you want to research?</h1>
-          <p className="muted">Searches English Wikipedia, reads the articles, and answers with citations.</p>
-        </div>
-      </div>
+    <div className="home">
+      <h1>What do you want to research?</h1>
       <Composer />
-    </>
+      <Threads />
+    </div>
   )
 }
+
+/** A chat is usually titled after its first question, possibly cut short. */
+const repeats = (title: string, question = '') => question.startsWith(title.replace(/(…|\.\.\.)$/, '').trim())
 
 export function ChatPage() {
   const { chatId = '' } = useParams()
   const [sp] = useSearchParams()
-  const { data, error } = useQuery({ queryKey: ['chat', chatId], queryFn: () => get<ChatDetail>(`/v1/chats/${chatId}`) })
-  if (error) return <div className="thread"><p role="alert" className="err">Chat not found.</p></div>
-  const runs = [...(data?.runs ?? [])].sort((a, b) => a.chat_ordinal - b.chat_ordinal)
-  const archived = data?.status === 'archived'
+  const { data, error, refetch } = useQuery({ queryKey: ['chat', chatId], queryFn: () => get<ChatDetail>(`/v1/chats/${chatId}`) })
+  if (error && !data) {
+    const gone = error instanceof ApiError && (error.status === 404 || error.status === 422)
+    return (
+      <div className="thread">
+        <div role="alert" className="page-error">
+          <p>{gone ? 'This chat doesn’t exist or was removed.' : 'Couldn’t load this chat.'}</p>
+          {gone ? <Link to="/">Start a new question</Link> : <button className="btn" onClick={() => void refetch()}>Try again</button>}
+        </div>
+      </div>
+    )
+  }
+  if (!data)
+    return (
+      <div className="thread" role="status" aria-busy="true" aria-label="Loading chat">
+        <div className="skeleton title" /><div className="skeleton" /><div className="skeleton short" />
+      </div>
+    )
+  const runs = [...(data.runs ?? [])].sort((a, b) => a.chat_ordinal - b.chat_ordinal)
   return (
     <>
       <div className="thread">
-        {data && <h1>{data.title}</h1>}
+        <h1 className={repeats(data.title, runs[0]?.question) ? 'sr-only' : 'chat-heading'}>{data.title}</h1>
         {runs.map((r, i) => (
-          <RunBlock key={r.id} runId={r.id} showNotifyPrompt={i === 0 && sp.get('run') === r.id} />
+          <RunBlock key={r.id} runId={r.id} showNotifyPrompt={i === 0 && sp.get('run') === r.id} scrollTo={sp.get('run') === r.id} />
         ))}
       </div>
-      {archived ? <p className="muted" style={{ textAlign: 'center' }}>This chat is archived.</p> : <Composer chatId={chatId} />}
+      {data.status === 'archived' ? <p className="archived">This chat is archived.</p> : <Composer chatId={chatId} />}
     </>
   )
 }
