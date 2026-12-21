@@ -20,6 +20,11 @@ _PROVIDER_SECRET_FIELD: dict[str, str] = {
     "google_genai": "gemini_api_key",
 }
 _ANSWER_RESERVE_BUFFER_USD = Decimal("0.01")
+# Every stage name the agent graphs pass to the gateway.
+REQUIRED_STAGES: dict[str, frozenset[str]] = {
+    "fast": frozenset({"analyze", "pick_articles", "write", "judge"}),
+    "detailed": frozenset({"analyze", "decompose", "decide", "write", "judge", "rewrite"}),
+}
 
 
 def _split_provider_model(model_spec: str) -> tuple[str, str]:
@@ -157,12 +162,12 @@ def compute_answer_reserve_usd(
     *,
     at: datetime | None = None,
 ) -> Decimal:
-    """Compute ``max(write chain) + max(judge/light_judge chain) + $0.01``."""
+    """Compute ``max(write chain) + max(judge chain) + $0.01``."""
     write_stage = preset.stages.get("write")
     if write_stage is None:
         return Decimal("0")
     write_max = _stage_worst_case_usd(write_stage, pricing, at=at)
-    judge_stage = preset.stages.get("judge") or preset.stages.get("light_judge")
+    judge_stage = preset.stages.get("judge")
     judge_max = _stage_worst_case_usd(judge_stage, pricing, at=at) if judge_stage else Decimal("0")
     return quantize_usd(write_max + judge_max + _ANSWER_RESERVE_BUFFER_USD)
 
@@ -190,6 +195,12 @@ def validate_presets_startup(
         if preset is None:
             raise ConfigError(
                 f"Active preset {preset_id!r} for mode {mode!r} is missing from 'presets'"
+            )
+        missing_stages = REQUIRED_STAGES.get(mode, frozenset()) - preset.stages.keys()
+        if missing_stages:
+            raise ConfigError(
+                f"Preset {preset_id!r} for mode {mode!r} is missing stage(s): "
+                f"{', '.join(sorted(missing_stages))}"
             )
         for stage in preset.stages.values():
             for spec in stage.chain:

@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from langchain_core.messages import BaseMessage, HumanMessage
 from psycopg_pool import AsyncConnectionPool
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.core.metrics import (
@@ -105,6 +106,27 @@ def is_transient_provider_exception(exc: BaseException) -> bool:
     ):
         return True
     return False
+
+
+def _is_sdk_parse_error(exc: Exception) -> bool:
+    """OpenAI's SDK raises on unparseable output instead of returning the raw message."""
+    return isinstance(exc, ValidationError) or type(exc).__name__ == "LengthFinishReasonError"
+
+
+def _was_cut_off(raw: Any, parse_err: Exception | None) -> bool:
+    """True when the response stopped at the output token limit."""
+    meta = getattr(raw, "response_metadata", None) or {}
+    details = meta.get("incomplete_details") or {}
+    reasons = {
+        str(meta.get("stop_reason")).lower(),
+        str(meta.get("finish_reason")).lower(),
+        str(details.get("reason") if isinstance(details, dict) else "").lower(),
+    }
+    return (
+        bool(reasons & {"max_tokens", "length", "max_output_tokens"})
+        or type(parse_err).__name__ == "LengthFinishReasonError"
+        or "EOF while parsing" in str(parse_err)
+    )
 
 
 def _extract_raw_and_parsed[T: BaseModel](
@@ -254,22 +276,40 @@ class ModelGateway:
         reserved_usd: Decimal,
         fallback_from: str | None,
         effective_cap_usd: Decimal | None,
-    ) -> None:
+    ) -> str:
+        """Reserve the call and return its ``llm_usage`` key.
+
+        A node that runs again after a crash calls the model again, so it needs its own row:
+        reusing the old one would skip the cap check and lose the second charge.
+        """
         if self._db_pool is None or run_id is None:
-            return
+            return call_key
         async with self._db_pool.connection() as conn:
             async with conn.transaction():
-                await reserve_llm_cost(
-                    conn,
-                    run_id=run_id,
-                    call_key=call_key,
-                    stage=stage,
-                    provider=provider,
-                    model=model_name,
-                    reserved_usd=reserved_usd,
-                    fallback_from=fallback_from,
-                    effective_cap_usd=effective_cap_usd,
-                )
+                key = call_key
+                for attempt in itertools.count(1):
+                    res = await reserve_llm_cost(
+                        conn,
+                        run_id=run_id,
+                        call_key=key,
+                        stage=stage,
+                        provider=provider,
+                        model=model_name,
+                        reserved_usd=reserved_usd,
+                        fallback_from=fallback_from,
+                        effective_cap_usd=effective_cap_usd,
+                    )
+                    if not res.is_replay:
+                        break
+                    if res.state == "reserved":
+                        await abandon_llm_cost(
+                            conn,
+                            run_id=run_id,
+                            call_key=key,
+                            global_daily_cap_usd=self._global_daily_cap_usd,
+                        )
+                    key = f"{call_key}:r{attempt}"
+                return key
 
     async def _settle_if_db(
         self,
@@ -340,7 +380,12 @@ class ModelGateway:
         backstop = min(NODE_TIMEOUT_BACKSTOP_SECONDS, max(stage_cfg.timeout_seconds * 3, 60.0))
         start = time.monotonic()
         async with asyncio.timeout(backstop):
-            response = await runnable.ainvoke(prepared)
+            try:
+                response = await runnable.ainvoke(prepared)
+            except Exception as exc:
+                if not _is_sdk_parse_error(exc):
+                    raise
+                response = {"raw": None, "parsed": None, "parsing_error": exc}
         latency_ms = int((time.monotonic() - start) * 1000)
 
         raw, parsed, parse_err = _extract_raw_and_parsed(response, schema)
@@ -349,6 +394,12 @@ class ModelGateway:
         usage_meta = getattr(raw, "usage_metadata", None) if raw is not None else None
         resp_meta = getattr(raw, "response_metadata", None) if raw is not None else None
         tokens = normalize_usage_metadata(provider, usage_meta, resp_meta)
+        if raw is None:
+            # The provider billed this call but the SDK dropped the usage: assume the worst case.
+            tokens = TokenUsage(
+                input_tokens=estimate_input_tokens(message_char_count(messages), provider),
+                output_tokens=stage_cfg.max_output_tokens,
+            )
         actual_usd, pricing_version = self._pricing.compute_actual_cost_usd(model_spec, tokens)
         return raw, parsed, parse_err, tokens, actual_usd, pricing_version, latency_ms
 
@@ -404,7 +455,7 @@ class ModelGateway:
                 prompt_cache=stage_cfg.prompt_cache,
             )
 
-            await self._reserve_if_db(
+            attempt_key = await self._reserve_if_db(
                 run_id=run_id,
                 call_key=attempt_key,
                 stage=stage,
@@ -564,6 +615,19 @@ class ModelGateway:
                     error=f"{type(parse_err).__name__}: {str(parse_err)[:400]}",
                 )
                 # Parse error: retry SAME model ONCE with error hint; never fall back.
+                hint = (
+                    (
+                        "Your previous response was cut off at the output limit of "
+                        f"{stage_cfg.max_output_tokens} tokens, so it was unusable. Return a "
+                        "complete but much shorter response, at most half that length: keep "
+                        "only the most important items."
+                    )
+                    if _was_cut_off(_raw, parse_err)
+                    else (
+                        "Your previous response did not match the required JSON schema. "
+                        f"Validation error: {type(parse_err).__name__}."
+                    )
+                )
                 wk_llm_calls_total.labels(
                     provider=provider, model=model_name, stage=stage, outcome="parse_error"
                 ).inc()
@@ -571,12 +635,8 @@ class ModelGateway:
                 retry_messages = [
                     *messages,
                     HumanMessage(
-                        content=(
-                            "Your previous response did not match the required JSON schema. "
-                            f"Validation error: {type(parse_err).__name__}. "
-                            "Return valid JSON strictly matching the schema with all "
-                            "required fields."
-                        )
+                        content=f"{hint} Return valid JSON strictly matching the schema "
+                        "with all required fields."
                     ),
                 ]
                 retry_reserved = self._pricing.estimate_reservation_from_chars(
@@ -585,7 +645,7 @@ class ModelGateway:
                     max_output_tokens=stage_cfg.max_output_tokens,
                     prompt_cache=stage_cfg.prompt_cache,
                 )
-                await self._reserve_if_db(
+                retry_key = await self._reserve_if_db(
                     run_id=run_id,
                     call_key=retry_key,
                     stage=stage,
@@ -684,8 +744,6 @@ def make_embedding_usage_recorder(
     global_daily_cap_usd: Decimal | None = None,
 ) -> Callable[..., Awaitable[None]]:
     """Build a ``UsageRecorder`` callback wiring M2 ``EmbeddingClient`` to ``llm_usage``."""
-    seq_counter = 0
-
     async def _record(
         *,
         run_id: UUID | None,
@@ -696,16 +754,15 @@ def make_embedding_usage_recorder(
         char_count: int,
         latency_ms: int,
     ) -> None:
-        nonlocal seq_counter
         if run_id is None:
             return
-        seq_counter += 1
         norm_prov = "google_genai" if provider in ("google", "gemini") else provider
         model_spec = f"{norm_prov}:{model}"
         est_tokens = max(1, estimate_input_tokens(char_count, norm_prov)) if char_count > 0 else 0
         tokens = TokenUsage(input_tokens=est_tokens)
         actual_usd, pricing_version = pricing.compute_actual_cost_usd(model_spec, tokens)
-        call_key = f"{stage}:{seq_counter}:{input_count}"
+        # Unique across worker restarts: a repeated key would silently record no spend.
+        call_key = f"{stage}:{uuid4().hex}:{input_count}"
         async with db_pool.connection() as conn:
             async with conn.transaction():
                 await reserve_llm_cost(

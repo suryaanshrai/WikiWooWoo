@@ -30,6 +30,7 @@ from wikiwoowoo.agent.schemas import (
     ClarificationReply,
     DecideActionOutput,
     DecomposeOutput,
+    GapItem,
     JudgeVerdict,
     PickArticlesOutput,
 )
@@ -45,6 +46,7 @@ from wikiwoowoo.agent.tools import (
     get_run_budget_snapshot,
     load_all_run_evidence_map,
     load_evidence_for_write,
+    lookup_candidates,
     persist_phase0_metadata,
     set_run_phase,
 )
@@ -64,6 +66,7 @@ from wikiwoowoo.llm.errors import (
 logger = get_logger(__name__)
 
 AMBIGUITY_LIKELIHOOD_THRESHOLD = 0.20
+MAX_AMBIGUITY_OPTIONS = 5
 NON_INTERACTIVE_WINNER_THRESHOLD = 0.55
 NON_INTERACTIVE_LEAD_THRESHOLD = 0.20
 MAX_RESEARCH_TURNS = 10
@@ -71,6 +74,9 @@ MIN_REMAINING_STEPS_TO_CONTINUE = 12
 MIN_REMAINING_STEPS_FOR_REVISION = 16
 FAST_EVIDENCE_LIMIT = 16
 DETAILED_EVIDENCE_LIMIT = 20
+# Keeps the answer JSON well below the write stage's max_output_tokens.
+FAST_MAX_CLAIMS = 12
+DETAILED_MAX_CLAIMS = 25
 
 
 def _is_llm_node_retryable(exc: BaseException) -> bool:
@@ -114,52 +120,172 @@ def _resolve_interpretation(reply: Mapping[str, Any], options: Sequence[Mapping[
 def _evaluate_ambiguity(
     context_resolves_it: bool,
     interpretations: Sequence[Mapping[str, Any]],
+    lookup_entries: Sequence[Mapping[str, Any]] = (),
+    *,
+    several_subjects: bool = False,
 ) -> tuple[bool, list[dict[str, Any]]]:
-    """Trigger ambiguity iff !context_resolves_it and >=2 distinct options >=0.20 (D-35)."""
-    seen: set[str] = set()
+    """Trigger ambiguity iff !context_resolves_it and >=2 distinct options >=0.20 (D-35).
+
+    One article is one meaning, however many options the model made of it, and every article
+    found by the title lookup is offered even if the model left it out. With several subjects
+    that does not hold: "Microsoft" is no meaning of "Apple" in "compare Apple and Microsoft".
+    """
+    pages = {int(e["page_id"]): e for e in lookup_entries if e.get("page_id")}
+    unscored = [
+        {
+            "label": f"{e['title']} ({e['description']})" if e.get("description") else e["title"],
+            "description": str(e.get("description") or ""),
+            "page_id": pid,
+            "likelihood": 0.0,
+        }
+        for pid, e in pages.items()
+    ]
     distinct: list[dict[str, Any]] = []
-    for item in sorted(
-        interpretations,
-        key=lambda x: float(x.get("likelihood") or 0.0),
-        reverse=True,
-    ):
-        key = str(item.get("label") or item.get("option_id") or "").strip().lower()
-        if not key or key in seen:
+    for item in [*interpretations, *([] if several_subjects else unscored)]:
+        label = str(item.get("label") or item.get("option_id") or "").strip()
+        page_id = int(item.get("page_id") or 0)
+        if not label or pages.get(page_id, {}).get("is_disambiguation"):
             continue
-        seen.add(key)
-        distinct.append(dict(item))
-    strong = [
-        x for x in distinct if float(x.get("likelihood") or 0.0) >= AMBIGUITY_LIKELIHOOD_THRESHOLD
-    ]
-    is_ambiguous = (not context_resolves_it) and len(strong) >= 2
-    return is_ambiguous, distinct
+        if pages and page_id not in pages:
+            page_id = 0
+        likelihood = float(item.get("likelihood") or 0.0)
+        same = next(
+            (
+                o
+                for o in distinct
+                if o["label"].lower() == label.lower() or (page_id and o["page_id"] == page_id)
+            ),
+            None,
+        )
+        if same is not None:
+            same["likelihood"] += likelihood
+            continue
+        option_id = str(item.get("option_id") or "")
+        if not option_id or any(o["option_id"] == option_id for o in distinct):
+            option_id = f"option_{len(distinct) + 1}"
+        distinct.append(
+            {
+                "option_id": option_id,
+                "label": label,
+                "description": str(item.get("description") or ""),
+                "page_id": page_id,
+                "likelihood": likelihood,
+            }
+        )
+    distinct.sort(key=lambda o: o["likelihood"], reverse=True)
+    strong = [o for o in distinct if o["likelihood"] >= AMBIGUITY_LIKELIHOOD_THRESHOLD]
+    return (not context_resolves_it) and len(strong) >= 2, distinct[:MAX_AMBIGUITY_OPTIONS]
 
 
-def _pick_non_interactive_strategy(
-    options: Sequence[Mapping[str, Any]],
-) -> tuple[str | None, list[str], list[str], bool]:
-    """Apply FR-8 / D-46 non-interactive disambiguation rule."""
-    if not options:
-        return None, [], [], False
-    top = options[0]
-    top_p = float(top.get("likelihood") or 0.0)
-    second_p = float(options[1].get("likelihood") or 0.0) if len(options) >= 2 else 0.0
-    if (
-        top_p >= NON_INTERACTIVE_WINNER_THRESHOLD
-        and (top_p - second_p) >= NON_INTERACTIVE_LEAD_THRESHOLD
+def _assume_meaning(options: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """State updates for an ambiguous question nobody is asked about (FR-8, D-46)."""
+    top, second = options[0], options[1]
+    lead = float(top["likelihood"]) - float(second["likelihood"])
+    if float(second["likelihood"]) < AMBIGUITY_LIKELIHOOD_THRESHOLD or (
+        float(top["likelihood"]) >= NON_INTERACTIVE_WINNER_THRESHOLD
+        and lead >= NON_INTERACTIVE_LEAD_THRESHOLD
     ):
-        label = str(top.get("label") or "")
-        others = [str(o.get("label") or "") for o in options[1:] if o.get("label")]
-        return label, [f"Assumed you meant {label}."], others, False
+        return {
+            "interpretation": top["label"],
+            "assumptions": [f"Assumed you meant {str(top['label']).rstrip('.')}."],
+            "other_interpretations": [o["label"] for o in options[1:]],
+            "pinned_page_ids": _option_page_ids([top]),
+        }
+    top_two = [str(top["label"]), str(second["label"])]
+    return {
+        "interpretation": " / ".join(top_two),
+        "assumptions": [
+            "Your question is ambiguous and interactive clarification was disabled, "
+            "so this answer briefly covers the top two likely meanings. "
+            "Resubmit with a specific meaning for a deeper dive."
+        ],
+        "other_interpretations": top_two,
+        "non_interactive_dual": True,
+        "pinned_page_ids": _option_page_ids([top, second]),
+    }
 
-    top_two = [str(o.get("label") or "") for o in options[:2] if o.get("label")]
-    combined = " / ".join(top_two)
-    assumptions = [
-        "Your question is ambiguous and interactive clarification was disabled, "
-        "so this answer briefly covers the top two likely meanings. "
-        "Resubmit with a specific meaning for a deeper dive."
+
+def _option_page_ids(options: Sequence[Mapping[str, Any]]) -> list[int]:
+    return [int(o["page_id"]) for o in options if o.get("page_id")]
+
+
+def _other_subjects(page_ids: Sequence[int], options: Sequence[Mapping[str, Any]]) -> list[int]:
+    """Compared subjects that are not one of the ambiguous name's meanings."""
+    meanings = _option_page_ids(options)
+    return [pid for pid in page_ids if pid not in meanings]
+
+
+def _retrieval_query(state: ResearchState) -> str:
+    """The question itself, plus the chosen meaning: a bare title only finds generic passages."""
+    return f"{state['question']} {state.get('interpretation') or ''}".strip()
+
+
+def _addressable(candidates: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Readable candidates, each with an id a model can pick.
+
+    Backup search hits have no page id until they are fetched (D-79 C-7), so they get a
+    negative stand-in that ``_fetch_action`` maps back to the title.
+    """
+    return [
+        {**c, "page_id": c["page_id"] if c.get("page_id") is not None else -(i + 1)}
+        for i, c in enumerate(candidates)
+        if not c.get("is_disambiguation")
     ]
-    return combined, assumptions, top_two, True
+
+
+def _fetch_action(ids: Sequence[int], addressable: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    titles = {c["page_id"]: str(c["title"]) for c in addressable}
+    return {
+        "page_ids": [i for i in ids if i >= 0],
+        "titles": [titles[i] for i in ids if i < 0 and i in titles],
+    }
+
+
+def _fetch_sends(state: ResearchState) -> list[Send]:
+    """One parallel ``fetch_article`` branch per article in ``next_action``."""
+    nxt = state.get("next_action") or {}
+    targets = [(pid, None) for pid in nxt.get("page_ids") or []]
+    targets += [(None, title) for title in nxt.get("titles") or []]
+    return [
+        Send(
+            "fetch_article",
+            {
+                "run_id": state["run_id"],
+                "page_id": page_id,
+                "title": title,
+                "candidates": list(state.get("candidates") or []),
+            },
+        )
+        for page_id, title in targets[:3]
+    ]
+
+
+def _attempt_key(state: ResearchState) -> str:
+    """Suffix for write/validate keys, unique across writer retries and the revision round."""
+    retries = int(state.get("writer_retries") or 0)
+    revision = int(state.get("revision_round") or 0)
+    return f"r{revision}:{retries}" if revision else str(retries)
+
+
+def _support_by_text(draft: Mapping[str, Any], verdict: JudgeVerdict) -> dict[str, str]:
+    """Judge verdicts keyed by claim text, because claim numbers change after a rewrite."""
+    texts = [str(cl["text"]) for sec in draft["sections"] for cl in sec["claims"]]
+    return {
+        texts[cj.claim_no - 1]: cj.verdict
+        for cj in verdict.claim_judgments
+        if 1 <= cj.claim_no <= len(texts)
+    }
+
+
+def _unsupported_texts(state: ResearchState) -> set[str]:
+    support = state.get("claim_support") or {}
+    draft = state.get("draft") or {}
+    return {
+        cl["text"]
+        for sec in draft.get("sections") or []
+        for cl in sec["claims"]
+        if support.get(cl["text"]) == "unsupported"
+    }
 
 
 def _merge_candidates_dedupe(
@@ -265,83 +391,66 @@ def _make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) ->
             )
             return updates
 
-        # Ambiguity detection before any search (D-35, D-50 free title lookup).
-        should_check_ambiguity = parsed.ambiguity_suspected and bool(parsed.candidate_titles)
-        if should_check_ambiguity and (
-            mode == "detailed" or deps.settings.FAST_CLARIFY_POSITION == "before_search"
-        ):
-            lookup_entries: list[dict[str, Any]] = []
-            status, entries = await exec_lookup_titles(
-                deps, run_id=run_id, titles=parsed.candidate_titles[:5]
-            )
-            if status == "succeeded":
-                lookup_entries = [e for e in entries if not e.get("missing")]
-            else:
-                # Fall back to candidate title stubs if lookup returned nothing.
-                lookup_entries = [
-                    {
-                        "requested_title": t,
-                        "page_id": 0,
-                        "title": t,
-                        "description": "",
-                        "overview": "",
-                        "is_disambiguation": False,
-                    }
-                    for t in parsed.candidate_titles[:5]
-                ]
+        suspected = parsed.ambiguity_suspected or parsed.question_type == "ambiguous_candidate"
+        if state.get("clarification_answer"):
+            # Restarted after a deploy: the user already chose the meaning.
+            suspected = False
+            updates["first_query"] = state.get("interpretation") or updates["first_query"]
+        several_subjects = parsed.question_type in ("comparison", "composite")
+        titles = parsed.candidate_titles[:5]
+        if suspected:
+            # The bare term is itself a meaning ("Apple" is the fruit), so always look it up.
+            titles = [str(updates["subject_term"]), *titles]
 
-            if lookup_entries:
-                try:
-                    score_res = await deps.gateway.invoke_structured(
-                        stage="analyze",
-                        schema=AmbiguityScoreOutput,
-                        messages=build_score_ambiguity_messages(
-                            question=state["question"],
-                            subject_term=str(updates["subject_term"]),
-                            lookup_entries=lookup_entries,
-                        ),
-                        mode=mode,
-                        run_id=run_id,
-                        call_key="analyze:score",
-                        preset_id=state["preset_id"],
-                        is_pre_write=True,
-                        cost_cap_usd=_cost_cap_decimal(deps),
-                        trace_id=state["run_id"],
-                    )
-                    is_ambig, ranked = _evaluate_ambiguity(
-                        score_res.parsed.context_resolves_it,
-                        [i.model_dump() for i in score_res.parsed.interpretations],
-                    )
-                    if is_ambig:
-                        updates["ambiguity_options"] = ranked
-                        if not state["interactive"]:
-                            interp, assumptions, others, dual = _pick_non_interactive_strategy(
-                                ranked
-                            )
-                            updates["interpretation"] = interp
-                            updates["assumptions"] = assumptions
-                            updates["other_interpretations"] = others
-                            updates["non_interactive_dual"] = dual
-                except CostReserveReachedError:
-                    updates["cost_cap_hit"] = True
+        # Free title lookup before any search (D-35, D-50).
+        entries: list[dict[str, Any]] = []
+        if titles and (suspected or several_subjects):
+            lookup_status, found = await exec_lookup_titles(deps, run_id=run_id, titles=titles)
+            entries = [e for e in found if not e.get("missing")]
+            updates["candidates"] = await lookup_candidates(deps, entries)
+            if several_subjects:
+                updates["pinned_page_ids"] = _option_page_ids(
+                    [e for e in entries if not e.get("is_disambiguation")]
+                )
+            if lookup_status != "succeeded":
+                entries = [{"title": t} for t in titles]
 
-        # Fast-mode after_search also wants candidate titles prepared if suspected.
-        if (
-            mode == "fast"
-            and deps.settings.FAST_CLARIFY_POSITION == "after_search"
-            and parsed.ambiguity_suspected
-            and not updates.get("ambiguity_options")
-        ):
-            updates["ambiguity_options"] = [
-                {
-                    "option_id": f"opt_{idx + 1}",
-                    "label": t,
-                    "description": "",
-                    "page_id": 0,
-                    "likelihood": round(1.0 / max(1, len(parsed.candidate_titles[:5])), 2),
-                }
-                for idx, t in enumerate(parsed.candidate_titles[:5])
-            ]
+        if suspected and entries:
+            try:
+                score_res = await deps.gateway.invoke_structured(
+                    stage="analyze",
+                    schema=AmbiguityScoreOutput,
+                    messages=build_score_ambiguity_messages(
+                        question=state["question"],
+                        subject_term=str(updates["subject_term"]),
+                        lookup_entries=entries,
+                    ),
+                    mode=mode,
+                    run_id=run_id,
+                    call_key="analyze:score",
+                    preset_id=state["preset_id"],
+                    is_pre_write=True,
+                    cost_cap_usd=_cost_cap_decimal(deps),
+                    trace_id=state["run_id"],
+                )
+                resolved = score_res.parsed.context_resolves_it
+                is_ambiguous, options = _evaluate_ambiguity(
+                    resolved,
+                    [i.model_dump() for i in score_res.parsed.interpretations],
+                    entries,
+                    several_subjects=several_subjects,
+                )
+                may_ask = state["interactive"] and (
+                    mode == "detailed" or deps.settings.FAST_CLARIFY_POSITION != "off"
+                )
+                if is_ambiguous:
+                    updates["ambiguity_options"] = options
+                if len(options) >= 2 and not resolved and not (is_ambiguous and may_ask):
+                    subjects = updates.get("pinned_page_ids") or []
+                    updates |= _assume_meaning(options)
+                    updates["pinned_page_ids"] += _other_subjects(subjects, options)
+            except CostReserveReachedError:
+                updates["cost_cap_hit"] = True
 
         snap = await get_run_budget_snapshot(deps, run_id)
         updates["lookups_used"] = snap["lookups_used"]
@@ -372,11 +481,18 @@ def _make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) ->
             response_schema=ClarificationReply,
         )
         reply_dict = reply.model_dump() if isinstance(reply, BaseModel) else dict(reply)
-        interp = _resolve_interpretation(reply_dict, list(state.get("ambiguity_options") or []))
-        return {
+        options = list(state.get("ambiguity_options") or [])
+        interp = _resolve_interpretation(reply_dict, options)
+        updates = {
             "clarification_answer": reply_dict,
             "interpretation": interp,
+            "pinned_page_ids": _option_page_ids([o for o in options if o["label"] == interp])
+            + _other_subjects(state.get("pinned_page_ids") or [], options),
         }
+        if not options or interp != options[0]["label"]:
+            # The first query was a guess at the likeliest meaning, which the user rejected.
+            updates["first_query"] = interp
+        return updates
 
     async def fetch_article_node(branch_input: dict[str, Any]) -> dict[str, Any]:
         run_id = uuid.UUID(str(branch_input["run_id"]))
@@ -402,41 +518,52 @@ def _make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) ->
         await set_run_phase(deps, run_id, "writing")
         evidence = await load_evidence_for_write(deps, run_id=run_id, limit=evidence_limit)
         retries = int(state.get("writer_retries") or 0)
+        attempt = _attempt_key(state)
         prev_report = state.get("validation_report") or {}
         retry_violations = (
             list(prev_report.get("violations") or [])
             if retries > 0 and prev_report.get("action") == "retry_writer"
             else []
         )
-        res = await deps.gateway.invoke_structured(
-            stage="write",
-            schema=AnswerDraft,
-            messages=build_write_messages(
-                question=state["question"],
-                interpretation=state.get("interpretation"),
-                assumptions=list(state.get("assumptions") or []),
-                other_interpretations=list(state.get("other_interpretations") or []),
-                sub_questions=list(state.get("sub_questions") or []),
-                evidence=evidence,
-                article_outcomes=list(state.get("article_outcomes") or []),
-                non_interactive_dual=bool(state.get("non_interactive_dual", False)),
-                out_of_scope_reason=state.get("out_of_scope_reason"),
-                cost_cap_hit=bool(state.get("cost_cap_hit", False)),
-                budget_exhausted=bool(state.get("budget_exhausted_flag", False)),
-                retry_violations=retry_violations,
-            ),
-            mode=mode,
-            run_id=run_id,
-            call_key=f"write:{retries}",
-            preset_id=state["preset_id"],
-            is_pre_write=False,
-            cost_cap_usd=_cost_cap_decimal(deps),
-            trace_id=state["run_id"],
-        )
+        try:
+            res = await deps.gateway.invoke_structured(
+                stage="write",
+                schema=AnswerDraft,
+                messages=build_write_messages(
+                    question=state["question"],
+                    interpretation=state.get("interpretation"),
+                    assumptions=list(state.get("assumptions") or []),
+                    other_interpretations=list(state.get("other_interpretations") or []),
+                    sub_questions=list(state.get("sub_questions") or []),
+                    evidence=evidence,
+                    article_outcomes=list(state.get("article_outcomes") or []),
+                    non_interactive_dual=bool(state.get("non_interactive_dual", False)),
+                    out_of_scope_reason=state.get("out_of_scope_reason"),
+                    cost_cap_hit=bool(state.get("cost_cap_hit", False)),
+                    budget_exhausted=bool(state.get("budget_exhausted_flag", False)),
+                    retry_violations=retry_violations,
+                    max_claims=FAST_MAX_CLAIMS if mode == "fast" else DETAILED_MAX_CLAIMS,
+                ),
+                mode=mode,
+                run_id=run_id,
+                call_key=f"write:{attempt}",
+                preset_id=state["preset_id"],
+                is_pre_write=False,
+                cost_cap_usd=_cost_cap_decimal(deps),
+                trace_id=state["run_id"],
+            )
+        except CostReserveReachedError:
+            # Without an earlier draft, finalize reports the cost cap as the reason for no answer.
+            return {"cost_cap_hit": True}
+        except (ProviderUnavailableError, InvalidModelOutputError):
+            if not state.get("draft"):
+                raise
+            logger.warning("write_failed_keeping_previous_draft", run_id=state["run_id"])
+            return {}
         await emit_run_event(
             deps,
             run_id,
-            event_key=f"answer:drafted:{retries}",
+            event_key=f"answer:drafted:{attempt}",
             event_type="answer.drafted",
             visibility="detail",
             phase="writing",
@@ -457,6 +584,7 @@ def _make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) ->
         draft = AnswerDraft.model_validate(raw_draft)
         ev_map = await load_all_run_evidence_map(deps, run_id=run_id)
         retries = int(state.get("writer_retries") or 0)
+        attempt = _attempt_key(state)
         enforce = True if mode == "detailed" else bool(deps.settings.FAST_VALIDATOR_ENABLED)
         has_budget = (not state.get("cost_cap_hit", False)) and state.get("remaining_steps", 20) > 6
         result = validate_citations(
@@ -473,7 +601,7 @@ def _make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) ->
         await emit_run_event(
             deps,
             run_id,
-            event_key=f"validate:{retries}",
+            event_key=f"validate:{attempt}",
             event_type="citations.validated",
             visibility="detail",
             phase="validating",
@@ -528,6 +656,9 @@ def _make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) ->
             article_outcomes=list(state.get("article_outcomes") or []),
             cited_page_ids=cited_page_ids,
             cost_cap_hit=bool(state.get("cost_cap_hit", False)),
+            budget_exhausted=bool(state.get("budget_exhausted_flag", False))
+            or int(state.get("searches_used") or 0) >= 3
+            or int(state.get("fetches_used") or 0) >= 3,
             has_evidence=bool(ev_map),
             out_of_scope=bool(state.get("out_of_scope", False)),
         )
@@ -543,11 +674,9 @@ def _make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) ->
         )
 
         verdict_dict = state.get("judge_verdict")
-        claim_support_by_no: dict[int, str] = {}
+        claim_support = state.get("claim_support") or {}
         sq_coverage: dict[str, str] = {}
         if isinstance(verdict_dict, dict):
-            for cj in verdict_dict.get("claim_judgments") or []:
-                claim_support_by_no[int(cj["claim_no"])] = str(cj["verdict"])
             for sqc in verdict_dict.get("sub_question_coverage") or []:
                 sq_coverage[str(sqc["sq_id"])] = str(sqc["status"])
 
@@ -563,7 +692,7 @@ def _make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) ->
                         "sub_question_id": cl.sub_question_id or None,
                         "text": cl.text,
                         "is_key": cl.is_key,
-                        "support": claim_support_by_no.get(claim_no),
+                        "support": claim_support.get(cl.text),
                         "citation_nos": nos,
                     }
                 )
@@ -584,11 +713,12 @@ def _make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) ->
                 }
             )
 
+        # The meaning, assumption and alternatives decided in code win over the writer's (FR-8).
         answer_payload = {
-            "interpretation": draft.interpretation or state.get("interpretation") or None,
-            "assumptions": draft.assumptions or list(state.get("assumptions") or []),
-            "other_interpretations": draft.other_interpretations
-            or list(state.get("other_interpretations") or []),
+            "interpretation": state.get("interpretation") or draft.interpretation or None,
+            "assumptions": list(state.get("assumptions") or []) or draft.assumptions,
+            "other_interpretations": list(state.get("other_interpretations") or [])
+            or draft.other_interpretations,
             "sections": [sec.model_dump() for sec in draft.sections],
             "gaps": [g.model_dump() for g in draft.gaps],
             "summary": draft.summary,
@@ -659,6 +789,7 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         new_cands = _merge_candidates_dedupe(state.get("candidates") or [], cands)
         updates: dict[str, Any] = {
             "candidates": new_cands,
+            "search_log": [f"{query!r}: {status}, {len(cands)} results"],
             "searches_used": snap["searches_used"],
         }
         if status == "budget_exhausted":
@@ -667,79 +798,61 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
 
     async def pick_articles(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
-        cands = list(state.get("candidates") or [])
-        eligible = [c for c in cands if not c.get("is_disambiguation")]
-        if not eligible:
-            return {"next_action": {"page_ids": [], "titles": []}}
-
-        picked_ids: list[int] = []
-        picked_titles: list[str] = []
+        eligible = _addressable(state.get("candidates") or [])
+        by_id = {int(c["page_id"]): c for c in eligible}
+        # Compared subjects and chosen meanings are always read; the model fills the rest.
+        picked = [pid for pid in state.get("pinned_page_ids") or [] if pid in by_id][:3]
         if len(eligible) <= 3:
-            for c in eligible:
-                if c.get("page_id") is not None:
-                    picked_ids.append(int(c["page_id"]))
-                else:
-                    picked_titles.append(str(c["title"]))
-            return {"next_action": {"page_ids": picked_ids, "titles": picked_titles}}
-
-        try:
-            res = await deps.gateway.invoke_structured(
-                stage="pick_articles",
-                schema=PickArticlesOutput,
-                messages=build_pick_articles_messages(
-                    question=state["question"],
-                    interpretation=state.get("interpretation"),
-                    candidates=eligible,
-                    max_picks=3,
-                ),
-                mode="fast",
-                run_id=run_id,
-                call_key="pick_articles",
-                preset_id=state["preset_id"],
-                is_pre_write=True,
-                cost_cap_usd=_cost_cap_decimal(deps),
-                trace_id=state["run_id"],
-            )
-            allowed_ids = {int(c["page_id"]) for c in eligible if c.get("page_id") is not None}
-            for pid in res.parsed.page_ids:
-                if pid in allowed_ids and pid not in picked_ids:
-                    picked_ids.append(pid)
-                if len(picked_ids) >= 3:
-                    break
-        except CostReserveReachedError:
-            return {
-                "cost_cap_hit": True,
-                "next_action": {"page_ids": [], "titles": []},
-            }
-        except ValueError:
-            # Stage may be omitted in minimal presets: deterministic top-3 selection.
-            pass
-
-        if not picked_ids and not picked_titles:
-            for c in eligible[:3]:
-                if c.get("page_id") is not None:
-                    picked_ids.append(int(c["page_id"]))
-                else:
-                    picked_titles.append(str(c["title"]))
-
-        return {"next_action": {"page_ids": picked_ids, "titles": picked_titles}}
+            return {"next_action": _fetch_action(list(by_id), eligible)}
+        if len(picked) < 3:
+            try:
+                res = await deps.gateway.invoke_structured(
+                    stage="pick_articles",
+                    schema=PickArticlesOutput,
+                    messages=build_pick_articles_messages(
+                        question=state["question"],
+                        interpretation=state.get("interpretation"),
+                        candidates=eligible,
+                        max_picks=3,
+                    ),
+                    mode="fast",
+                    run_id=run_id,
+                    call_key="pick_articles",
+                    preset_id=state["preset_id"],
+                    is_pre_write=True,
+                    cost_cap_usd=_cost_cap_decimal(deps),
+                    trace_id=state["run_id"],
+                )
+                picked += [pid for pid in res.parsed.page_ids if pid in by_id]
+            except CostReserveReachedError:
+                return {"cost_cap_hit": True, "next_action": _fetch_action([], eligible)}
+            except InvalidModelOutputError:
+                logger.warning("pick_articles_failed_using_top_results", run_id=state["run_id"])
+        picked = list(dict.fromkeys(picked or by_id))[:3]
+        return {"next_action": _fetch_action(picked, eligible)}
 
     async def retrieve(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
-        query = state.get("interpretation") or state.get("first_query") or state["question"]
-        call_idx = int(state.get("retrieve_calls") or 0) + 1
-        items = await exec_retrieve_passages(
-            deps,
-            run_id=run_id,
-            query=query,
-            mode="fast",
-            k=min(12, FAST_EVIDENCE_LIMIT),
-            call_idx=call_idx,
-        )
-        return {
-            "evidence_labels": [i.label for i in items],
-            "retrieve_calls": call_idx,
+        # Each compared subject or meaning also gets its own passages, so none is crowded out.
+        pinned = set(state.get("pinned_page_ids") or [])
+        titles = {
+            str(c["title"]) for c in state.get("candidates") or [] if c.get("page_id") in pinned
         }
+        extra = sorted(titles)[:3] if len(titles) >= 2 else []
+        per_title = 4 if len(extra) == 2 else 3
+        queries = [
+            (_retrieval_query(state), min(12, FAST_EVIDENCE_LIMIT - per_title * len(extra))),
+            *((title, per_title) for title in extra),
+        ]
+        call_idx = int(state.get("retrieve_calls") or 0)
+        labels: list[str] = []
+        for query, k in queries:
+            call_idx += 1
+            items = await exec_retrieve_passages(
+                deps, run_id=run_id, query=query, mode="fast", k=k, call_idx=call_idx
+            )
+            labels.extend(i.label for i in items)
+        return {"evidence_labels": labels, "retrieve_calls": call_idx}
 
     async def light_judge(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
@@ -772,8 +885,12 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                 cost_cap_usd=_cost_cap_decimal(deps),
                 trace_id=state["run_id"],
             )
-            return {"judge_verdict": res.parsed.model_dump()}
-        except (CostReserveReachedError, ProviderUnavailableError):
+            return {
+                "judge_verdict": res.parsed.model_dump(),
+                "claim_support": _support_by_text(raw_draft, res.parsed),
+            }
+        except (CostReserveReachedError, ProviderUnavailableError, InvalidModelOutputError):
+            logger.warning("light_judge_skipped", run_id=state["run_id"])
             return {}
 
     def route_after_analyze(state: ResearchState) -> str:
@@ -806,33 +923,7 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         return "first_search"
 
     def route_after_pick(state: ResearchState) -> list[Send] | str:
-        nxt = state.get("next_action") or {}
-        page_ids = list(nxt.get("page_ids") or [])
-        titles = list(nxt.get("titles") or [])
-        cands = list(state.get("candidates") or [])
-        sends: list[Send] = []
-        for pid in page_ids[:3]:
-            sends.append(
-                Send(
-                    "fetch_article",
-                    {"run_id": state["run_id"], "page_id": pid, "title": None, "candidates": cands},
-                )
-            )
-        for title in titles[: max(0, 3 - len(sends))]:
-            sends.append(
-                Send(
-                    "fetch_article",
-                    {
-                        "run_id": state["run_id"],
-                        "page_id": None,
-                        "title": title,
-                        "candidates": cands,
-                    },
-                )
-            )
-        if sends:
-            return sends
-        return "retrieve"
+        return _fetch_sends(state) or "retrieve"
 
     def route_after_write(_state: ResearchState) -> str:
         if deps.settings.FAST_VALIDATOR_ENABLED:
@@ -929,7 +1020,20 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                 cost_cap_usd=_cost_cap_decimal(deps),
                 trace_id=state["run_id"],
             )
-            sqs = [sq.model_dump() for sq in res.parsed.sub_questions[:3]]
+            # Ids are minted here: a repeated id would overwrite another sub-question.
+            sqs = [
+                {**sq.model_dump(), "sq_id": f"sq{i}"}
+                for i, sq in enumerate(res.parsed.sub_questions[:3], 1)
+            ]
+            if dual and len(sqs) < 2:
+                sqs = [
+                    {
+                        "sq_id": f"sq{i}",
+                        "text": f"{state['question']} (meaning: {o['label']})",
+                        "queries": [o["label"]],
+                    }
+                    for i, o in enumerate(opts[:2], 1)
+                ]
             if not sqs:
                 sqs = [
                     {
@@ -978,6 +1082,9 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                 "budget_exhausted_flag": bool(state.get("budget_exhausted_flag") or budget_hit),
             }
 
+        candidates = _addressable(state.get("candidates") or [])
+        outcomes = list(state.get("article_outcomes") or [])
+        evidence = await load_evidence_for_write(deps, run_id=run_id, limit=DETAILED_EVIDENCE_LIMIT)
         try:
             res = await deps.gateway.invoke_structured(
                 stage="decide",
@@ -991,9 +1098,10 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                     fetch_failures_left=fetch_failures_left,
                     turns_left=turns_left,
                     retrieves_left=retrieves_left,
-                    candidates=list(state.get("candidates") or []),
-                    article_outcomes=list(state.get("article_outcomes") or []),
-                    evidence_labels=list(state.get("evidence_labels") or []),
+                    candidates=candidates,
+                    article_outcomes=outcomes,
+                    evidence=evidence,
+                    search_log=list(state.get("search_log") or []),
                     judge_notes=list(state.get("judge_notes") or []),
                 ),
                 mode="detailed",
@@ -1023,12 +1131,18 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         elif chosen == "retrieve" and retrieves_left == 0:
             chosen = "finish"
 
-        unit_id = act.unit_id.strip() or f"s{snap['searches_used'] + 1}"
+        tried = {o.get("page_id") for o in outcomes} | {o.get("title") for o in outcomes}
+        wanted = [
+            c["page_id"]
+            for c in candidates
+            if c["page_id"] in act.page_ids and not tried & {c["page_id"], c["title"]}
+        ]
         next_action = {
             "action": chosen,
-            "unit_id": unit_id,
+            # Minted here: a unit id repeated by the model would replay the earlier search.
+            "unit_id": f"s{snap['searches_used'] + 1}",
             "query": act.query.strip(),
-            "page_ids": [int(p) for p in act.page_ids[: max(1, fetches_left)]],
+            **_fetch_action(wanted[:fetches_left], candidates),
             "k": act.k or 8,
             "reason": act.reason,
         }
@@ -1052,6 +1166,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         new_cands = _merge_candidates_dedupe(state.get("candidates") or [], cands)
         updates: dict[str, Any] = {
             "candidates": new_cands,
+            "search_log": [f"{query!r}: {status}, {len(cands)} results"],
             "searches_used": snap["searches_used"],
         }
         if status == "budget_exhausted":
@@ -1062,7 +1177,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         run_id = uuid.UUID(state["run_id"])
         nxt = state.get("next_action") or {}
         call_idx = int(state.get("retrieve_calls") or 0) + 1
-        query = str(nxt.get("query") or state.get("interpretation") or state["question"])
+        query = str(nxt.get("query") or _retrieval_query(state))
         k = int(nxt.get("k") or 8)
         items = await exec_retrieve_passages(
             deps,
@@ -1087,7 +1202,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                 if call_idx >= MAX_RETRIEVE_CALLS_PER_RUN:
                     break
                 queries = list(sq.get("queries") or [])
-                q = str(queries[0] if queries else sq.get("text") or state["question"])
+                q = str(sq.get("text") or (queries[0] if queries else state["question"]))
                 call_idx += 1
                 items = await exec_retrieve_passages(
                     deps,
@@ -1145,6 +1260,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
             verdict = res.parsed
             updates: dict[str, Any] = {
                 "judge_verdict": verdict.model_dump(),
+                "claim_support": _support_by_text(raw_draft, verdict),
                 "searches_used": snap["searches_used"],
                 "fetches_used": snap["fetches_used"],
                 "fetch_failures": snap["fetch_failures"],
@@ -1180,11 +1296,22 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
             return updates
         except CostReserveReachedError:
             return {"cost_cap_hit": True, "revision_triggered": False}
+        except (ProviderUnavailableError, InvalidModelOutputError):
+            # The citations are already checked in code; losing the answer would be worse.
+            logger.warning("judge_failed_answer_kept", run_id=state["run_id"])
+            return {"revision_triggered": False}
 
     async def rewrite(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
         await set_run_phase(deps, run_id, "revising")
         ev_map = await load_all_run_evidence_map(deps, run_id=run_id)
+        unsupported = _unsupported_texts(state)
+        updates: dict[str, Any] = {
+            "writer_retries": int(state.get("writer_retries") or 0) + 1,
+            "dropped_claims_count": int(state.get("dropped_claims_count") or 0) + len(unsupported),
+        }
+        previous = AnswerDraft.model_validate(state.get("draft"))
+        draft = previous.model_copy(deep=True)
         try:
             res = await deps.gateway.invoke_structured(
                 stage="rewrite",
@@ -1203,9 +1330,28 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                 cost_cap_usd=_cost_cap_decimal(deps),
                 trace_id=state["run_id"],
             )
-            return {"draft": res.parsed.model_dump()}
+            draft = res.parsed
         except CostReserveReachedError:
-            return {"cost_cap_hit": True}
+            updates["cost_cap_hit"] = True
+        except (ProviderUnavailableError, InvalidModelOutputError):
+            logger.warning("rewrite_failed_dropping_unsupported_claims", run_id=state["run_id"])
+        # The rewrite may fail, keep a rejected claim or drop it silently: code has the last word.
+        draft.gaps = [
+            *previous.gaps,
+            *(
+                GapItem(
+                    sub_question_id=claim.sub_question_id,
+                    kind="unverified_claim",
+                    detail=f"The cited sources do not support: {claim.text[:160]}",
+                )
+                for section in previous.sections
+                for claim in section.claims
+                if claim.text in unsupported
+            ),
+        ]
+        for section in draft.sections:
+            section.claims = [c for c in section.claims if c.text not in unsupported]
+        return updates | {"draft": draft.model_dump()}
 
     def route_after_analyze(state: ResearchState) -> str:
         if state.get("out_of_scope"):
@@ -1226,22 +1372,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         if action == "search":
             return "search_node"
         if action == "fetch":
-            cands = list(state.get("candidates") or [])
-            pids = list(nxt.get("page_ids") or [])
-            if pids:
-                return [
-                    Send(
-                        "fetch_article",
-                        {
-                            "run_id": state["run_id"],
-                            "page_id": int(pid),
-                            "title": None,
-                            "candidates": cands,
-                        },
-                    )
-                    for pid in pids[:3]
-                ]
-            return "retrieve_node"
+            return _fetch_sends(state) or "retrieve_node"
         if action == "retrieve":
             return "retrieve_node"
         return "collect_evidence"
@@ -1250,59 +1381,12 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         report = state.get("validation_report") or {}
         if report.get("action") == "retry_writer":
             return "write"
-        return "judge"
-
-    def route_after_validate_post_rewrite(_state: ResearchState) -> str:
-        return "finalize"
-
-    async def validate_post_rewrite(state: ResearchState) -> dict[str, Any]:
-        run_id = uuid.UUID(state["run_id"])
-        await set_run_phase(deps, run_id, "validating")
-        raw_draft = state.get("draft")
-        if not raw_draft:
-            return {
-                "citations": [],
-                "validation_report": {"action": "proceed", "violations": [], "drift_warnings": []},
-            }
-        draft = AnswerDraft.model_validate(raw_draft)
-        ev_map = await load_all_run_evidence_map(deps, run_id=run_id)
-        result = validate_citations(
-            draft,
-            ev_map,
-            retry_count=1,
-            has_retry_budget=False,
-            enforce_rejection=True,
-        )
-        total_dropped = int(state.get("dropped_claims_count") or 0) + result.dropped_claims
-        await emit_run_event(
-            deps,
-            run_id,
-            event_key="validate:post_rewrite",
-            event_type="citations.validated",
-            visibility="detail",
-            phase="validating",
-            headline=None,
-            payload=result.to_report(),
-        )
-        return {
-            "draft": result.validated_draft.model_dump(),
-            "validation_report": result.to_report(),
-            "citations": [c.to_dict() for c in result.citations],
-            "dropped_claims_count": total_dropped,
-        }
+        return "finalize" if state.get("out_of_scope") else "judge"
 
     def route_after_judge(state: ResearchState) -> str:
         if state.get("revision_triggered"):
             return "decide"
-        verdict = state.get("judge_verdict")
-        if not isinstance(verdict, dict) or verdict.get("verdict") != "revise":
-            return "finalize"
-        has_unsupported = any(
-            cj.get("verdict") == "unsupported" for cj in (verdict.get("claim_judgments") or [])
-        )
-        if has_unsupported and not state.get("cost_cap_hit"):
-            return "rewrite"
-        return "finalize"
+        return "rewrite" if _unsupported_texts(state) else "finalize"
 
     builder = StateGraph(ResearchState)
     builder.add_node("intake", shared["intake"])
@@ -1319,7 +1403,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
     builder.add_node("validate_citations", shared["validate_citations"])
     builder.add_node("judge", judge, retry_policy=_LLM_RETRY_POLICY)
     builder.add_node("rewrite", rewrite, retry_policy=_LLM_RETRY_POLICY)
-    builder.add_node("validate_post_rewrite", validate_post_rewrite)
+    builder.add_node("validate_post_rewrite", shared["validate_citations"])
     builder.add_node("finalize", shared["finalize"])  # NO RetryPolicy
 
     builder.add_edge(START, "intake")
@@ -1345,7 +1429,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
     builder.add_conditional_edges(
         "validate_citations",
         route_after_validate,
-        ["write", "judge"],
+        ["write", "judge", "finalize"],
     )
     builder.add_conditional_edges(
         "judge",
@@ -1353,11 +1437,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         ["decide", "rewrite", "finalize"],
     )
     builder.add_edge("rewrite", "validate_post_rewrite")
-    builder.add_conditional_edges(
-        "validate_post_rewrite",
-        route_after_validate_post_rewrite,
-        ["finalize"],
-    )
+    builder.add_edge("validate_post_rewrite", "finalize")
     builder.add_edge("finalize", END)
 
     return builder.compile(checkpointer=checkpointer)
