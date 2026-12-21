@@ -15,6 +15,7 @@ from tests.integration.test_guards import Env, env  # noqa: F401
 from wikiwoowoo.cli.main import app as cli_app
 from wikiwoowoo.db.repos import ledger
 from wikiwoowoo.db.repos import runs as runs_repo
+from wikiwoowoo.llm.errors import CostReserveReachedError
 from wikiwoowoo.llm.usage import TokenUsage
 from wikiwoowoo.worker.leader import MaintenanceLeader
 
@@ -147,7 +148,7 @@ async def test_repeated_call_still_respects_the_run_cap(env: Env) -> None:  # no
     run = await env.run(ctx)
     await _reserve(env, run, "c1", "0.30")
     await _settle(env, run, "c1", "0.30")
-    with pytest.raises(ledger.CostReserveReachedError):
+    with pytest.raises(CostReserveReachedError):
         await _reserve(env, run, "c1", "0.30")  # 0.60 > the run's 0.50
 
 

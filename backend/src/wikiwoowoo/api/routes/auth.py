@@ -134,7 +134,8 @@ async def register(
 
     async with state.pools.app_pool.connection() as conn:
         flags = await users_repo.get_service_flags(conn)
-        if flags.registration_mode == "closed" or state.settings.REGISTRATION_MODE == "closed":
+        # Invites and domain lists are not enforced yet: every mode but "open" is closed.
+        if flags.registration_mode != "open" or state.settings.REGISTRATION_MODE != "open":
             await conn.commit()
             raise ForbiddenError("Registration is currently closed.", code="registration_closed")
 

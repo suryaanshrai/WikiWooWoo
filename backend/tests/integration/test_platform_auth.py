@@ -160,3 +160,26 @@ async def test_revocation_cache_loads_only_what_can_still_matter(env: Env) -> No
         families, _, _ = await users_repo.load_revocation_state(conn)
         await conn.commit()
     assert families == {fams[0]}
+
+
+@pytest.mark.parametrize("mode", ["invite_only", "domain_allowlist", "closed"])
+async def test_a_restricted_registration_mode_is_never_open(env: Env, mode: str) -> None:  # noqa: F811
+    """Invites and domain lists are not built yet, so these modes must refuse, not let all in."""
+    reg = {"email": "x@example.com", "password": PASSWORD, "turnstile_token": "t"}
+    settings = env.app.state.wk.settings
+    env.app.state.wk.settings = settings.model_copy(update={"REGISTRATION_MODE": mode})
+    resp = await env.client.post("/v1/auth/register", json=reg)
+    assert (resp.status_code, resp.json()["error"]["code"]) == (403, "registration_closed")
+
+    env.app.state.wk.settings = settings
+    await env.execute(
+        "INSERT INTO service_flags (key, value, updated_at) VALUES ('registration_mode',"
+        " to_jsonb(%s::text), now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        mode,
+    )
+    try:
+        assert (await env.client.post("/v1/auth/register", json=reg)).status_code == 403
+    finally:
+        await env.execute(
+            "UPDATE service_flags SET value = '\"open\"' WHERE key = 'registration_mode'"
+        )
