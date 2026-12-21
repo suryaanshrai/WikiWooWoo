@@ -1,4 +1,4 @@
-# Operator model presets for WikiWooWoo (D-61, D-68, D-78).
+# Which model does which step. The first model in a chain is used; the others take over when it is down.
 # Model identifiers live only in config files, never hardcoded in Python.
 # Re-check exact provider model IDs before live deployment.
 

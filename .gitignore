@@ -1,11 +1,12 @@
-# Obsidian per-user state
-.obsidian/workspace*.json
+# Personal tools
+.obsidian/
+CLAUDE.local.md
 
 # Research scratch (Wikipedia Parsoid HTML samples)
 /merc.html
 /rev.html
 
-# Python / Node / env (for implementation phase)
+# Python / Node / env
 __pycache__/
 *.pyc
 .venv/

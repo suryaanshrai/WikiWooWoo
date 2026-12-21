@@ -5,14 +5,14 @@ description: Run WikiWooWoo eval cases through the research pipeline, judge answ
 
 # /eval
 
-Arguments: see `docs/06-evals-tests/eval-skill-spec.md` section 2. Default: all cases from `evals/cases/*.yaml`, both modes (`fast`, `detailed`), operator presets, 3 judges (D-18).
+Background: `docs/evals.md`. Default: all cases from `evals/cases/*.yaml`, both modes (`fast`, `detailed`), operator presets, 3 judges.
 
 Supported flags:
 - `--suite <name,...>`, `--tags <tag,...>`, `--cases <id,...>`
 - `--smoke` (shortcut: `--tags smoke --judges 1 --offline`)
 - `--modes fast,detailed`, `--presets <id,...>`, `--models <stage=model,...>`
 - `--repeat <k>`, `--judges <n>`, `--max-cost <usd>` (default `5.00`)
-- `--offline` / `--live` (default per D-59: recorded regression cases `--offline`, else `--live`)
+- `--offline` / `--live` (default: recorded regression cases `--offline`, else `--live`)
 - `--baseline <report dir>`, `--experiment <E1..E7>`, `--no-judge`, `--tag-baseline`
 
 Keep context small: never read run artifacts yourself except bundles you pass to judges and the final report summary.

@@ -1,4 +1,4 @@
-# Production stack (D-71/72/73): api + worker + one-shot migrate. Postgres is EXTERNAL (existing host DB).
+# Production: api, worker and a one-time migrate. Postgres runs outside, on the host.
 # Usage: see deploy/README.md. Secrets live as 0400 files owned by uid 10001 in ./secrets (WK_SECRETS_DIR).
 name: wikiwoowoo
 

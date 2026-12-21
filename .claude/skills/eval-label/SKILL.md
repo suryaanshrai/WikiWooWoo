@@ -1,11 +1,11 @@
 ---
 name: eval-label
-description: Draft human calibration labels for WikiWooWoo eval cases and measure judge-panel agreement (accuracy and Cohen's kappa) against user-reviewed labels (D-60). Use when calibrating the eval rubric or judge model.
+description: Draft human calibration labels for WikiWooWoo eval cases and measure judge-panel agreement (accuracy and Cohen's kappa) against user-reviewed labels. Use when calibrating the eval rubric or judge model.
 ---
 
 # /eval-label
 
-Calibration workflow per D-60 (`docs/06-evals-tests/eval-design.md` section 3.2 and `eval-skill-spec.md` section 7).
+Compares the judges with labels a person has reviewed. Metrics are explained in `docs/evals.md`.
 
 ## Modes
 

@@ -1,0 +1,24 @@
+# Decisions
+
+The choices that shape the code, and why. The longer design history is in git (before the commit that added this file).
+
+| Topic | Choice | Why |
+|---|---|---|
+| Two active runs | One limit of 2 for the whole service. The app refuses to start with a higher value. | The problem statement says so. Extra questions wait in a visible queue. |
+| Queue order | Users with fewer active runs first, then the oldest question | With only two slots, plain age order lets one user take both |
+| Runs that wait for a reply | Do not count as active | Otherwise one unanswered question could block the service for hours |
+| One database | Postgres holds data, queue, events, vectors and checkpoints | One thing to run, back up and restore; a finished run, its answer and its notification are saved together |
+| Agent framework | Open-source LangGraph inside our worker | Gives checkpoints and pause/resume; queue, limits and events stay our own code |
+| Limits in the database | Searches, articles and model cost are reserved before each call | Holds across retries, restarts and parallel steps |
+| Failed fetches | Do not use up one of the three articles, but three failures end fetching | A broken page should not cost the user an article, and must not loop forever |
+| Shared article collection | All users share articles; runs and answers are private | Wikipedia is public, and reuse saves time and requests |
+| 7-day expiry | Articles are fetched again after a week | Keeps answers current; cited passages are copied into the answer |
+| Two modes | Fast and Detailed, chosen per question | Most questions need one or two articles; some need a longer search and a review |
+| Extra round in Fast | One more search and article if the draft misses something | The problem statement asks the assistant to look further when evidence is thin |
+| Citation check in code | Runs on every answer | A model that checks itself misses its own mistakes; code does not cost anything |
+| Answer appears at once | No word-by-word streaming of the answer | Unchecked claims should not be shown and then disappear |
+| Notifications | Open browser tab first, email otherwise | Reaches the user wherever they are, without a second email for something they already saw |
+| Wikipedia access | The official API with plain HTTP, no wrapper library | Search results, page ids and revisions come in one call; fewer dependencies |
+| Models | Set by the operator in `config/model-presets.yaml`, with fallbacks | Users should pick speed or depth, not model names |
+| Email verification | On | Otherwise anyone could sign up with a stranger's address and send them mail |
+| Eval judges | Claude Code subagents, not a paid API | Only the app itself costs money during an eval run |
