@@ -12,7 +12,8 @@ from wikiwoowoo.core.metrics import wk_llm_circuit_open
 class CircuitBreaker:
     """Sliding-window circuit breaker: 3 failures in 60 s -> open for 60 s.
 
-    After the open period elapses, allows one half-open probe. If every model in a
+    After the open period elapses, allows one half-open probe per open period (a probe that
+    never reports back must not block the model for good). If every model in a
     fallback chain is open, ``select_chain`` returns the full chain starting at the
     primary so a transient blip cannot self-lock.
     """
@@ -31,7 +32,6 @@ class CircuitBreaker:
         self._clock = clock
         self._failures: dict[str, deque[float]] = {}
         self._opened_until: dict[str, float] = {}
-        self._half_open_in_flight: set[str] = set()
 
     @staticmethod
     def _split_labels(model_spec: str) -> tuple[str, str]:
@@ -49,16 +49,8 @@ class CircuitBreaker:
 
     def is_open(self, model_spec: str) -> bool:
         """Return True if the breaker should currently skip ``model_spec``."""
-        now = self._clock()
         opened_until = self._opened_until.get(model_spec)
-        if opened_until is None:
-            return False
-        if now < opened_until:
-            return True
-        # Open window elapsed: transition to half-open (allow a single probe).
-        if model_spec in self._half_open_in_flight:
-            return True
-        return False
+        return opened_until is not None and self._clock() < opened_until
 
     def allow_attempt(self, model_spec: str) -> bool:
         """Check and reserve a half-open probe slot if the open period just elapsed."""
@@ -68,29 +60,24 @@ class CircuitBreaker:
             return True
         if now < opened_until:
             return False
-        if model_spec in self._half_open_in_flight:
-            return False
-        self._half_open_in_flight.add(model_spec)
+        self._opened_until[model_spec] = now + self._open_seconds
         return True
 
     def record_success(self, model_spec: str) -> None:
         """Reset failure tracking and close the circuit."""
         self._failures.pop(model_spec, None)
         self._opened_until.pop(model_spec, None)
-        self._half_open_in_flight.discard(model_spec)
         prov, name = self._split_labels(model_spec)
         wk_llm_circuit_open.labels(provider=prov, model=name).set(0)
 
     def record_failure(self, model_spec: str) -> bool:
         """Record a transient failure; returns True if the circuit is now open."""
         now = self._clock()
-        was_half_open = model_spec in self._half_open_in_flight
-        self._half_open_in_flight.discard(model_spec)
-
+        was_open = model_spec in self._opened_until
         bucket = self._prune_failures(model_spec, now)
         bucket.append(now)
 
-        if was_half_open or len(bucket) >= self._failure_threshold:
+        if was_open or len(bucket) >= self._failure_threshold:
             self._opened_until[model_spec] = now + self._open_seconds
             prov, name = self._split_labels(model_spec)
             wk_llm_circuit_open.labels(provider=prov, model=name).set(1)
