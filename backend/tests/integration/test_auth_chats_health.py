@@ -69,14 +69,11 @@ async def _flush_emails(app: Any, settings: Settings) -> int:
         return await flush_outbound_emails(conn, settings)
 
 
-async def _clear_mailpit() -> None:
-    async with httpx.AsyncClient(timeout=5.0) as client:
-        await client.delete(f"{MAILPIT_API}/api/v1/messages")
-
-
 async def _latest_mailpit_text(to_email: str) -> str:
     async with httpx.AsyncClient(timeout=5.0) as client:
-        resp = await client.get(f"{MAILPIT_API}/api/v1/messages")
+        resp = await client.get(
+            f"{MAILPIT_API}/api/v1/search", params={"query": f'to:"{to_email}"'}
+        )
         resp.raise_for_status()
         messages = resp.json().get("messages", [])
         for msg in messages:
@@ -146,7 +143,6 @@ async def _register_and_verify(
     ip: str = "203.0.113.10",
 ) -> tuple[str, str]:
     """Helper returning ``(access_token, refresh_cookie)`` for a verified user."""
-    await _clear_mailpit()
     reg = await client.post(
         "/v1/auth/register",
         json={
@@ -176,7 +172,6 @@ async def test_full_auth_mailpit_verify_login_refresh_reuse_logout(
     db_conn: psycopg.Connection[dict[str, object]],
 ) -> None:
     app, client, settings = api_env
-    await _clear_mailpit()
     email = "ada@example.com"
     pw = "a-very-safe-passphrase-123"
 
@@ -460,7 +455,6 @@ async def test_rate_limits_429_and_password_reset_keeps_tokens(
     assert pt.status_code == 201
     pt_raw = pt.json()["token"]
 
-    await _clear_mailpit()
     req = await client.post(
         "/v1/auth/password-reset/request",
         json={"email": "reset@example.com", "turnstile_token": "valid-turnstile"},
@@ -470,7 +464,6 @@ async def test_rate_limits_429_and_password_reset_keeps_tokens(
     assert await _flush_emails(app, settings) >= 1
     reset_tok = _extract_token_param(await _latest_mailpit_text("reset@example.com"))
 
-    await _clear_mailpit()
     conf = await client.post(
         "/v1/auth/password-reset/confirm",
         json={"token": reset_tok, "new_password": "brand-new-strong-password"},
@@ -645,3 +638,74 @@ async def test_verification_disabled_registers_active_user(
     # Never recorded as verified, so re-enabling the flag gates this account again.
     assert user == {"status": "active", "email_verified_at": None}
     assert db_conn.execute("SELECT count(*) AS n FROM outbound_emails").fetchone() == {"n": 0}
+
+
+@pytest.mark.integration
+async def test_refresh_needs_csrf_header_and_a_live_session(
+    api_env: tuple[Any, httpx.AsyncClient, Settings],
+    db_conn: psycopg.Connection[dict[str, object]],
+) -> None:
+    app, client, settings = api_env
+    _, cookie = await _register_and_verify(app, client, settings, "session@example.com")
+    cookies = {"wk_refresh": cookie}
+
+    # Right origin, header missing: exactly what a cross-site form post could look like.
+    no_header = await client.post(
+        "/v1/auth/refresh", headers={"Origin": BASE_URL}, cookies=cookies
+    )
+    assert no_header.status_code == 403
+    assert no_header.json()["error"]["code"] == "csrf_check_failed"
+
+    db_conn.execute("UPDATE auth_sessions SET idle_expires_at = now() - interval '1 second'")
+    expired = await client.post("/v1/auth/refresh", headers=CSRF_HEADERS, cookies=cookies)
+    assert expired.status_code == 401
+    assert expired.json()["error"]["code"] == "token_expired"
+
+
+@pytest.mark.integration
+async def test_mailed_links_expire_and_work_once(
+    api_env: tuple[Any, httpx.AsyncClient, Settings],
+    db_conn: psycopg.Connection[dict[str, object]],
+) -> None:
+    app, client, settings = api_env
+    email = "links@example.com"
+    captcha = {"turnstile_token": "valid-turnstile"}
+    reg = await client.post(
+        "/v1/auth/register", json={"email": email, "password": "old-password-12345", **captcha}
+    )
+    assert reg.status_code == 202
+    await _flush_emails(app, settings)
+    token = _extract_token_param(await _latest_mailpit_text(email))
+
+    db_conn.execute("UPDATE email_verifications SET expires_at = now() - interval '1 second'")
+    stale = await client.post("/v1/auth/verify", json={"token": token})
+    assert stale.status_code == 400
+    db_conn.execute("UPDATE email_verifications SET expires_at = now() + interval '1 hour'")
+    assert (await client.post("/v1/auth/verify", json={"token": token})).status_code == 200
+
+    asked = await client.post(
+        "/v1/auth/password-reset/request", json={"email": email, **captcha}
+    )
+    assert asked.status_code == 202
+    await _flush_emails(app, settings)
+    reset = _extract_token_param(await _latest_mailpit_text(email))
+
+    async def confirm(password: str) -> int:
+        r = await client.post(
+            "/v1/auth/password-reset/confirm", json={"token": reset, "new_password": password}
+        )
+        return r.status_code
+
+    db_conn.execute("UPDATE password_resets SET expires_at = now() - interval '1 second'")
+    assert await confirm("stale-password-12345") == 400
+    db_conn.execute("UPDATE password_resets SET expires_at = now() + interval '1 hour'")
+    assert await confirm("new-password-12345") == 200
+    assert await confirm("second-password-12345") == 400
+
+    async def login(password: str) -> int:
+        r = await client.post("/v1/auth/login", json={"email": email, "password": password})
+        return r.status_code
+
+    assert await login("new-password-12345") == 200
+    assert await login("old-password-12345") == 401
+    assert await login("second-password-12345") == 401

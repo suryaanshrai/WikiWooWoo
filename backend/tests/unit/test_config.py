@@ -47,6 +47,16 @@ def test_missing_global_daily_spend_cap_refuses_boot(
 
 
 @pytest.mark.unit
+def test_more_than_two_active_runs_refuses_boot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _base_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("GLOBAL_MAX_ACTIVE_RUNS", "3")
+    with pytest.raises(ConfigError):
+        load_settings(secrets_dir=tmp_path)
+
+
+@pytest.mark.unit
 def test_settings_defaults_and_secret_redaction(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -62,10 +72,11 @@ def test_settings_defaults_and_secret_redaction(
     assert settings.PUBLIC_BASE_URL == "https://research.example.com"
     assert settings.GLOBAL_DAILY_SPEND_CAP_USD == Decimal("12.50")
     assert settings.WIKIMEDIA_RATE_PER_MIN == 150
-    assert settings.GLOBAL_MAX_ACTIVE_RUNS == 10
+    assert settings.GLOBAL_MAX_ACTIVE_RUNS == 2
     assert settings.RUN_COST_CAP_USD == Decimal("0.50")
     assert settings.CLARIFICATION_TTL == timedelta(hours=3)
     assert settings.INDEX_TTL == timedelta(days=7)
+    assert settings.EMAIL_VERIFICATION_ENABLED is True  # D-82
 
     # Secrets must never leak in repr/str
     for text in (repr(settings), str(settings), repr(settings.secrets), str(settings.secrets)):

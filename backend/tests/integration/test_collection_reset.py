@@ -187,6 +187,7 @@ def test_collection_reset_refuses_active_runs_then_forces_and_preserves_history(
     test_db_url: str,
     db_conn: psycopg.Connection[dict[str, object]],
 ) -> None:
+    db_conn.execute("TRUNCATE users, articles CASCADE")  # other tests share this database
     seeded = _seed_collection_and_run_history(db_conn, include_running_run=True)
     runner = CliRunner()
 

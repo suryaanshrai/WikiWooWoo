@@ -143,7 +143,8 @@ class Settings(BaseSettings):
 
     # Optional settings with spec defaults (00-core.md §16, D-79)
     LANGGRAPH_STRICT_MSGPACK: bool = True
-    GLOBAL_MAX_ACTIVE_RUNS: int = Field(default=10, ge=1)
+    # Problem statement NFR-1: "At most two research runs may be active at once" (D-84).
+    GLOBAL_MAX_ACTIVE_RUNS: int = Field(default=2, ge=1, le=2)
     PER_USER_MAX_ACTIVE_RUNS: int = Field(default=2, ge=1)
     WORKER_MAX_RUNS: int = Field(default=25, ge=1)
     RUN_LEASE_SECONDS: int = Field(default=60, ge=10)
@@ -163,7 +164,7 @@ class Settings(BaseSettings):
     REGISTER_GLOBAL_HOUR: int = Field(default=100, ge=1)
     REGISTRATION_MODE: Literal["open", "domain_allowlist", "invite_only", "closed"] = "open"
     CAPTCHA_ENABLED: bool = True
-    EMAIL_VERIFICATION_ENABLED: bool = False
+    EMAIL_VERIFICATION_ENABLED: bool = True
     TURNSTILE_SITE_KEY: str = ""
     FORWARDED_ALLOW_IPS: str = "127.0.0.1"
 

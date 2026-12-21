@@ -135,15 +135,14 @@ class IngestionPipeline:
 
             while True:
                 async with self._pool.connection() as conn:
+                    # Status first: an article finishing between the reads is then reused below.
+                    st = await collection_repo.get_article_status(conn, page_id)
                     reusable = await collection_repo.get_reusable_article(
                         conn, page_id=page_id, run_id=run_id, for_share=True
                     )
-                    if reusable is not None:
-                        await conn.commit()
-                        return "reused", reusable
-
-                    st = await collection_repo.get_article_status(conn, page_id)
                     await conn.commit()
+                if reusable is not None:
+                    return "reused", reusable
 
                 if st is not None:
                     if st.status == "failed":

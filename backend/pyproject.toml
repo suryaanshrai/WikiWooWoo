@@ -78,6 +78,7 @@ ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S105", "S106", "S108"]
+"**/0001_initial_schema.py" = ["E501"]  # SQL kept as written; applied migrations are not edited
 
 [tool.mypy]
 python_version = "3.12"

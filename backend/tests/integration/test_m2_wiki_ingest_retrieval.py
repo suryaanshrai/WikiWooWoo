@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -296,6 +297,50 @@ async def test_claim_row_dedupe_concurrent_runs(
             "SELECT raw_bytes FROM article_sources WHERE page_id = 7001"
         ).fetchone()
         assert src_row is not None and int(str(src_row["raw_bytes"])) > 0
+    finally:
+        await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_article_finishing_between_reads_is_reused(
+    test_db_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner may finish right after the waiter's first read; the waiter must not retry."""
+    row = SimpleNamespace(status="fetching", last_error=None)
+    reads = 0
+
+    def after_read() -> None:
+        nonlocal reads
+        reads += 1
+        row.status = "ready"
+
+    async def status(*_a: Any, **_k: Any) -> Any:
+        seen = SimpleNamespace(status=row.status, last_error=None)
+        after_read()
+        return seen
+
+    async def reusable(*_a: Any, **_k: Any) -> Any:
+        found = row if row.status == "ready" else None
+        after_read()
+        return found
+
+    monkeypatch.setattr(collection_repo, "get_article_status", status)
+    monkeypatch.setattr(collection_repo, "get_reusable_article", reusable)
+    pool = create_app_pool(test_db_url, max_size=2)
+    await pool.open(wait=True)
+    try:
+        pipe = IngestionPipeline(
+            pool=pool,
+            wikimedia=None,  # type: ignore[arg-type]
+            embeddings=None,  # type: ignore[arg-type]
+            wait_timeout_seconds=2.0,
+            poll_interval_seconds=0.05,
+        )
+        result, _ = await pipe._wait_for_owner(
+            page_id=1, run_id=new_uuid7(), title="T", canonical_url="u"
+        )
+        assert result == "reused"
+        assert reads == 2
     finally:
         await pool.close()
 

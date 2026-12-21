@@ -60,7 +60,7 @@ def _make_settings(db_url: str, **overrides: Any) -> Settings:
         "BROWSER_ACK_SECONDS": 30,
         "SUBMIT_PER_MIN": 100,
         "USER_DAILY_RUN_QUOTA": 20,
-        "GLOBAL_MAX_ACTIVE_RUNS": 3,
+        "GLOBAL_MAX_ACTIVE_RUNS": 2,
         "PER_USER_MAX_ACTIVE_RUNS": 2,
         "RUN_LEASE_SECONDS": 60,
         "RUN_HEARTBEAT_SECONDS": 1,
@@ -127,16 +127,13 @@ def _auth_headers(app: Any, ctx: UserContext) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-async def _clear_mailpit() -> None:
-    async with httpx.AsyncClient(timeout=5.0) as client:
-        await client.delete(f"{MAILPIT_API_URL}/api/v1/messages")
-
-
 async def _wait_for_mailpit(to_email: str, *, timeout_s: float = 5.0) -> dict[str, Any]:
     deadline = asyncio.get_running_loop().time() + timeout_s
     async with httpx.AsyncClient(timeout=5.0) as client:
         while asyncio.get_running_loop().time() < deadline:
-            resp = await client.get(f"{MAILPIT_API_URL}/api/v1/messages")
+            resp = await client.get(
+                f"{MAILPIT_API_URL}/api/v1/search", params={"query": f'to:"{to_email}"'}
+            )
             resp.raise_for_status()
             for msg in resp.json().get("messages", []):
                 if any(r.get("Address", "").lower() == to_email.lower() for r in msg.get("To", [])):
@@ -271,8 +268,8 @@ async def test_20x_dup_request_id_and_submit_guards(test_db_url: str) -> None:
 async def test_two_worker_caps_and_drain(test_db_url: str, tmp_path: Path) -> None:
     settings = _make_settings(
         test_db_url,
-        GLOBAL_MAX_ACTIVE_RUNS=3,
-        PER_USER_MAX_ACTIVE_RUNS=2,
+        GLOBAL_MAX_ACTIVE_RUNS=2,
+        PER_USER_MAX_ACTIVE_RUNS=1,  # below the global cap, so each cap is seen on its own
         RUN_HEARTBEAT_SECONDS=1,
     )
     pool = create_app_pool(test_db_url, max_size=15, name="wk-m4-caps")
@@ -283,6 +280,7 @@ async def test_two_worker_caps_and_drain(test_db_url: str, tmp_path: Path) -> No
         async with pool.connection() as conn:
             _, ctx_a = await _seed_verified_user(conn, email="cap-a@example.com")
             _, ctx_b = await _seed_verified_user(conn, email="cap-b@example.com")
+            _, ctx_c = await _seed_verified_user(conn, email="cap-c@example.com")
             for i in range(5):
                 await runs_repo.submit_run(
                     conn,
@@ -299,10 +297,10 @@ async def test_two_worker_caps_and_drain(test_db_url: str, tmp_path: Path) -> No
                     default_daily_quota=20,
                     global_daily_cap_usd=Decimal("50.00"),
                 )
-            for i in range(2):
+            for i, ctx in enumerate((ctx_b, ctx_c)):
                 await runs_repo.submit_run(
                     conn,
-                    ctx_b,
+                    ctx,
                     request_id=f"cap-b-{i}",
                     question=f"Question B {i}?",
                     mode="fast",
@@ -318,6 +316,7 @@ async def test_two_worker_caps_and_drain(test_db_url: str, tmp_path: Path) -> No
             await conn.commit()
 
         release = asyncio.Event()
+        full = asyncio.Event()
         max_global_seen = 0
         max_per_user_seen: dict[uuid.UUID, int] = {}
         active_now: dict[uuid.UUID, uuid.UUID] = {}
@@ -329,6 +328,8 @@ async def test_two_worker_caps_and_drain(test_db_url: str, tmp_path: Path) -> No
             async with lock:
                 active_now[ctx.run_id] = uid
                 max_global_seen = max(max_global_seen, len(active_now))
+                if len(active_now) == 2:
+                    full.set()
                 u_cnt = sum(1 for v in active_now.values() if v == uid)
                 max_per_user_seen[uid] = max(max_per_user_seen.get(uid, 0), u_cnt)
             try:
@@ -359,29 +360,29 @@ async def test_two_worker_caps_and_drain(test_db_url: str, tmp_path: Path) -> No
         )
         w1.start()
         w2.start()
-        await asyncio.sleep(0.6)
+        await asyncio.wait_for(full.wait(), 10)
+        await asyncio.sleep(0.5)  # several more admission polls: a third run must not start
 
-        assert max_global_seen == 3
-        assert max_per_user_seen[ctx_a.user_id] == 2
-        assert max_per_user_seen[ctx_b.user_id] == 1
+        assert max_global_seen == 2
+        assert max_per_user_seen == {ctx_a.user_id: 1, ctx_b.user_id: 1}
         assert (tmp_path / "hb1").exists()
 
         # Drain with short timeout requeues active runs as resume_drain (T5b)
         requeued_1 = await w1.drain(timeout_seconds=0.2)
         requeued_2 = await w2.drain(timeout_seconds=0.2)
-        assert requeued_1 + requeued_2 == 3
+        assert requeued_1 + requeued_2 == 2
 
         async with pool.connection() as conn:
             cur = await conn.execute(
                 "SELECT count(*)::int AS cnt FROM runs WHERE queued_reason = 'resume_drain'"
             )
             row = await cur.fetchone()
-            assert row is not None and row["cnt"] == 3
+            assert row is not None and row["cnt"] == 2
             ev_cur = await conn.execute(
                 "SELECT count(*)::int AS cnt FROM run_events WHERE type = 'run.interrupted'"
             )
             ev_row = await ev_cur.fetchone()
-            assert ev_row is not None and ev_row["cnt"] == 3
+            assert ev_row is not None and ev_row["cnt"] == 2
     finally:
         await pools.close()
 
@@ -496,7 +497,7 @@ async def test_sse_replay_user_hello_6_stream_cap_and_selftest(test_db_url: str)
 
 @pytest.mark.asyncio
 async def test_cancel_ack_mailpit_escalation_and_5_try_backoff(test_db_url: str) -> None:
-    await _clear_mailpit()
+    mail_to = f"notif-m4-{new_uuid7()}@example.com"  # unique: the inbox outlives test runs
     settings = _make_settings(test_db_url, BROWSER_ACK_SECONDS=30)
     app = create_app(settings)
     async with app.router.lifespan_context(app):
@@ -505,7 +506,7 @@ async def test_cancel_ack_mailpit_escalation_and_5_try_backoff(test_db_url: str)
         leader = MaintenanceLeader(pool=pool, db_url=test_db_url, settings=settings)
 
         async with pool.connection() as conn:
-            uid, ctx = await _seed_verified_user(conn, email="notif-m4@example.com")
+            uid, ctx = await _seed_verified_user(conn, email=mail_to)
             await conn.commit()
 
         hdr = _auth_headers(app, ctx)
@@ -599,7 +600,7 @@ async def test_cancel_ack_mailpit_escalation_and_5_try_backoff(test_db_url: str)
                 res = await dispatch_email_batch(conn, settings, worker_id="w-mail")
                 assert res["sent"] == 1
 
-            msg = await _wait_for_mailpit("notif-m4@example.com")
+            msg = await _wait_for_mailpit(mail_to)
             assert "Mailpit fallback test" in msg["Subject"]
             msg_id = str(msg.get("MessageID", ""))
             assert re.search(
@@ -696,11 +697,11 @@ async def test_cancel_ack_mailpit_escalation_and_5_try_backoff(test_db_url: str)
                     VALUES
                         (%s, %s, 'operator_alert', 'bad@example.com', 's', 'b', 'queued'),
                         (
-                            %s, %s, 'verify_email', 'notif-m4@example.com',
+                            %s, %s, 'verify_email', %s,
                             'Verify', 'SECRET_TOKEN', 'queued'
                         )
                     """,
-                    (perm_id, uid, verify_id, uid),
+                    (perm_id, uid, verify_id, uid, mail_to),
                 )
                 await conn.commit()
 

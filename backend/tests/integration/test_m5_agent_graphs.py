@@ -12,7 +12,7 @@ import pytest_asyncio
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from wikiwoowoo.agent.runner import AgentRunner
-from wikiwoowoo.agent.tools import AgentDeps
+from wikiwoowoo.agent.tools import AgentDeps, exec_fetch_article
 from wikiwoowoo.core.config import Settings
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.context import UserContext
@@ -1091,3 +1091,41 @@ async def test_crash_resume_reuses_checkpoint_without_double_search(m5_env: dict
         detail = await runs_repo.get_run_detail(conn, m5_env["ctx"], r["id"])
         assert detail["status"] == "completed"
         assert detail["budget"]["searches_used"] == 1
+
+
+async def test_fetch_refuses_disambiguation_and_unlisted_articles(m5_env: dict[str, Any]) -> None:
+    wiki = _FakeWikimedia(
+        articles={
+            n: _sample_article(n, f"Page {n}", n, "Some text about the page.") for n in (601, 602)
+        }
+    )
+
+    def no_llm(stage: str, call_key: str, _msgs: list[Any]) -> Any:
+        raise AssertionError(f"Unexpected {stage}/{call_key}")
+
+    deps = _make_runner(m5_env, wiki=wiki, gateway=_FakeGateway(no_llm))._deps
+    run = await _submit_and_admit(
+        m5_env["app_pool"], m5_env["ctx"], question="Tell me about Mercury", mode="fast"
+    )
+    candidates = [
+        {
+            "page_id": 601,
+            "title": "Mercury",
+            "url": "https://en.wikipedia.org/wiki/Mercury",
+            "latest_rev_id": 601,
+            "length_bytes": 100,
+            "is_disambiguation": True,
+        }
+    ]
+    listed = await exec_fetch_article(
+        deps, run_id=run["id"], page_id=601, title=None, candidates=candidates
+    )
+    assert (listed["status"], listed["reason"]) == ("skipped", "disambiguation")
+    unlisted = await exec_fetch_article(
+        deps, run_id=run["id"], page_id=602, title=None, candidates=candidates
+    )
+    assert (unlisted["status"], unlisted["reason"]) == ("skipped", "not_in_candidates")
+    assert wiki.fetch_calls == []
+    async with m5_env["app_pool"].connection() as conn:
+        detail = await runs_repo.get_run_detail(conn, m5_env["ctx"], run["id"])
+    assert detail["budget"]["fetches_used"] == 0

@@ -127,14 +127,15 @@ async def stream_run_events(
             while True:
                 # 1. Drain any persisted events after current_seq.
                 async with state.pools.app_pool.connection() as conn:
-                    rows = await events_repo.list_events_for_run(
-                        conn, run_id, after_seq=current_seq, limit=500
-                    )
+                    # Status first: a run finishing between the reads then gets one more pass.
                     st_cur = await conn.execute(
                         "SELECT status FROM runs WHERE id = %s",
                         (run_id,),
                     )
                     st_row = await st_cur.fetchone()
+                    rows = await events_repo.list_events_for_run(
+                        conn, run_id, after_seq=current_seq, limit=500
+                    )
                     await conn.commit()
 
                 run_status = str(st_row["status"]) if st_row is not None else "cancelled"

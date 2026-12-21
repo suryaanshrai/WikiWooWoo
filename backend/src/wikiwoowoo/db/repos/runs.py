@@ -726,7 +726,7 @@ async def admit_next_run(
     conn: AsyncConnection[Any],
     *,
     worker_id: str,
-    global_max_active_runs: int = 10,
+    global_max_active_runs: int = 2,
     per_user_max_active_runs: int = 2,
     lease_seconds: int = 60,
 ) -> dict[str, Any] | None:

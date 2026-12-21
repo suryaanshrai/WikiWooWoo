@@ -505,6 +505,15 @@ async def test_wikimedia_client_search_fallback_fetch_and_errors() -> None:
                                 "length": 9000,
                                 "canonicalurl": "https://en.wikipedia.org/wiki/Apple_Inc.",
                             },
+                            {
+                                "index": 3,
+                                "pageid": 30,
+                                "ns": 0,
+                                "title": "Apple (disambiguation)",
+                                "lastrevid": 300,
+                                "length": 900,
+                                "pageprops": {"disambiguation": ""},
+                            },
                         ],
                     }
                 },
@@ -512,7 +521,11 @@ async def test_wikimedia_client_search_fallback_fetch_and_errors() -> None:
         )
         res = await client.search("Apple")
         assert res.route == "action"
-        assert [c.title for c in res.candidates] == ["Apple Inc.", "Apple"]
+        assert [(c.title, c.is_disambiguation) for c in res.candidates] == [
+            ("Apple Inc.", False),
+            ("Apple", False),
+            ("Apple (disambiguation)", True),
+        ]
         assert route.calls[0].request.headers["User-Agent"] == ua
         assert "maxlag=5" in unquote(str(route.calls[0].request.url))
 
