@@ -299,11 +299,27 @@ def append_systemic_gaps(
     article_outcomes: Sequence[Mapping[str, Any]],
     cited_page_ids: set[int],
     cost_cap_hit: bool,
+    budget_exhausted: bool,
     has_evidence: bool,
     out_of_scope: bool,
 ) -> list[GapItem]:
-    """Append code-detected systemic gaps omitted by the writer (agent-and-tools.md §9)."""
-    out = list(gaps)
+    """Make the system gaps match what really happened in the run (agent-and-tools.md §9).
+
+    Adds the ones the writer left out, and corrects the ones it made up: an invented
+    truncation is dropped, any other unconfirmed cause becomes a plain ``no_evidence`` gap.
+    """
+    confirmed = {
+        "cost_cap": cost_cap_hit,
+        "budget_exhausted": budget_exhausted,
+        "fetch_failed": any(o.get("status") == "failed" for o in article_outcomes),
+        "out_of_scope": out_of_scope,
+    }
+    truncated = any(o.get("truncated") for o in article_outcomes)
+    out = [
+        g if confirmed.get(g.kind, True) else g.model_copy(update={"kind": "no_evidence"})
+        for g in gaps
+        if g.kind != "article_truncated" or truncated
+    ]
     existing_kinds = {g.kind for g in out}
     existing_details = {g.detail.lower() for g in out}
 

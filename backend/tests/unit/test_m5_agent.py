@@ -7,10 +7,10 @@ import uuid
 import pytest
 
 from wikiwoowoo.agent.graphs import (
+    _assume_meaning,
     _evaluate_ambiguity,
     _is_llm_node_retryable,
     _merge_candidates_dedupe,
-    _pick_non_interactive_strategy,
     _resolve_interpretation,
 )
 from wikiwoowoo.agent.prompts import (
@@ -258,6 +258,7 @@ def test_systemic_gaps_and_terminal_status_priority() -> None:
         article_outcomes=outcomes,
         cited_page_ids={11},  # Gamma not cited -> no gap
         cost_cap_hit=True,
+        budget_exhausted=False,
         has_evidence=False,
         out_of_scope=False,
     )
@@ -273,6 +274,7 @@ def test_systemic_gaps_and_terminal_status_priority() -> None:
         article_outcomes=outcomes,
         cited_page_ids={11},
         cost_cap_hit=True,
+        budget_exhausted=False,
         has_evidence=False,
         out_of_scope=False,
     )
@@ -284,6 +286,7 @@ def test_systemic_gaps_and_terminal_status_priority() -> None:
         article_outcomes=[],
         cited_page_ids=set(),
         cost_cap_hit=False,
+        budget_exhausted=False,
         has_evidence=False,
         out_of_scope=True,
     )
@@ -388,7 +391,8 @@ def test_sec3_xml_escaping_and_prompt_builders() -> None:
             retrieves_left=8,
             candidates=[{"page_id": 1, "title": "A", "overview": malicious}],
             article_outcomes=[{"page_id": 1, "title": "A", "status": "added"}],
-            evidence_labels=["E1"],
+            evidence=[ev],
+            search_log=["'q': succeeded, 1 results"],
             judge_notes=["need more"],
         ),
         build_write_messages(
@@ -403,6 +407,7 @@ def test_sec3_xml_escaping_and_prompt_builders() -> None:
             out_of_scope_reason="nope",
             cost_cap_hit=True,
             budget_exhausted=True,
+            max_claims=12,
             retry_violations=[{"rule": "unknown_label"}],
         ),
         build_judge_messages(
@@ -425,6 +430,24 @@ def test_sec3_xml_escaping_and_prompt_builders() -> None:
     ):
         assert UNTRUSTED_DATA_CLAUSE in str(msgs[0].content)
         assert str(msgs[1].content).strip()
+
+
+def test_writer_is_told_the_claim_limit() -> None:
+    system = build_write_messages(
+        question="Q",
+        interpretation=None,
+        assumptions=[],
+        other_interpretations=[],
+        sub_questions=[],
+        evidence=[],
+        article_outcomes=[],
+        non_interactive_dual=False,
+        out_of_scope_reason=None,
+        cost_cap_hit=False,
+        budget_exhausted=False,
+        max_claims=7,
+    )[0]
+    assert "at most 7 claims" in str(system.content)
 
 
 def test_sec3_allowlist_and_input_validation() -> None:
@@ -470,30 +493,31 @@ def test_ambiguity_helpers_and_retry_predicate() -> None:
         [
             {"option_id": "a", "label": "Mercury (planet)", "likelihood": 0.45},
             {"option_id": "b", "label": "Mercury (element)", "likelihood": 0.40},
-            {"option_id": "a2", "label": "mercury (planet)", "likelihood": 0.15},  # dup dropped
+            {"option_id": "a2", "label": "mercury (planet)", "likelihood": 0.05},  # dup
         ],
     )
     assert is_amb
     assert len(ranked) == 2
 
     # FR-8 clear winner
-    interp, assumptions, others, dual = _pick_non_interactive_strategy(
+    winner = _assume_meaning(
         [
-            {"label": "Apple Inc.", "likelihood": 0.75},
-            {"label": "Apple (fruit)", "likelihood": 0.20},
+            {"label": "Apple Inc.", "page_id": 1, "likelihood": 0.75},
+            {"label": "Apple (fruit)", "page_id": 2, "likelihood": 0.20},
         ]
     )
-    assert interp == "Apple Inc."
-    assert not dual
-    assert assumptions == ["Assumed you meant Apple Inc.."]
-    assert others == ["Apple (fruit)"]
+    assert winner == {
+        "interpretation": "Apple Inc.",
+        "assumptions": ["Assumed you meant Apple Inc."],
+        "other_interpretations": ["Apple (fruit)"],
+        "pinned_page_ids": [1],
+    }
 
     # FR-8 dual top-2
-    interp2, assumptions2, others2, dual2 = _pick_non_interactive_strategy(ranked)
-    assert dual2
-    assert "Mercury (planet)" in (interp2 or "")
-    assert "Mercury (element)" in others2
-    assert "top two" in assumptions2[0].lower()
+    both = _assume_meaning(ranked)
+    assert both["non_interactive_dual"] is True
+    assert both["interpretation"] == "Mercury (planet) / Mercury (element)"
+    assert "top two" in both["assumptions"][0].lower()
 
     assert _resolve_interpretation({"option_id": "b"}, ranked) == "Mercury (element)"
     assert _resolve_interpretation({"free_text": "Freddie Mercury"}, ranked) == "Freddie Mercury"

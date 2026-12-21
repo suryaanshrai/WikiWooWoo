@@ -52,6 +52,7 @@ class ResearchState(TypedDict):
 
     # Planning & research loop
     first_query: NotRequired[str]
+    pinned_page_ids: NotRequired[list[int]]  # compared subjects or chosen meanings: always read
     sub_questions: NotRequired[list[dict[str, Any]]]
     next_action: NotRequired[dict[str, Any] | None]
     research_turns: NotRequired[int]
@@ -69,6 +70,7 @@ class ResearchState(TypedDict):
     candidates: Annotated[list[dict[str, Any]], operator.add]
     article_outcomes: Annotated[list[dict[str, Any]], operator.add]
     evidence_labels: Annotated[list[str], merge_unique_str]
+    search_log: NotRequired[Annotated[list[str], operator.add]]
 
     # Writing, validation & judge
     draft: NotRequired[dict[str, Any] | None]
@@ -77,6 +79,7 @@ class ResearchState(TypedDict):
     writer_retries: NotRequired[int]
     dropped_claims_count: NotRequired[int]
     judge_verdict: NotRequired[dict[str, Any] | None]
+    claim_support: NotRequired[dict[str, str]]  # claim text -> judge verdict
     revision_round: NotRequired[int]
     revision_triggered: NotRequired[bool]
     judge_notes: NotRequired[list[str]]

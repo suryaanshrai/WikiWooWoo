@@ -4,14 +4,25 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
 import pytest_asyncio
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableLambda
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from wikiwoowoo.agent.runner import AgentRunner
+from wikiwoowoo.agent.schemas import (
+    AmbiguityScoreOutput,
+    AnalyzeInitialOutput,
+    AnswerDraft,
+    JudgeVerdict,
+    PickArticlesOutput,
+)
 from wikiwoowoo.agent.tools import AgentDeps, exec_fetch_article
 from wikiwoowoo.core.config import Settings
 from wikiwoowoo.core.ids import new_uuid7
@@ -22,11 +33,24 @@ from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.indexing.purge import purge_article
 from wikiwoowoo.llm.embeddings import EmbeddingClient
-from wikiwoowoo.llm.gateway import GatewayResult
+from wikiwoowoo.llm.errors import (
+    CostReserveReachedError,
+    InvalidModelOutputError,
+    ProviderUnavailableError,
+)
+from wikiwoowoo.llm.gateway import GatewayResult, ModelGateway
+from wikiwoowoo.llm.presets import load_presets_config
+from wikiwoowoo.llm.pricing import load_pricing_config
 from wikiwoowoo.llm.usage import TokenUsage
 from wikiwoowoo.retrieval.strategies import HybridRrfRetriever
 from wikiwoowoo.sources.extractor import ExtractedArticle, ExtractedSection
-from wikiwoowoo.sources.wikimedia import FetchResult, LookupEntry, SearchCandidate, SearchResult
+from wikiwoowoo.sources.wikimedia import (
+    FetchResult,
+    LookupEntry,
+    SearchCandidate,
+    SearchResult,
+    WikimediaError,
+)
 from wikiwoowoo.worker.runner import RunExecutionContext
 
 pytestmark = pytest.mark.asyncio
@@ -80,13 +104,11 @@ class _FakeWikimedia:
 
     async def lookup_titles(self, titles: list[str], **_kwargs: Any) -> list[LookupEntry]:
         self.lookup_calls.append(list(titles))
-        return list(self._lookup_entries)
+        return [e for e in self._lookup_entries if e.requested_title in titles]
 
     async def fetch_article(self, *, page_id: int, **_kwargs: Any) -> FetchResult:
         self.fetch_calls.append(page_id)
         if page_id in self._fail_page_ids:
-            from wikiwoowoo.sources.wikimedia import WikimediaError
-
             raise WikimediaError("upstream_error", f"Simulated failure for {page_id}")
         art = self._articles[page_id]
         return FetchResult(article=art, raw_html=b"<html></html>", raw_bytes=13)
@@ -213,6 +235,157 @@ async def m5_env(test_db_url: str) -> AsyncIterator[dict[str, Any]]:
     finally:
         await cp_pool.close()
         await app_pool.close()
+
+
+def _page(page_id: int, title: str, text: str) -> tuple[SearchCandidate, LookupEntry, Any]:
+    """One Wikipedia page as a search hit, a title lookup entry and a fetchable article."""
+    url = f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}"
+    hit = SearchCandidate(
+        rank=1,
+        page_id=page_id,
+        title=title,
+        description=f"About {title}",
+        overview=text,
+        is_disambiguation=False,
+        latest_rev_id=page_id,
+        length_bytes=1000,
+        url=url,
+    )
+    entry = LookupEntry(
+        requested_title=title,
+        page_id=page_id,
+        title=title,
+        canonical_url=url,
+        latest_rev_id=page_id,
+        length_bytes=1000,
+        description=f"About {title}",
+        overview=text,
+    )
+    return hit, entry, _sample_article(page_id, title, page_id, text)
+
+
+def _analysis(**over: Any) -> dict[str, Any]:
+    return {
+        "question_type": "simple",
+        "ambiguity_suspected": False,
+        "subject_term": "",
+        "candidate_titles": [],
+        "first_query": "first query",
+        "out_of_scope": False,
+        "out_of_scope_reason": "",
+    } | over
+
+
+def _decision(action: str, **over: Any) -> dict[str, Any]:
+    return {
+        "action": action,
+        "unit_id": "",
+        "query": "",
+        "page_ids": [],
+        "k": 0,
+        "coverage": [],
+        "note": "",
+        "reason": "",
+    } | over
+
+
+def _answer(*claims: tuple[str, str], **over: Any) -> dict[str, Any]:
+    """AnswerDraft payload from ``(text, evidence label)`` pairs; "" means uncited."""
+    return {
+        "interpretation": "",
+        "assumptions": [],
+        "other_interpretations": [],
+        "sections": [
+            {
+                "heading": "Answer",
+                "claims": [
+                    {
+                        "sub_question_id": "",
+                        "text": text,
+                        "material": True,
+                        "is_key": False,
+                        "evidence_labels": [label] if label else [],
+                    }
+                    for text, label in claims
+                ],
+            }
+        ],
+        "gaps": [],
+        "summary": "S.",
+        "topics": [],
+    } | over
+
+
+def _verdict(verdict: str = "pass", *claim_verdicts: str, **over: Any) -> dict[str, Any]:
+    return {
+        "verdict": verdict,
+        "claim_judgments": [
+            {"claim_no": i, "verdict": v, "note": ""} for i, v in enumerate(claim_verdicts, 1)
+        ],
+        "sub_question_coverage": [],
+        "missing_aspects": [],
+        "suggested_queries": [],
+        "summary": "",
+    } | over
+
+
+_ONE_SUB_QUESTION = {"sub_questions": [{"sq_id": "sq1", "text": "Sub question", "queries": []}]}
+
+
+class _Script:
+    """Gateway handler: per call key (or stage) a payload, an exception, or a list of them."""
+
+    def __init__(self, **replies: Any) -> None:
+        self._replies = {"decompose": _ONE_SUB_QUESTION, "judge": _verdict()} | replies
+        self.prompts: dict[str, list[str]] = {}
+
+    def __call__(self, stage: str, call_key: str, msgs: list[Any]) -> Any:
+        name = "score" if call_key == "analyze:score" else stage
+        self.prompts.setdefault(name, []).append(str(msgs[1].content))
+        reply = self._replies[name]
+        if isinstance(reply, list):
+            return reply.pop(0) if len(reply) > 1 else reply[0]
+        return reply
+
+
+async def _run(
+    env: dict[str, Any],
+    wiki: _FakeWikimedia,
+    script: _Script,
+    *,
+    question: str,
+    mode: str,
+    interactive: bool = False,
+    **settings: Any,
+) -> dict[str, Any]:
+    """Run one question to its end (or its clarification pause) and return the run detail."""
+    runner = _make_runner(
+        env,
+        wiki=wiki,
+        gateway=_FakeGateway(script),
+        settings=_make_settings(**({"FAST_LIGHT_JUDGE_ENABLED": False} | settings)),
+    )
+    row = await _submit_and_admit(
+        env["app_pool"], env["ctx"], question=question, mode=mode, interactive=interactive
+    )
+    await runner(_exec_ctx(env, row))
+    return await _detail(env, row["id"])
+
+
+async def _detail(env: dict[str, Any], run_id: Any) -> dict[str, Any]:
+    async with env["app_pool"].connection() as conn:
+        detail: dict[str, Any] = await runs_repo.get_run_detail(conn, env["ctx"], run_id)
+    return detail
+
+
+async def _events(env: dict[str, Any], run_id: Any) -> list[dict[str, Any]]:
+    async with env["app_pool"].connection() as conn:
+        cur = await conn.execute(
+            "SELECT type AS event_type, visibility, headline, payload FROM run_events "
+            "WHERE run_id = %s ORDER BY seq",
+            (run_id,),
+        )
+        return [dict(r) for r in await cur.fetchall()]
 
 
 async def _submit_and_admit(
@@ -1129,3 +1302,623 @@ async def test_fetch_refuses_disambiguation_and_unlisted_articles(m5_env: dict[s
     async with m5_env["app_pool"].connection() as conn:
         detail = await runs_repo.get_run_detail(conn, m5_env["ctx"], run["id"])
     assert detail["budget"]["fetches_used"] == 0
+
+
+_COMPANY = _page(1, "Apple Inc.", "Apple Inc. is a technology company founded in 1976.")
+_FRUIT = _page(2, "Apple", "An apple is an edible fruit grown on trees.")
+
+
+def _apple_wiki() -> _FakeWikimedia:
+    # The search only finds the company; the fruit is known from the title lookup alone.
+    return _FakeWikimedia(
+        search_candidates=[_COMPANY[0]],
+        lookup_entries=[_COMPANY[1], _FRUIT[1]],
+        articles={1: _COMPANY[2], 2: _FRUIT[2]},
+    )
+
+
+def _meanings(*meanings: tuple[str, int, float], resolved: bool = False) -> dict[str, Any]:
+    return {
+        "context_resolves_it": resolved,
+        "interpretations": [
+            {
+                "option_id": f"m{i}",
+                "label": label,
+                "description": "",
+                "page_id": page_id,
+                "likelihood": likelihood,
+            }
+            for i, (label, page_id, likelihood) in enumerate(meanings, 1)
+        ],
+    }
+
+
+@pytest.mark.parametrize("mode", ["fast", "detailed"])
+async def test_ambiguous_question_without_candidate_titles_still_asks(
+    m5_env: dict[str, Any], mode: str
+) -> None:
+    script = _Script(
+        analyze=_analysis(question_type="ambiguous_candidate", subject_term="Apple"),
+        score=_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, 0.4)),
+    )
+    detail = await _run(
+        m5_env,
+        _apple_wiki(),
+        script,
+        question="Tell me about Apple",
+        mode=mode,
+        interactive=True,
+    )
+    assert detail["status"] == "awaiting_clarification"
+    labels = [o["label"] for o in detail["clarification"]["options"]["items"]]
+    assert labels == ["Apple Inc.", "Apple (fruit)"]
+
+
+async def test_clear_winner_answer_states_the_assumption_and_the_other_meaning(
+    m5_env: dict[str, Any],
+) -> None:
+    script = _Script(
+        analyze=_analysis(
+            ambiguity_suspected=True, subject_term="Apple", candidate_titles=["Apple Inc."]
+        ),
+        score=_meanings(("Apple Inc.", 1, 0.95)),  # the model forgot the fruit
+        write=_answer(("Apple Inc. was founded in 1976.", "E1")),  # and so did the writer
+    )
+    detail = await _run(m5_env, _apple_wiki(), script, question="Tell me about Apple", mode="fast")
+    assert detail["status"] == "completed"
+    assert detail["answer"]["assumptions"] == ["Assumed you meant Apple Inc."]
+    assert detail["answer"]["other_interpretations"] == ["Apple (About Apple)"]
+
+
+async def test_no_clear_winner_reads_both_meanings_in_fast_mode(m5_env: dict[str, Any]) -> None:
+    wiki = _apple_wiki()
+    script = _Script(
+        analyze=_analysis(
+            ambiguity_suspected=True, subject_term="Apple", candidate_titles=["Apple Inc."]
+        ),
+        score=_meanings(("Apple Inc.", 1, 0.5), ("Apple (fruit)", 2, 0.4)),
+        write=_answer(("Apple Inc. was founded in 1976.", "E1")),
+    )
+    await _run(m5_env, wiki, script, question="Tell me about Apple", mode="fast")
+    assert sorted(wiki.fetch_calls) == [1, 2]
+    assert "technology company" in script.prompts["write"][0]
+    assert "edible fruit" in script.prompts["write"][0]
+
+
+async def test_clarified_meaning_decides_what_is_searched_read_and_retrieved(
+    m5_env: dict[str, Any],
+) -> None:
+    wiki = _apple_wiki()
+    script = _Script(
+        analyze=_analysis(
+            ambiguity_suspected=True, subject_term="Apple", first_query="Apple Inc. history"
+        ),
+        score=_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, 0.4)),
+        write=_answer(("An apple is an edible fruit.", "E1")),
+    )
+    paused = await _run(
+        m5_env,
+        wiki,
+        script,
+        question="Where does Apple come from?",
+        mode="fast",
+        interactive=True,
+    )
+    async with m5_env["app_pool"].connection() as conn:
+        await runs_repo.reply_clarification(conn, m5_env["ctx"], paused["run_id"], option_id="m2")
+        row = await runs_repo.admit_next_run(conn, worker_id="w-test")
+        await conn.commit()
+    assert row is not None
+    runner = _make_runner(
+        m5_env,
+        wiki=wiki,
+        gateway=_FakeGateway(script),
+        settings=_make_settings(FAST_LIGHT_JUDGE_ENABLED=False),
+    )
+    await runner(_exec_ctx(m5_env, row))
+
+    assert wiki.search_calls == ["Apple (fruit)"]
+    assert 2 in wiki.fetch_calls
+    queries = [
+        e["payload"]["query"]
+        for e in await _events(m5_env, row["id"])
+        if e["event_type"] == "retrieval.completed"
+    ]
+    assert queries == ["Where does Apple come from? Apple (fruit)"]
+
+
+async def test_answered_clarification_survives_a_crash_before_the_resume(
+    m5_env: dict[str, Any],
+) -> None:
+    wiki = _apple_wiki()
+    script = _Script(
+        analyze=_analysis(ambiguity_suspected=True, subject_term="Apple"),
+        score=_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, 0.4)),
+        write=_answer(("An apple is an edible fruit.", "E1")),
+    )
+    paused = await _run(
+        m5_env, wiki, script, question="Tell me about Apple", mode="fast", interactive=True
+    )
+    async with m5_env["app_pool"].connection() as conn:
+        await runs_repo.reply_clarification(conn, m5_env["ctx"], paused["run_id"], option_id="m2")
+        # The first worker takes the run and dies before it touches the checkpoint.
+        await runs_repo.admit_next_run(conn, worker_id="w-dead")
+        await runs_repo.requeue_run_on_drain(conn, run_id=paused["run_id"], worker_id="w-dead")
+        row = await runs_repo.admit_next_run(conn, worker_id="w-test")
+        await conn.commit()
+    assert row is not None and row["previous_queued_reason"] == "resume_drain"
+    runner = _make_runner(
+        m5_env,
+        wiki=wiki,
+        gateway=_FakeGateway(script),
+        settings=_make_settings(FAST_LIGHT_JUDGE_ENABLED=False),
+    )
+    await runner(_exec_ctx(m5_env, row))
+    detail = await _detail(m5_env, row["id"])
+    assert detail["status"] == "completed"
+    assert detail["answer"]["interpretation"] == "Apple (fruit)"
+
+
+async def test_fast_comparison_reads_and_retrieves_both_sides(m5_env: dict[str, Any]) -> None:
+    k2 = _page(11, "K2", "K2 is 8,611 metres tall.")
+    everest = _page(12, "Mount Everest", "Mount Everest is 8,849 metres tall.")
+    noise = [_page(20 + i, f"K2 film {i}", f"K2 film {i} is a movie.") for i in range(4)]
+    wiki = _FakeWikimedia(
+        search_candidates=[k2[0], *(n[0] for n in noise)],  # the search never finds Everest
+        lookup_entries=[k2[1], everest[1]],
+        articles={11: k2[2], 12: everest[2]} | {20 + i: n[2] for i, n in enumerate(noise)},
+    )
+    script = _Script(
+        analyze=_analysis(
+            question_type="comparison",
+            subject_term="K2",
+            candidate_titles=["K2", "Mount Everest"],
+            first_query="K2 height",
+        ),
+        pick_articles={"page_ids": [11, 20, 21], "reason": ""},  # the model forgets Everest
+        write=_answer(("K2 is 8,611 metres tall.", "E1")),
+    )
+    detail = await _run(
+        m5_env, wiki, script, question="How much taller is Mount Everest than K2?", mode="fast"
+    )
+    assert {11, 12} <= set(wiki.fetch_calls)
+    assert len(wiki.fetch_calls) == 3
+    assert "8,849 metres" in script.prompts["write"][0]
+    assert "8,611 metres" in script.prompts["write"][0]
+    assert detail["budget"]["searches_used"] == 1
+    queries = [
+        e["payload"]["query"]
+        for e in await _events(m5_env, detail["run_id"])
+        if e["event_type"] == "retrieval.completed"
+    ]
+    assert queries[1:] == ["K2", "Mount Everest"]  # neither side can crowd out the other
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+async def test_second_compared_subject_is_not_a_meaning_of_the_ambiguous_one(
+    m5_env: dict[str, Any], interactive: bool
+) -> None:
+    microsoft = _page(3, "Microsoft", "Microsoft is a technology company founded in 1975.")
+    wiki = _FakeWikimedia(
+        search_candidates=[_COMPANY[0]],
+        lookup_entries=[_COMPANY[1], _FRUIT[1], microsoft[1]],
+        articles={1: _COMPANY[2], 2: _FRUIT[2], 3: microsoft[2]},
+    )
+    fruit_likelihood = 0.4 if interactive else 0.1
+    script = _Script(
+        analyze=_analysis(
+            question_type="comparison",
+            ambiguity_suspected=True,
+            subject_term="Apple",
+            candidate_titles=["Apple Inc.", "Microsoft"],
+        ),
+        score=_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, fruit_likelihood)),
+        pick_articles={"page_ids": [], "reason": ""},
+        write=_answer(("Apple Inc. was founded in 1976.", "E1")),
+    )
+    detail = await _run(
+        m5_env,
+        wiki,
+        script,
+        question="Compare Apple and Microsoft",
+        mode="fast",
+        interactive=interactive,
+    )
+    if interactive:
+        labels = [o["label"] for o in detail["clarification"]["options"]["items"]]
+        assert labels == ["Apple Inc.", "Apple (fruit)"]
+        async with m5_env["app_pool"].connection() as conn:
+            await runs_repo.reply_clarification(
+                conn, m5_env["ctx"], detail["run_id"], option_id="m1"
+            )
+            row = await runs_repo.admit_next_run(conn, worker_id="w-test")
+            await conn.commit()
+        assert row is not None
+        await _make_runner(
+            m5_env,
+            wiki=wiki,
+            gateway=_FakeGateway(script),
+            settings=_make_settings(FAST_LIGHT_JUDGE_ENABLED=False),
+        )(_exec_ctx(m5_env, row))
+    else:
+        assert detail["answer"]["other_interpretations"] == ["Apple (fruit)"]
+    queries = [
+        e["payload"]["query"]
+        for e in await _events(m5_env, detail["run_id"])
+        if e["event_type"] == "retrieval.completed"
+    ]
+    assert queries[1:] == ["Apple Inc.", "Microsoft"]
+
+
+_GO = _page(501, "Go", "Go is a programming language designed at Google in 2009.")
+
+
+def _go_wiki(**over: Any) -> _FakeWikimedia:
+    return _FakeWikimedia(**({"search_candidates": [_GO[0]], "articles": {501: _GO[2]}} | over))
+
+
+async def test_decide_sees_the_evidence_and_earlier_searches(m5_env: dict[str, Any]) -> None:
+    script = _Script(
+        analyze=_analysis(),
+        decide=[
+            _decision("search", query="Go language"),
+            _decision("fetch", page_ids=[501, 501]),
+            _decision("finish"),
+        ],
+        write=_answer(("Go was designed at Google.", "E1")),
+    )
+    wiki = _go_wiki()
+    await _run(m5_env, wiki, script, question="Who designed Go?", mode="detailed")
+    assert wiki.fetch_calls == [501]
+    assert "Go language" in script.prompts["decide"][1]
+    passages = script.prompts["decide"][2].split("<passage label=")[1:]
+    assert any("designed at Google in 2009" in p for p in passages)
+
+
+async def test_last_fetch_is_not_spent_on_an_article_already_read(m5_env: dict[str, Any]) -> None:
+    pages = [_GO, _page(502, "Rust", "Rust is a language."), _page(503, "C", "C is a language.")]
+    wiki = _go_wiki(
+        search_candidates=[p[0] for p in pages],
+        articles={501 + i: p[2] for i, p in enumerate(pages)},
+    )
+    script = _Script(
+        analyze=_analysis(),
+        decide=[
+            _decision("search", query="languages"),
+            _decision("fetch", page_ids=[501, 502]),
+            _decision("fetch", page_ids=[501, 503]),
+            _decision("finish"),
+        ],
+        write=_answer(),
+    )
+    await _run(m5_env, wiki, script, question="Compare three languages", mode="detailed")
+    assert sorted(wiki.fetch_calls) == [501, 502, 503]
+
+
+async def test_two_searches_with_the_same_model_unit_id_both_run(m5_env: dict[str, Any]) -> None:
+    script = _Script(
+        analyze=_analysis(),
+        decide=[
+            _decision("search", unit_id="sq1", query="first"),
+            _decision("search", unit_id="sq1", query="second"),
+            _decision("finish"),
+        ],
+        write=_answer(),
+    )
+    wiki = _go_wiki()
+    detail = await _run(m5_env, wiki, script, question="Who designed Go?", mode="detailed")
+    assert wiki.search_calls == ["first", "second"]
+    assert detail["budget"]["searches_used"] == 2
+
+
+async def test_detailed_mode_can_read_a_backup_search_hit_without_page_id(
+    m5_env: dict[str, Any],
+) -> None:
+    hit = replace(_GO[0], page_id=None, latest_rev_id=None, length_bytes=None)
+    wiki = _go_wiki(search_candidates=[hit], lookup_entries=[_GO[1]])
+    script = _Script(
+        analyze=_analysis(),
+        decide=[
+            _decision("search", query="Go"),
+            _decision("fetch", page_ids=[-1]),
+            _decision("finish"),
+        ],
+        write=_answer(("Go was designed at Google.", "E1")),
+    )
+    await _run(m5_env, wiki, script, question="Who designed Go?", mode="detailed")
+    assert "page_id=-1 title='Go'" in script.prompts["decide"][1]
+    assert wiki.fetch_calls == [501]
+
+
+async def test_failed_fetch_is_a_headline_even_when_the_title_lookup_fails(
+    m5_env: dict[str, Any],
+) -> None:
+    hit = replace(_GO[0], page_id=None, latest_rev_id=None)
+    other = _page(502, "Rust", "Rust is a programming language.")
+    wiki = _go_wiki(
+        search_candidates=[hit, other[0]], articles={502: other[2]}, fail_page_ids={502}
+    )
+
+    async def broken_lookup(_titles: list[str], **_kwargs: Any) -> list[LookupEntry]:
+        raise WikimediaError("timeout", "no answer")
+
+    wiki.lookup_titles = broken_lookup  # type: ignore[method-assign, assignment]
+    script = _Script(analyze=_analysis(), write=_answer())
+    detail = await _run(m5_env, wiki, script, question="Who designed Go?", mode="fast")
+    failed = [
+        e for e in await _events(m5_env, detail["run_id"]) if e["event_type"] == "fetch.failed"
+    ]
+    assert {e["headline"] for e in failed} == {"Could not read 'Go'", "Could not read 'Rust'"}
+    assert {e["visibility"] for e in failed} == {"headline"}
+
+
+async def test_out_of_scope_question_is_never_researched(m5_env: dict[str, Any]) -> None:
+    wiki = _go_wiki()
+    script = _Script(
+        analyze=_analysis(out_of_scope=True, out_of_scope_reason="live price"),
+        judge=_verdict("revise", sub_question_coverage=[{"sq_id": "sq1", "status": "missing"}]),
+        decide=[_decision("search", query="bitcoin"), _decision("finish")],
+        write=_answer(),
+    )
+    detail = await _run(m5_env, wiki, script, question="Bitcoin price now?", mode="detailed")
+    assert wiki.search_calls == []
+    assert detail["status"] == "completed_with_gaps"
+
+
+_WRITTEN = (("Go was designed at Google.", "E1"), ("Go is from 1995.", "E1"))
+_SEARCH_READ_FINISH = [
+    _decision("search", query="Go"),
+    _decision("fetch", page_ids=[501]),
+    _decision("finish"),
+]
+
+
+@pytest.mark.parametrize("mode", ["fast", "detailed"])
+@pytest.mark.parametrize(
+    "error",
+    [ProviderUnavailableError("down"), InvalidModelOutputError("bad"), CostReserveReachedError("")],
+)
+async def test_answer_is_kept_when_the_judge_call_fails(
+    m5_env: dict[str, Any], mode: str, error: Exception
+) -> None:
+    script = _Script(
+        analyze=_analysis(),
+        decide=list(_SEARCH_READ_FINISH),
+        write=_answer(_WRITTEN[0]),
+        judge=error,
+    )
+    detail = await _run(
+        m5_env,
+        _go_wiki(),
+        script,
+        question="Who designed Go?",
+        mode=mode,
+        FAST_LIGHT_JUDGE_ENABLED=True,
+    )
+    assert detail["status"] in ("completed", "completed_with_gaps")
+    assert len(detail["answer"]["citations"]) == 1
+
+
+@pytest.mark.parametrize(
+    "rewrite",
+    [
+        InvalidModelOutputError("bad"),
+        _answer(*_WRITTEN),  # the editor kept the rejected claim
+        _answer(_WRITTEN[0]),  # the editor removed it without telling the reader
+    ],
+)
+async def test_unsupported_claim_becomes_a_gap_whatever_the_rewrite_does(
+    m5_env: dict[str, Any], rewrite: Any
+) -> None:
+    script = _Script(
+        analyze=_analysis(),
+        decide=list(_SEARCH_READ_FINISH),
+        write=_answer(*_WRITTEN),
+        judge=_verdict("pass", "supported", "unsupported"),
+        rewrite=rewrite,
+    )
+    detail = await _run(m5_env, _go_wiki(), script, question="Who designed Go?", mode="detailed")
+    texts = [c["text"] for s in detail["answer"]["sections"] for c in s["claims"]]
+    assert texts == ["Go was designed at Google."]
+    assert detail["status"] == "completed_with_gaps"
+    assert [g["kind"] for g in detail["answer"]["gaps"] if "1995" in g["detail"]] == [
+        "unverified_claim"
+    ]
+
+
+async def test_support_labels_follow_their_claims_after_a_rewrite(m5_env: dict[str, Any]) -> None:
+    good = [("Go was designed at Google.", "E1"), ("Go is a language.", "E1")]
+    script = _Script(
+        analyze=_analysis(),
+        decide=list(_SEARCH_READ_FINISH),
+        write=_answer(("Go is from 1995.", "E1"), *good),
+        judge=_verdict("revise", "unsupported", "supported", "partial"),
+        rewrite=_answer(*good),
+    )
+    detail = await _run(m5_env, _go_wiki(), script, question="Who designed Go?", mode="detailed")
+    async with m5_env["app_pool"].connection() as conn:
+        cur = await conn.execute(
+            "SELECT text, support FROM answer_claims WHERE run_id = %s ORDER BY claim_no",
+            (detail["run_id"],),
+        )
+        rows = [(r["text"], r["support"]) for r in await cur.fetchall()]
+    assert rows == [("Go was designed at Google.", "supported"), ("Go is a language.", "partial")]
+
+
+async def test_first_draft_is_kept_when_the_writer_retry_fails(m5_env: dict[str, Any]) -> None:
+    script = _Script(
+        analyze=_analysis(),
+        write=[
+            _answer(_WRITTEN[0], ("Uncited claim.", "")),
+            InvalidModelOutputError("cut off twice"),
+        ],
+    )
+    detail = await _run(m5_env, _go_wiki(), script, question="Who designed Go?", mode="fast")
+    assert detail["status"] == "completed_with_gaps"
+    texts = [c["text"] for s in detail["answer"]["sections"] for c in s["claims"]]
+    assert texts == ["Go was designed at Google."]
+
+
+async def test_cost_cap_at_the_writer_ends_with_gaps_not_a_failure(m5_env: dict[str, Any]) -> None:
+    script = _Script(analyze=_analysis(), write=CostReserveReachedError("cap"))
+    detail = await _run(m5_env, _go_wiki(), script, question="Who designed Go?", mode="fast")
+    assert (detail["status"], detail["end_reason"]) == ("completed_with_gaps", "cost_cap")
+
+
+async def test_revision_round_keeps_its_own_events(m5_env: dict[str, Any]) -> None:
+    script = _Script(
+        analyze=_analysis(),
+        decide=[*_SEARCH_READ_FINISH, _decision("finish")],
+        write=_answer(_WRITTEN[0]),
+        judge=[
+            _verdict("revise", sub_question_coverage=[{"sq_id": "sq1", "status": "missing"}]),
+            _verdict(),
+        ],
+    )
+    detail = await _run(m5_env, _go_wiki(), script, question="Who designed Go?", mode="detailed")
+    types = [e["event_type"] for e in await _events(m5_env, detail["run_id"])]
+    assert types.count("answer.drafted") == 2
+    assert types.count("citations.validated") == 2
+
+
+def _real_gateway(env: dict[str, Any], script: _Script) -> ModelGateway:
+    """The production gateway and ledger; only the provider call is scripted."""
+    config = Path(__file__).resolve().parents[3] / "config"
+
+    class _Model:
+        def with_structured_output(self, schema: type[Any], **_kwargs: Any) -> Any:
+            async def reply(messages: list[Any]) -> dict[str, Any]:
+                stage = next(n for n, model in _STAGE_SCHEMAS.items() if model is schema)
+                usage = {"input_tokens": 1000, "output_tokens": 1000, "total_tokens": 2000}
+                return {
+                    "raw": AIMessage(content="", usage_metadata=usage),
+                    "parsed": schema.model_validate(script(stage, "", messages)),
+                    "parsing_error": None,
+                }
+
+            return RunnableLambda(reply)
+
+    return ModelGateway(
+        presets=load_presets_config(config / "model-presets.yaml"),
+        pricing=load_pricing_config(config / "pricing.yaml"),
+        db_pool=env["app_pool"],
+        model_builder=lambda *_a, **_k: _Model(),
+    )
+
+
+_STAGE_SCHEMAS: dict[str, type[Any]] = {
+    "analyze": AnalyzeInitialOutput,
+    "score": AmbiguityScoreOutput,
+    "pick_articles": PickArticlesOutput,
+    "write": AnswerDraft,
+    "judge": JudgeVerdict,
+}
+
+
+async def test_shipped_fast_preset_serves_every_stage_the_graph_calls(
+    m5_env: dict[str, Any],
+) -> None:
+    pages = [_page(600 + i, f"Go {i}", f"Go {i} is a thing.") for i in range(5)]
+    wiki = _FakeWikimedia(
+        search_candidates=[p[0] for p in pages],
+        articles={600 + i: p[2] for i, p in enumerate(pages)},
+    )
+    script = _Script(
+        analyze=_analysis(),
+        pick_articles={"page_ids": [604], "reason": ""},
+        write=_answer(("Go 4 is a thing.", "E1")),
+    )
+    runner = _make_runner(m5_env, wiki=wiki, gateway=_real_gateway(m5_env, script))  # type: ignore[arg-type]
+    row = await _submit_and_admit(m5_env["app_pool"], m5_env["ctx"], question="Go?", mode="fast")
+    await runner(_exec_ctx(m5_env, row))
+    assert wiki.fetch_calls == [604]  # the model's choice, not the top three
+    assert len(script.prompts["judge"]) == 1
+    assert (await _detail(m5_env, row["id"]))["status"] == "completed"
+
+
+async def test_replayed_llm_call_is_charged_again(m5_env: dict[str, Any]) -> None:
+    gateway = _real_gateway(m5_env, _Script(analyze=_analysis()))
+    row = await _submit_and_admit(m5_env["app_pool"], m5_env["ctx"], question="Go?", mode="fast")
+
+    async def call() -> Decimal:
+        res = await gateway.invoke_structured(
+            stage="analyze",
+            schema=AnalyzeInitialOutput,
+            messages=[SystemMessage(content="s"), HumanMessage(content="q")],
+            mode="fast",
+            run_id=row["id"],
+            call_key="analyze:init",
+        )
+        return res.cost_usd
+
+    async def spent() -> Decimal:
+        async with m5_env["app_pool"].connection() as conn:
+            cur = await conn.execute("SELECT cost_usd FROM runs WHERE id = %s", (row["id"],))
+            return Decimal((await cur.fetchone())["cost_usd"])
+
+    cost = await call()
+    assert await spent() == cost > 0
+    await call()  # the worker died before the checkpoint, so the node runs again
+    assert await spent() == 2 * cost
+
+    async with m5_env["app_pool"].connection() as conn:  # died while the call was in flight
+        await conn.execute(
+            "INSERT INTO llm_usage (run_id, call_key, stage, provider, model, state, reserved_usd)"
+            " VALUES (%s, 'write:0', 'write', 'openai', 'm', 'reserved', 0.01)",
+            (row["id"],),
+        )
+        await conn.execute("UPDATE runs SET cost_usd = cost_usd + 0.01 WHERE id = %s", (row["id"],))
+        await conn.commit()
+    await gateway.invoke_structured(
+        stage="analyze",
+        schema=AnalyzeInitialOutput,
+        messages=[SystemMessage(content="s"), HumanMessage(content="q")],
+        mode="fast",
+        run_id=row["id"],
+        call_key="write:0",
+    )
+    assert await spent() == 3 * cost
+
+
+async def test_failed_search_is_a_headline(m5_env: dict[str, Any]) -> None:
+    wiki = _go_wiki()
+
+    async def broken_search(_query: str, **_kwargs: Any) -> SearchResult:
+        raise WikimediaError("timeout", "no answer")
+
+    wiki.search = broken_search  # type: ignore[method-assign, assignment]
+    script = _Script(analyze=_analysis(), write=_answer())
+    detail = await _run(m5_env, wiki, script, question="Who designed Go?", mode="fast")
+    assert detail["status"] == "completed_with_gaps"
+    events = await _events(m5_env, detail["run_id"])
+    assert [e["headline"] for e in events if e["event_type"] == "search.failed"] == [
+        "Wikipedia search failed for 'first query'"
+    ]
+
+
+async def test_error_inside_the_graph_does_not_restart_a_resumed_run(
+    m5_env: dict[str, Any],
+) -> None:
+    script = _Script(
+        analyze=_analysis(ambiguity_suspected=True, subject_term="Apple"),
+        score=_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, 0.4)),
+        write=ValueError("a bug, not an old checkpoint"),
+    )
+    wiki = _apple_wiki()
+    paused = await _run(
+        m5_env, wiki, script, question="Tell me about Apple", mode="fast", interactive=True
+    )
+    async with m5_env["app_pool"].connection() as conn:
+        await runs_repo.reply_clarification(conn, m5_env["ctx"], paused["run_id"], option_id="m2")
+        row = await runs_repo.admit_next_run(conn, worker_id="w-test")
+        await conn.commit()
+    assert row is not None
+    runner = _make_runner(
+        m5_env,
+        wiki=wiki,
+        gateway=_FakeGateway(script),
+        settings=_make_settings(FAST_LIGHT_JUDGE_ENABLED=False),
+    )
+    with pytest.raises(ValueError, match="a bug"):
+        await runner(_exec_ctx(m5_env, row))
+    assert len(script.prompts["analyze"]) == 1
