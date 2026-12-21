@@ -1,0 +1,19 @@
+# Obsidian per-user state
+.obsidian/workspace*.json
+
+# Research scratch (Wikipedia Parsoid HTML samples)
+/merc.html
+/rev.html
+
+# Python / Node / env (for implementation phase)
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+
+# Eval outputs
+evals/reports/
