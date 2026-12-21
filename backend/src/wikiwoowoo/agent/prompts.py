@@ -9,6 +9,7 @@ from typing import Any
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
+from wikiwoowoo.core.text import strip_control_chars
 from wikiwoowoo.retrieval.snapshots import EvidenceItem
 
 UNTRUSTED_DATA_CLAUSE = (
@@ -29,11 +30,6 @@ _TAG_BREAKOUT_RE = re.compile(
 )
 
 
-def sanitize_prompt_control_chars(text: str) -> str:
-    """Strip NUL and ASCII control chars (keeping tabs and newlines)."""
-    return "".join(ch for ch in text if ch in ("\t", "\n", "\r") or (ch >= " " and ch != "\x7f"))
-
-
 def neutralize_untrusted_xml(text: str) -> str:
     """Neutralize XML tag breakouts for protected evidence wrappers (SEC-3).
 
@@ -41,7 +37,7 @@ def neutralize_untrusted_xml(text: str) -> str:
     ``</wikipedia_overview>``, ``<hatnote ...>``, and ``</hatnote>`` regardless of
     case or whitespace, plus any unclosed opening fragment.
     """
-    cleaned = sanitize_prompt_control_chars(text)
+    cleaned = strip_control_chars(text)
     escaped = _TAG_BREAKOUT_RE.sub(
         lambda m: "&lt;" + m.group(0)[1:-1] + "&gt;",
         cleaned,
@@ -56,7 +52,7 @@ def neutralize_untrusted_xml(text: str) -> str:
 
 def _escape_attr(value: str) -> str:
     return (
-        sanitize_prompt_control_chars(value)
+        strip_control_chars(value)
         .replace("&", "&amp;")
         .replace('"', "&quot;")
         .replace("<", "&lt;")
@@ -92,7 +88,7 @@ def _quoted(value: Any) -> str:
 
 
 def _non_empty(text: str) -> str:
-    cleaned = sanitize_prompt_control_chars(text).strip()
+    cleaned = strip_control_chars(text).strip()
     return cleaned or "(none)"
 
 
@@ -403,7 +399,7 @@ def build_judge_messages(
             )
             claim_lines.append(
                 f"Claim {claim_no} (sq={cl.get('sub_question_id') or ''}): "
-                f"{sanitize_prompt_control_chars(str(cl.get('text') or ''))}\n"
+                f"{strip_control_chars(str(cl.get('text') or ''))}\n"
                 + (cited_blocks if cited_blocks else "(no cited passages)")
             )
 

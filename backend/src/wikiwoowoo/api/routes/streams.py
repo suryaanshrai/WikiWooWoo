@@ -19,6 +19,7 @@ from wikiwoowoo.core.metrics import wk_sse_event_lag_seconds
 from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.repos import events as events_repo
 from wikiwoowoo.db.repos import notifications as notif_repo
+from wikiwoowoo.db.repos import run_endings
 from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.db.repos import users as users_repo
 
@@ -111,7 +112,7 @@ async def stream_run_events(
     hub = _require_hub(state)
 
     async with state.pools.app_pool.connection() as conn:
-        await runs_repo.get_run_owner_and_status(conn, ctx, run_id)
+        await runs_repo.ensure_run_owned(conn, ctx, run_id)
         await conn.commit()
 
     hub.acquire_stream(ctx.user_id, stream_type="run")
@@ -155,7 +156,7 @@ async def stream_run_events(
                     last_keepalive = time.monotonic()
 
                 # Close cleanly once terminal event has been emitted.
-                if run_status in runs_repo.TERMINAL_STATUSES and len(rows) < 500:
+                if run_status in run_endings.TERMINAL_STATUSES and len(rows) < 500:
                     return
 
                 # 2. Check reauth / revocation.

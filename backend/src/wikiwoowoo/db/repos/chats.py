@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-import base64
-import json
 import uuid
 from datetime import datetime
 from typing import Any, Literal
 
 from psycopg import AsyncConnection
 
-from wikiwoowoo.core.errors import BadRequestError, ConflictError, NotFoundError
+from wikiwoowoo.core.errors import ConflictError, NotFoundError
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.context import UserContext
+from wikiwoowoo.db.cursor import decode_cursor, encode_cursor
 
 ChatStatusFilter = Literal["active", "archived", "all"]
 ChatStatus = Literal["active", "archived"]
@@ -39,29 +38,6 @@ _SUMMARY_SELECT = """
         GROUP BY chat_id
     ) r ON r.chat_id = c.id
 """
-
-
-def encode_chat_cursor(sort_ts: datetime, chat_id: uuid.UUID) -> str:
-    """Encode an opaque base64url cursor from ``(sort_ts, chat_id)``."""
-    raw = json.dumps(
-        {"ts": sort_ts.isoformat(), "id": str(chat_id)},
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
-
-
-def decode_chat_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
-    """Decode a chat pagination cursor or raise BadRequestError('invalid_cursor')."""
-    try:
-        padded = cursor + "=" * (-len(cursor) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
-        if not isinstance(payload, dict) or "ts" not in payload or "id" not in payload:
-            raise ValueError("Missing cursor keys")
-        ts = datetime.fromisoformat(str(payload["ts"]))
-        chat_id = uuid.UUID(str(payload["id"]))
-        return ts, chat_id
-    except Exception as exc:
-        raise BadRequestError("Invalid pagination cursor.", code="invalid_cursor") from exc
 
 
 async def create_chat(
@@ -107,7 +83,7 @@ async def list_chats(
         params.append(status)
 
     if cursor is not None:
-        sort_ts, cursor_id = decode_chat_cursor(cursor)
+        sort_ts, cursor_id = decode_cursor(cursor)
         conditions.append("(COALESCE(c.last_run_at, c.created_at), c.id) < (%s, %s)")
         params.extend([sort_ts, cursor_id])
 
@@ -130,7 +106,7 @@ async def list_chats(
     if has_more and page:
         last = page[-1]
         sort_val: datetime = last["last_run_at"] or last["created_at"]
-        next_cursor = encode_chat_cursor(sort_val, last["id"])
+        next_cursor = encode_cursor(sort_val, last["id"])
     return page, next_cursor, has_more
 
 

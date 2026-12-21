@@ -16,7 +16,7 @@ from tests.integration.test_guards import (  # noqa: F401
     env,
 )
 from wikiwoowoo.db.repos import events as events_repo
-from wikiwoowoo.db.repos import runs as runs_repo
+from wikiwoowoo.db.repos import run_clarifications, run_endings, run_queue
 from wikiwoowoo.worker.runner import RunExecutionContext, RunExecutor, RunWorker
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -37,7 +37,7 @@ def _worker(env: Env, executor: RunExecutor, **settings: Any) -> RunWorker:  # n
 
 async def _admit(env: Env) -> uuid.UUID | None:  # noqa: F811
     async with env.pool.connection() as conn:
-        row = await runs_repo.admit_next_run(conn, worker_id="w1")
+        row = await run_queue.admit_next_run(conn, worker_id="w1")
         await conn.commit()
     return row["id"] if row is not None else None
 
@@ -78,7 +78,7 @@ async def test_cancel_beats_a_clarification_pause(env: Env) -> None:  # noqa: F8
     run = await env.run(ctx)
     assert (await env.client.post(f"/v1/runs/{run}/cancel", headers=hdr)).status_code == 202
     async with env.pool.connection() as conn:
-        paused = await runs_repo.pause_for_clarification(
+        paused = await run_clarifications.pause_for_clarification(
             conn, run_id=run, worker_id="w1", prompt="Which Mercury?", options=[]
         )
         await conn.commit()
@@ -102,7 +102,7 @@ async def test_waiting_user_is_not_starved_by_an_earlier_backlog(env: Env) -> No
     assert await position() == 1
     assert await env.complete(a[0])
     async with env.pool.connection() as conn:
-        rows = await runs_repo.list_queue_positions(conn)
+        rows = await run_queue.list_queue_positions(conn)
     assert [r["run_id"] for r in rows] == [b1, a[2], a[3]]
     assert [r["queue_position"] for r in rows] == [1, 2, 3]
     assert await position() == 1
@@ -170,7 +170,7 @@ async def test_taking_back_a_lost_run_stops_the_old_attempt_first(env: Env) -> N
         # The machine slept past its lease: the leader gave the run back to the queue.
         await env.execute("UPDATE runs SET lease_expires_at = now() - interval '1 second'")
         async with env.pool.connection() as conn:
-            await runs_repo.sweep_expired_leases(conn)
+            await run_queue.sweep_expired_leases(conn)
             await conn.commit()
         assert await worker.admit_once() == run
         await started(2)
@@ -190,7 +190,7 @@ async def test_worker_stops_a_run_it_cannot_renew(
     async def db_down(*_: Any, **__: Any) -> tuple[bool, bool]:
         raise OSError("database unreachable")
 
-    monkeypatch.setattr(runs_repo, "renew_run_lease", db_down)
+    monkeypatch.setattr(run_queue, "renew_run_lease", db_down)
     env.settings = env.settings.model_copy(update={"RUN_LEASE_SECONDS": 1})
     worker, stopped = await _start_holding_worker(env, heartbeat=0.1)
     try:
@@ -204,7 +204,7 @@ async def test_run_admitted_while_shutdown_starts_is_given_back(
 ) -> None:
     ctx, _ = await env.user("late")
     run = await env.run(ctx, admit_as=None)
-    real = runs_repo.admit_next_run
+    real = run_queue.admit_next_run
     committed, go_on = asyncio.Event(), asyncio.Event()
 
     async def slow(conn: Any, **kw: Any) -> Any:
@@ -215,7 +215,7 @@ async def test_run_admitted_while_shutdown_starts_is_given_back(
             await go_on.wait()
         return row
 
-    monkeypatch.setattr(runs_repo, "admit_next_run", slow)
+    monkeypatch.setattr(run_queue, "admit_next_run", slow)
 
     async def hold(_: RunExecutionContext) -> None:
         await asyncio.sleep(3600)
@@ -240,7 +240,7 @@ async def test_a_long_answer_is_saved_even_when_too_big_for_an_event(env: Env) -
     text = "x" * (events_repo.MAX_EVENT_PAYLOAD_BYTES + 1)
     answer = {**ANSWER, "sections": [{"heading": "h", "claims": [{"text": text}]}]}
     async with env.pool.connection() as conn:
-        assert await runs_repo.complete_run(
+        assert await run_endings.complete_run(
             conn, run_id=run, end_reason="answered", answer_payload=answer, worker_id="w1"
         )
         await conn.commit()

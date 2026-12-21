@@ -142,6 +142,35 @@ async def notify_user_signal(
     await conn.execute("SELECT pg_notify('wk_user', %s)", (envelope,))
 
 
+async def signal_run_status(
+    conn: AsyncConnection[Any],
+    *,
+    user_id: uuid.UUID,
+    run_id: uuid.UUID,
+    chat_id: uuid.UUID,
+    status: str,
+    headline: str,
+    phase: str | None = None,
+    end_reason: str | None = None,
+) -> None:
+    """Tell the user's open tabs that a run changed status."""
+    payload: dict[str, Any] = {
+        "run_id": str(run_id),
+        "chat_id": str(chat_id),
+        "status": status,
+        "phase": phase,
+        "headline": headline,
+    }
+    if end_reason is not None:
+        payload["end_reason"] = end_reason
+    await notify_user_signal(conn, user_id, "run.status_changed", payload)
+
+
+async def wake_workers(conn: AsyncConnection[Any], run_id: uuid.UUID) -> None:
+    """Make workers look at the queue now: a run was added or a slot became free."""
+    await conn.execute("SELECT pg_notify('wk_queue', %s)", (str(run_id),))
+
+
 async def append_event(
     conn: AsyncConnection[Any],
     run_id: uuid.UUID,
@@ -231,5 +260,3 @@ async def list_events_for_run(
     )
     rows = await cur.fetchall()
     return [_serialize_event_row(dict(r)) for r in rows]
-
-

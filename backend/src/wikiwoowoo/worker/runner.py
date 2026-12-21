@@ -16,7 +16,7 @@ import psycopg
 import structlog
 
 from wikiwoowoo.core.config import Settings
-from wikiwoowoo.db.repos import runs as runs_repo
+from wikiwoowoo.db.repos import run_endings, run_queue
 
 logger = structlog.get_logger(__name__)
 
@@ -96,7 +96,7 @@ class RunWorker:
             return None
 
         async with self._pool.connection() as conn:
-            run_row = await runs_repo.admit_next_run(
+            run_row = await run_queue.admit_next_run(
                 conn,
                 worker_id=self.worker_id,
                 global_max_active_runs=self._settings.GLOBAL_MAX_ACTIVE_RUNS,
@@ -178,7 +178,7 @@ class RunWorker:
 
         async with self._pool.connection() as conn:
             for rid in pending_ids:
-                moved = await runs_repo.requeue_run_on_drain(
+                moved = await run_queue.requeue_run_on_drain(
                     conn, run_id=rid, worker_id=self.worker_id
                 )
                 if moved:
@@ -217,7 +217,7 @@ class RunWorker:
         except asyncio.CancelledError:
             if cancel_event.is_set():
                 async with self._pool.connection() as conn:
-                    await runs_repo.finalize_run_cancelled(
+                    await run_endings.finalize_run_cancelled(
                         conn,
                         run_id=run_id,
                         end_reason="user_cancelled",
@@ -233,11 +233,11 @@ class RunWorker:
                     "run_execution_failed", run_id=str(run_id), error=type(exc).__name__
                 )
             async with self._pool.connection() as conn:
-                await runs_repo.fail_run(
+                await run_endings.fail_run(
                     conn,
                     run_id=run_id,
                     end_reason="timeout" if timed_out else "internal_error",
-                    error_payload=runs_repo.timeout_error(limit_s)
+                    error_payload=run_endings.timeout_error(limit_s)
                     if timed_out
                     else {
                         "code": "internal_error",
@@ -268,7 +268,7 @@ class RunWorker:
             asked_at = clock()
             try:
                 async with asyncio.timeout_at(lease_until), self._pool.connection() as conn:
-                    still_owned, cancel_requested = await runs_repo.renew_run_lease(
+                    still_owned, cancel_requested = await run_queue.renew_run_lease(
                         conn,
                         run_id=run_id,
                         worker_id=self.worker_id,

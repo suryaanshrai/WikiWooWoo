@@ -29,7 +29,7 @@ from wikiwoowoo.auth.tokens import (
 )
 from wikiwoowoo.auth.turnstile import TURNSTILE_VERIFY_URL, TurnstileVerifier
 from wikiwoowoo.core.errors import BadRequestError, UnauthorizedError, ValidationAppError
-from wikiwoowoo.db.repos.chats import decode_chat_cursor, encode_chat_cursor
+from wikiwoowoo.db.cursor import decode_cursor, encode_cursor
 from wikiwoowoo.db.repos.limits import TokenBucketLimiter
 
 
@@ -209,13 +209,13 @@ def test_chat_cursor_and_csp_policy() -> None:
 
     now = datetime.fromtimestamp(int(time.time()), tz=UTC)
     cid = uuid.uuid4()
-    encoded = encode_chat_cursor(now, cid)
-    ts_out, cid_out = decode_chat_cursor(encoded)
+    encoded = encode_cursor(now, cid)
+    ts_out, cid_out = decode_cursor(encoded)
     assert ts_out == now
     assert cid_out == cid
 
     with pytest.raises(BadRequestError) as exc_info:
-        decode_chat_cursor("!!!invalid!!!")
+        decode_cursor("!!!invalid!!!")
     assert exc_info.value.code == "invalid_cursor"
 
     assert "https://challenges.cloudflare.com" in CSP_POLICY

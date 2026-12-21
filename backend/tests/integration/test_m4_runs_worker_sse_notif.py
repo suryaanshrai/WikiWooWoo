@@ -26,7 +26,7 @@ from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.pools import DatabasePools, create_app_pool
 from wikiwoowoo.db.repos import events as events_repo
-from wikiwoowoo.db.repos import runs as runs_repo
+from wikiwoowoo.db.repos import run_clarifications, run_endings, run_queue, run_submission
 from wikiwoowoo.worker.emails import dispatch_email_batch
 from wikiwoowoo.worker.leader import MaintenanceLeader
 from wikiwoowoo.worker.runner import RunExecutionContext, RunWorker
@@ -282,7 +282,7 @@ async def test_two_worker_caps_and_drain(test_db_url: str, tmp_path: Path) -> No
             _, ctx_b = await _seed_verified_user(conn, email="cap-b@example.com")
             _, ctx_c = await _seed_verified_user(conn, email="cap-c@example.com")
             for i in range(5):
-                await runs_repo.submit_run(
+                await run_submission.submit_run(
                     conn,
                     ctx_a,
                     request_id=f"cap-a-{i}",
@@ -298,7 +298,7 @@ async def test_two_worker_caps_and_drain(test_db_url: str, tmp_path: Path) -> No
                     global_daily_cap_usd=Decimal("50.00"),
                 )
             for i, ctx in enumerate((ctx_b, ctx_c)):
-                await runs_repo.submit_run(
+                await run_submission.submit_run(
                     conn,
                     ctx,
                     request_id=f"cap-b-{i}",
@@ -399,7 +399,7 @@ async def test_sse_replay_user_hello_6_stream_cap_and_selftest(test_db_url: str)
         await _reset_tables(pool)
         async with pool.connection() as conn:
             _, ctx = await _seed_verified_user(conn, email="sse@example.com")
-            sub, _ = await runs_repo.submit_run(
+            sub, _ = await run_submission.submit_run(
                 conn,
                 ctx,
                 request_id="sse-1",
@@ -415,7 +415,7 @@ async def test_sse_replay_user_hello_6_stream_cap_and_selftest(test_db_url: str)
                 global_daily_cap_usd=Decimal("50.00"),
             )
             run_id: uuid.UUID = sub["run_id"]
-            await runs_repo.admit_next_run(
+            await run_queue.admit_next_run(
                 conn, worker_id="w-sse", global_max_active_runs=10, per_user_max_active_runs=2
             )
             await events_repo.append_event(
@@ -428,7 +428,7 @@ async def test_sse_replay_user_hello_6_stream_cap_and_selftest(test_db_url: str)
                 headline="Searching Wikipedia",
                 payload={"phase": "searching"},
             )
-            await runs_repo.complete_run(
+            await run_endings.complete_run(
                 conn,
                 run_id=run_id,
                 end_reason="answered",
@@ -538,8 +538,8 @@ async def test_cancel_ack_mailpit_escalation_and_5_try_backoff(test_db_url: str)
             )
             ack_run_id = uuid.UUID(r_ack_run.json()["run_id"])
             async with pool.connection() as conn:
-                await runs_repo.admit_next_run(conn, worker_id="w-n")
-                await runs_repo.complete_run(
+                await run_queue.admit_next_run(conn, worker_id="w-n")
+                await run_endings.complete_run(
                     conn,
                     run_id=ack_run_id,
                     end_reason="answered",
@@ -569,8 +569,8 @@ async def test_cancel_ack_mailpit_escalation_and_5_try_backoff(test_db_url: str)
             )
             mail_run_id = uuid.UUID(r_mail.json()["run_id"])
             async with pool.connection() as conn:
-                await runs_repo.admit_next_run(conn, worker_id="w-n")
-                await runs_repo.complete_run(
+                await run_queue.admit_next_run(conn, worker_id="w-n")
+                await run_endings.complete_run(
                     conn,
                     run_id=mail_run_id,
                     end_reason="answered",
@@ -626,8 +626,8 @@ async def test_cancel_ack_mailpit_escalation_and_5_try_backoff(test_db_url: str)
             )
             fail_run_id = uuid.UUID(r_fail.json()["run_id"])
             async with pool.connection() as conn:
-                await runs_repo.admit_next_run(conn, worker_id="w-n")
-                await runs_repo.complete_run(
+                await run_queue.admit_next_run(conn, worker_id="w-n")
+                await run_endings.complete_run(
                     conn,
                     run_id=fail_run_id,
                     end_reason="answered",
@@ -739,7 +739,7 @@ async def test_clarification_3h_expiry_reminder_rel5_and_crash_loop(test_db_url:
         async with pool.connection() as conn:
             _, ctx = await _seed_verified_user(conn, email="lead@example.com")
             # Run 1: clarification reminder + 3h expiry
-            s1, _ = await runs_repo.submit_run(
+            s1, _ = await run_submission.submit_run(
                 conn,
                 ctx,
                 request_id="clar-exp-1",
@@ -755,8 +755,8 @@ async def test_clarification_3h_expiry_reminder_rel5_and_crash_loop(test_db_url:
                 global_daily_cap_usd=Decimal("50.00"),
             )
             r1_id: uuid.UUID = s1["run_id"]
-            await runs_repo.admit_next_run(conn, worker_id="w-l")
-            paused = await runs_repo.pause_for_clarification(
+            await run_queue.admit_next_run(conn, worker_id="w-l")
+            paused = await run_clarifications.pause_for_clarification(
                 conn,
                 run_id=r1_id,
                 worker_id="w-l",
@@ -831,7 +831,7 @@ async def test_clarification_3h_expiry_reminder_rel5_and_crash_loop(test_db_url:
             )["status"] == "pending_browser"  # type: ignore[index]
 
             # Run 2: REL-5 active-time timeout (fast > 300s)
-            s2, _ = await runs_repo.submit_run(
+            s2, _ = await run_submission.submit_run(
                 conn,
                 ctx,
                 request_id="rel5-1",
@@ -847,10 +847,10 @@ async def test_clarification_3h_expiry_reminder_rel5_and_crash_loop(test_db_url:
                 global_daily_cap_usd=Decimal("50.00"),
             )
             r2_id: uuid.UUID = s2["run_id"]
-            await runs_repo.admit_next_run(conn, worker_id="w-l")
+            await run_queue.admit_next_run(conn, worker_id="w-l")
             await conn.execute("UPDATE runs SET active_ms = 310000 WHERE id = %s", (r2_id,))
             # Run 3: crash_loop after 3 attempts with expired lease
-            s3, _ = await runs_repo.submit_run(
+            s3, _ = await run_submission.submit_run(
                 conn,
                 ctx,
                 request_id="crash-3",
@@ -866,7 +866,7 @@ async def test_clarification_3h_expiry_reminder_rel5_and_crash_loop(test_db_url:
                 global_daily_cap_usd=Decimal("50.00"),
             )
             r3_id: uuid.UUID = s3["run_id"]
-            await runs_repo.admit_next_run(conn, worker_id="w-l")
+            await run_queue.admit_next_run(conn, worker_id="w-l")
             await conn.execute(
                 """
                 UPDATE runs

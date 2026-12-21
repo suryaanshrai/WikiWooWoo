@@ -18,7 +18,7 @@ from wikiwoowoo.agent.state import FLOW_VERSION
 from wikiwoowoo.agent.tools import AgentDeps
 from wikiwoowoo.core.config import Settings
 from wikiwoowoo.core.logging import get_logger
-from wikiwoowoo.db.repos import runs as runs_repo
+from wikiwoowoo.db.repos import run_clarifications, run_endings
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.llm.errors import InvalidModelOutputError, ProviderUnavailableError
@@ -177,7 +177,7 @@ class AgentRunner:
                 await self._checkpointer.adelete_thread(str(run_id))
                 return
         async with self._deps.pool.connection() as conn:
-            await runs_repo.delete_checkpoint_thread(conn, run_id)
+            await run_endings.delete_checkpoint_thread(conn, run_id)
             await conn.commit()
 
     def _build_run_config(
@@ -227,7 +227,7 @@ class AgentRunner:
             intr = _extract_interrupt_payload(part)
             if intr is not None:
                 async with self._deps.pool.connection() as conn:
-                    await runs_repo.pause_for_clarification(
+                    await run_clarifications.pause_for_clarification(
                         conn,
                         run_id=ctx.run_id,
                         worker_id=ctx.worker_id,
@@ -249,7 +249,7 @@ class AgentRunner:
         message: str,
     ) -> None:
         async with self._deps.pool.connection() as conn:
-            await runs_repo.fail_run(
+            await run_endings.fail_run(
                 conn,
                 run_id=ctx.run_id,
                 end_reason=end_reason,  # type: ignore[arg-type]

@@ -23,7 +23,7 @@ from tests.integration.test_m4_runs_worker_sse_notif import (
 from wikiwoowoo.api.app import create_app
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.pools import DatabasePools, create_app_pool
-from wikiwoowoo.db.repos import runs as runs_repo
+from wikiwoowoo.db.repos import run_queue, run_submission
 from wikiwoowoo.worker.alerts import AlertNotifier, evaluate_alerts
 from wikiwoowoo.worker.emails import dispatch_email_batch
 
@@ -186,7 +186,7 @@ async def test_kill9_worker_resumes_from_checkpoint_without_double_spend(
         await _reset_tables(pool)
         async with pool.connection() as conn:
             _, ctx = await _seed_verified_user(conn, email="kill-m8@example.com")
-            sub, _created = await runs_repo.submit_run(
+            sub, _created = await run_submission.submit_run(
                 conn,
                 ctx,
                 request_id="kill-1",
@@ -216,7 +216,7 @@ async def test_kill9_worker_resumes_from_checkpoint_without_double_spend(
                 "UPDATE runs SET lease_expires_at = now() - interval '1 second' WHERE id = %s",
                 (run_id,),
             )
-            res = await runs_repo.sweep_expired_leases(conn)
+            res = await run_queue.sweep_expired_leases(conn)
             await conn.commit()
             assert res["requeued"] == 1
 

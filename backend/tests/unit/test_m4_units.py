@@ -25,9 +25,9 @@ from wikiwoowoo.db.repos.notifications import (
     render_operator_alert_email,
     render_run_finished_email,
 )
-from wikiwoowoo.db.repos.runs import (
+from wikiwoowoo.db.repos.run_clarifications import validate_clarification_free_text
+from wikiwoowoo.db.repos.run_submission import (
     normalize_and_validate_question,
-    validate_clarification_free_text,
     validate_request_id,
 )
 from wikiwoowoo.worker.emails import _is_permanent_smtp_error, compute_retry_delay

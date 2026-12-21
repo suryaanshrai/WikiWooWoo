@@ -28,6 +28,7 @@ from wikiwoowoo.api.run_schemas import (
 from wikiwoowoo.core.metrics import wk_runs_submitted_total
 from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.repos import limits as limits_repo
+from wikiwoowoo.db.repos import run_clarifications, run_endings, run_submission
 from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.db.repos import users as users_repo
 from wikiwoowoo.llm.presets import load_presets_config
@@ -84,7 +85,7 @@ async def submit_run(
         )
         preset_id, models_snapshot = _resolve_preset_snapshot(state, mode)
 
-        result, is_created = await runs_repo.submit_run(
+        result, is_created = await run_submission.submit_run(
             conn,
             ctx,
             request_id=body.request_id,
@@ -194,7 +195,7 @@ async def reply_clarification(
         rl.raise_if_limited("Too many run control requests.")
 
         flags = await users_repo.get_service_flags(conn)
-        result, first_accept = await runs_repo.reply_clarification(
+        result, first_accept = await run_clarifications.reply_clarification(
             conn,
             ctx,
             run_id,
@@ -240,7 +241,7 @@ async def cancel_run(
         await conn.commit()
         rl.raise_if_limited("Too many run control requests.")
 
-        result, http_status = await runs_repo.cancel_run(conn, ctx, run_id)
+        result, http_status = await run_endings.cancel_run(conn, ctx, run_id)
         await conn.commit()
 
     payload = CancelRunResponse(**result)

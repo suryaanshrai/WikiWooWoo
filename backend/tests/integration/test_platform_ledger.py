@@ -13,8 +13,7 @@ from typer.testing import CliRunner
 
 from tests.integration.test_guards import Env, env  # noqa: F401
 from wikiwoowoo.cli.main import app as cli_app
-from wikiwoowoo.db.repos import ledger
-from wikiwoowoo.db.repos import runs as runs_repo
+from wikiwoowoo.db.repos import ledger, run_queue
 from wikiwoowoo.llm.errors import CostReserveReachedError
 from wikiwoowoo.llm.usage import TokenUsage
 from wikiwoowoo.worker.leader import MaintenanceLeader
@@ -170,11 +169,11 @@ async def test_sweep_leaves_calls_that_are_still_running(env: Env) -> None:  # n
     assert await sweep() == 0, "a long model call by a live worker is not an orphan"
 
     async with env.pool.connection() as conn:
-        await runs_repo.requeue_run_on_drain(conn, run_id=run, worker_id="w1")
+        await run_queue.requeue_run_on_drain(conn, run_id=run, worker_id="w1")
         await conn.commit()
     assert await sweep() == 1
     async with env.pool.connection() as conn:
-        assert await runs_repo.admit_next_run(conn, worker_id="w2") is not None
+        assert await run_queue.admit_next_run(conn, worker_id="w2") is not None
         await conn.commit()
     assert (await env.one("SELECT cost_usd FROM runs WHERE id = %s", run))["cost_usd"] == 0
 

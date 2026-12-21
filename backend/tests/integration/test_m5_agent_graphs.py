@@ -31,6 +31,7 @@ from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.pools import create_app_pool, create_checkpointer_pool
 from wikiwoowoo.db.repos import collection as collection_repo
+from wikiwoowoo.db.repos import run_clarifications, run_endings, run_queue, run_submission
 from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.llm.embeddings import EmbeddingClient
@@ -399,7 +400,7 @@ async def _submit_and_admit(
     worker_id: str = "w-test",
 ) -> dict[str, Any]:
     async with app_pool.connection() as conn:
-        sub, _ = await runs_repo.submit_run(
+        sub, _ = await run_submission.submit_run(
             conn,
             ctx,
             request_id=f"req-{uuid.uuid4().hex[:12]}",
@@ -414,7 +415,7 @@ async def _submit_and_admit(
             default_daily_quota=20,
             global_daily_cap_usd=Decimal("10.00"),
         )
-        admitted = await runs_repo.admit_next_run(
+        admitted = await run_queue.admit_next_run(
             conn, worker_id=worker_id, global_max_active_runs=10, per_user_max_active_runs=5
         )
         await conn.commit()
@@ -909,8 +910,10 @@ async def test_clarify_pause_resume_and_deploy_fallback(m5_env: dict[str, Any]) 
     async with m5_env["app_pool"].connection() as conn:
         d1 = await runs_repo.get_run_detail(conn, m5_env["ctx"], r1["id"])
         assert d1["status"] == "awaiting_clarification"
-        await runs_repo.reply_clarification(conn, m5_env["ctx"], r1["id"], option_id="planet")
-        r1_resumed = await runs_repo.admit_next_run(conn, worker_id="w-test")
+        await run_clarifications.reply_clarification(
+            conn, m5_env["ctx"], r1["id"], option_id="planet"
+        )
+        r1_resumed = await run_queue.admit_next_run(conn, worker_id="w-test")
         await conn.commit()
     assert r1_resumed is not None and r1_resumed["previous_queued_reason"] == "resume_clarification"
     await runner(_exec_ctx(m5_env, r1_resumed))
@@ -930,9 +933,11 @@ async def test_clarify_pause_resume_and_deploy_fallback(m5_env: dict[str, Any]) 
     await runner(_exec_ctx(m5_env, r2))
     async with m5_env["app_pool"].connection() as conn:
         # Simulate incompatible deploy by wiping checkpoint thread before resume.
-        await runs_repo.delete_checkpoint_thread(conn, r2["id"])
-        await runs_repo.reply_clarification(conn, m5_env["ctx"], r2["id"], option_id="planet")
-        r2_resumed = await runs_repo.admit_next_run(conn, worker_id="w-test")
+        await run_endings.delete_checkpoint_thread(conn, r2["id"])
+        await run_clarifications.reply_clarification(
+            conn, m5_env["ctx"], r2["id"], option_id="planet"
+        )
+        r2_resumed = await run_queue.admit_next_run(conn, worker_id="w-test")
         await conn.commit()
     assert r2_resumed is not None
     await runner(_exec_ctx(m5_env, r2_resumed))
@@ -1254,8 +1259,8 @@ async def test_crash_resume_reuses_checkpoint_without_double_search(m5_env: dict
 
     # Simulate drain/crash requeue and fresh worker instance resuming from Postgres checkpoint.
     async with m5_env["app_pool"].connection() as conn:
-        await runs_repo.requeue_run_on_drain(conn, run_id=r["id"], worker_id="w1")
-        r_resumed = await runs_repo.admit_next_run(conn, worker_id="w2")
+        await run_queue.requeue_run_on_drain(conn, run_id=r["id"], worker_id="w1")
+        r_resumed = await run_queue.admit_next_run(conn, worker_id="w2")
         await conn.commit()
     assert r_resumed is not None and r_resumed["previous_queued_reason"] == "resume_drain"
 
@@ -1409,8 +1414,10 @@ async def test_clarified_meaning_decides_what_is_searched_read_and_retrieved(
         interactive=True,
     )
     async with m5_env["app_pool"].connection() as conn:
-        await runs_repo.reply_clarification(conn, m5_env["ctx"], paused["run_id"], option_id="m2")
-        row = await runs_repo.admit_next_run(conn, worker_id="w-test")
+        await run_clarifications.reply_clarification(
+            conn, m5_env["ctx"], paused["run_id"], option_id="m2"
+        )
+        row = await run_queue.admit_next_run(conn, worker_id="w-test")
         await conn.commit()
     assert row is not None
     runner = _make_runner(
@@ -1444,11 +1451,13 @@ async def test_answered_clarification_survives_a_crash_before_the_resume(
         m5_env, wiki, script, question="Tell me about Apple", mode="fast", interactive=True
     )
     async with m5_env["app_pool"].connection() as conn:
-        await runs_repo.reply_clarification(conn, m5_env["ctx"], paused["run_id"], option_id="m2")
+        await run_clarifications.reply_clarification(
+            conn, m5_env["ctx"], paused["run_id"], option_id="m2"
+        )
         # The first worker takes the run and dies before it touches the checkpoint.
-        await runs_repo.admit_next_run(conn, worker_id="w-dead")
-        await runs_repo.requeue_run_on_drain(conn, run_id=paused["run_id"], worker_id="w-dead")
-        row = await runs_repo.admit_next_run(conn, worker_id="w-test")
+        await run_queue.admit_next_run(conn, worker_id="w-dead")
+        await run_queue.requeue_run_on_drain(conn, run_id=paused["run_id"], worker_id="w-dead")
+        row = await run_queue.admit_next_run(conn, worker_id="w-test")
         await conn.commit()
     assert row is not None and row["previous_queued_reason"] == "resume_drain"
     runner = _make_runner(
@@ -1532,10 +1541,10 @@ async def test_second_compared_subject_is_not_a_meaning_of_the_ambiguous_one(
         labels = [o["label"] for o in detail["clarification"]["options"]["items"]]
         assert labels == ["Apple Inc.", "Apple (fruit)"]
         async with m5_env["app_pool"].connection() as conn:
-            await runs_repo.reply_clarification(
+            await run_clarifications.reply_clarification(
                 conn, m5_env["ctx"], detail["run_id"], option_id="m1"
             )
-            row = await runs_repo.admit_next_run(conn, worker_id="w-test")
+            row = await run_queue.admit_next_run(conn, worker_id="w-test")
             await conn.commit()
         assert row is not None
         await _make_runner(
@@ -1914,8 +1923,10 @@ async def test_error_inside_the_graph_does_not_restart_a_resumed_run(
         m5_env, wiki, script, question="Tell me about Apple", mode="fast", interactive=True
     )
     async with m5_env["app_pool"].connection() as conn:
-        await runs_repo.reply_clarification(conn, m5_env["ctx"], paused["run_id"], option_id="m2")
-        row = await runs_repo.admit_next_run(conn, worker_id="w-test")
+        await run_clarifications.reply_clarification(
+            conn, m5_env["ctx"], paused["run_id"], option_id="m2"
+        )
+        row = await run_queue.admit_next_run(conn, worker_id="w-test")
         await conn.commit()
     assert row is not None
     runner = _make_runner(
@@ -2104,8 +2115,8 @@ async def test_crash_in_the_extra_round_does_not_repeat_its_searches_or_fetches(
     with pytest.raises(ValueError, match="worker died"):
         await runner(_exec_ctx(m5_env, row))
     async with m5_env["app_pool"].connection() as conn:
-        await runs_repo.requeue_run_on_drain(conn, run_id=row["id"], worker_id="w-test")
-        again = await runs_repo.admit_next_run(conn, worker_id="w-test")
+        await run_queue.requeue_run_on_drain(conn, run_id=row["id"], worker_id="w-test")
+        again = await run_queue.admit_next_run(conn, worker_id="w-test")
         await conn.commit()
     assert again is not None
     await runner(_exec_ctx(m5_env, again))

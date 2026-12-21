@@ -20,7 +20,7 @@ from langgraph.graph import END, START, StateGraph
 from wikiwoowoo.core.config import SecretsBundle, Settings
 from wikiwoowoo.db.pools import configure_windows_event_loop, create_app_pool
 from wikiwoowoo.db.repos import ledger as ledger_repo
-from wikiwoowoo.db.repos import runs as runs_repo
+from wikiwoowoo.db.repos import run_endings
 from wikiwoowoo.worker.runner import RunExecutionContext, RunWorker
 
 
@@ -60,7 +60,7 @@ async def main(mode: str, ready: Path) -> None:
                 await asyncio.to_thread(ready.write_text, "ready")
                 await asyncio.sleep(3600)
             async with ctx.pool.connection() as conn:
-                await runs_repo.complete_run(
+                await run_endings.complete_run(
                     conn,
                     run_id=ctx.run_id,
                     end_reason="answered",

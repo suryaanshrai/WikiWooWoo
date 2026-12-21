@@ -26,7 +26,7 @@ from wikiwoowoo.core.metrics import (
 from wikiwoowoo.db.repos import events as events_repo
 from wikiwoowoo.db.repos import ledger as ledger_repo
 from wikiwoowoo.db.repos import notifications as notif_repo
-from wikiwoowoo.db.repos import runs as runs_repo
+from wikiwoowoo.db.repos import run_clarifications, run_endings, run_queue
 from wikiwoowoo.db.repos import users as users_repo
 from wikiwoowoo.indexing.purge import purge_expired_articles
 from wikiwoowoo.worker.alerts import AlertNotifier, evaluate_alerts, ping_heartbeat
@@ -92,7 +92,7 @@ class MaintenanceLeader:
             include_answer_summary=self._settings.EMAIL_INCLUDE_ANSWER_SUMMARY,
         )
         flags = await users_repo.get_service_flags(conn)
-        positions = await runs_repo.list_queue_positions(
+        positions = await run_queue.list_queue_positions(
             conn,
             per_user_max_active_runs=self._settings.PER_USER_MAX_ACTIVE_RUNS,
             spend_capped=flags.spend_capped,
@@ -125,14 +125,13 @@ class MaintenanceLeader:
 
     async def run_10s_jobs(self, conn: AsyncConnection[Any]) -> dict[str, Any]:
         """Sweep expired run leases, REL-5 active-time timeouts, and orphaned LLM reserves."""
-        lease_res = await runs_repo.sweep_expired_leases(
+        lease_res = await run_queue.sweep_expired_leases(
             conn,
-            max_attempts=runs_repo.MAX_RUN_ATTEMPTS,
             browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS,
         )
-        await runs_repo.cancel_waiting_runs_of_disabled_users(conn)
+        await run_endings.cancel_waiting_runs_of_disabled_users(conn)
         await conn.commit()  # freed slots must not depend on the sweeps below
-        timed_out = await runs_repo.sweep_rel5_timeouts(
+        timed_out = await run_endings.fail_overdue_runs(
             conn,
             fast_max_seconds=self._settings.RUN_MAX_ACTIVE_SECONDS_FAST,
             detailed_max_seconds=self._settings.RUN_MAX_ACTIVE_SECONDS_DETAILED,
@@ -191,11 +190,11 @@ class MaintenanceLeader:
 
     async def run_60s_jobs(self, conn: AsyncConnection[Any]) -> dict[str, int]:
         """Send 30m clarification reminders, expire 3h clarifications, and check outbox stall."""
-        reminded = await runs_repo.sweep_clarification_reminders(
+        reminded = await run_clarifications.send_clarification_reminders(
             conn,
             reminder_before=self._settings.CLARIFICATION_REMINDER_BEFORE,
         )
-        expired = await runs_repo.sweep_expired_clarifications(
+        expired = await run_clarifications.expire_clarifications(
             conn,
             browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS,
         )
@@ -287,7 +286,7 @@ class MaintenanceLeader:
             )
             old_rows = await old_cur.fetchall()
             for row in old_rows:
-                await runs_repo.delete_checkpoint_thread(conn, row["id"])
+                await run_endings.delete_checkpoint_thread(conn, row["id"])
                 await conn.execute(
                     "UPDATE budget_ledger SET result = NULL"
                     " WHERE run_id = %s AND result IS NOT NULL",

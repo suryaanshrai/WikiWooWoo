@@ -51,7 +51,7 @@ from wikiwoowoo.agent.validator import (
     validate_citations,
 )
 from wikiwoowoo.core.logging import get_logger
-from wikiwoowoo.db.repos import runs as runs_repo
+from wikiwoowoo.db.repos import run_endings
 from wikiwoowoo.llm.errors import (
     CostReserveReachedError,
     InvalidModelOutputError,
@@ -558,7 +558,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
 
         async with deps.pool.connection() as conn:
             async with conn.transaction():
-                completed = await runs_repo.complete_run(
+                completed = await run_endings.complete_run(
                     conn,
                     run_id=run_id,
                     end_reason=end_reason,

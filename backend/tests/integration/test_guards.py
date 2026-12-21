@@ -28,7 +28,7 @@ from wikiwoowoo.api.app import create_app
 from wikiwoowoo.api.routes import streams
 from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.repos import events as events_repo
-from wikiwoowoo.db.repos import runs as runs_repo
+from wikiwoowoo.db.repos import run_clarifications, run_endings, run_queue, run_submission
 from wikiwoowoo.worker.leader import LEADER_LOCK_KEY, MaintenanceLeader
 from wikiwoowoo.worker.runner import RunExecutionContext, RunWorker
 
@@ -51,7 +51,7 @@ class Env:
 
     async def run(self, ctx: UserContext, *, admit_as: str | None = "w1") -> uuid.UUID:
         async with self.pool.connection() as conn:
-            sub, _ = await runs_repo.submit_run(
+            sub, _ = await run_submission.submit_run(
                 conn,
                 ctx,
                 request_id=f"r-{uuid.uuid4().hex[:8]}",
@@ -67,7 +67,7 @@ class Env:
                 global_daily_cap_usd=Decimal("50.00"),
             )
             if admit_as is not None:
-                row = await runs_repo.admit_next_run(conn, worker_id=admit_as)
+                row = await run_queue.admit_next_run(conn, worker_id=admit_as)
                 assert row is not None and row["id"] == sub["run_id"]
             await conn.commit()
         run_id: uuid.UUID = sub["run_id"]
@@ -75,7 +75,7 @@ class Env:
 
     async def complete(self, run_id: uuid.UUID, worker_id: str = "w1") -> bool:
         async with self.pool.connection() as conn:
-            ok = await runs_repo.complete_run(
+            ok = await run_endings.complete_run(
                 conn,
                 run_id=run_id,
                 end_reason="answered",
@@ -87,7 +87,7 @@ class Env:
 
     async def ask(self, run_id: uuid.UUID, ttl: timedelta = timedelta(hours=3)) -> None:
         async with self.pool.connection() as conn:
-            assert await runs_repo.pause_for_clarification(
+            assert await run_clarifications.pause_for_clarification(
                 conn,
                 run_id=run_id,
                 worker_id="w1",
@@ -159,7 +159,7 @@ async def test_other_user_cannot_touch_my_run(env: Env) -> None:
     ).status_code == 202
 
     async with env.pool.connection() as conn:
-        await runs_repo.admit_next_run(conn, worker_id="w1")
+        await run_queue.admit_next_run(conn, worker_id="w1")
         await conn.commit()
     assert await env.complete(run)
     nid = (await env.one("SELECT id FROM notifications WHERE run_id = %s", run))["id"]
