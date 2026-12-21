@@ -66,6 +66,8 @@ export function ensureFreshToken(force = false): Promise<void> {
     const res = await fetch('/v1/auth/refresh', { method: 'POST', headers: { 'X-WK-CSRF': '1' }, credentials: 'same-origin' })
     if (!res.ok) {
       const err = await toApiError(res)
+      // The user signed in while this request was running: its answer is about the old session.
+      if (useAuth.getState().accessToken !== cur.accessToken) return
       if (res.status === 401 || res.status === 403) clearSession()
       throw err
     }
@@ -81,7 +83,7 @@ export async function boot() {
   try {
     await ensureFreshToken(true)
   } catch {
-    clearSession(false)
+    if (useAuth.getState().status === 'booting') clearSession(false)
   }
 }
 
