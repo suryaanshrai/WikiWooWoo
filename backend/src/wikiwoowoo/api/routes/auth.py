@@ -60,6 +60,7 @@ logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
 
 _REGISTER_MSG = "If this email is eligible, a verification link has been sent."
+_REGISTER_NO_VERIFY_MSG = "If this email is eligible, you can now sign in."
 _RESET_REQUEST_MSG = "If an account exists, a reset link has been sent."
 _GLOBAL_REGISTER_ALERT_THRESHOLD = 50
 
@@ -172,36 +173,40 @@ async def register(
             db_flag_enabled=flags.captcha_enabled,
         )
 
+        verify = state.settings.EMAIL_VERIFICATION_ENABLED
         pw_hash = hash_password(body.password)
         created = await users_repo.create_user_if_absent(
             conn,
             email=email,
             password_hash=pw_hash,
             display_name=display_name,
+            status="unverified" if verify else "active",
         )
         if created is not None:
-            raw_token = generate_url_token(32)
-            await users_repo.create_email_verification(
-                conn,
-                user_id=created["id"],
-                email=email,
-                token_hash=sha256_bytes(raw_token),
-                ttl_hours=24,
-            )
-            verify_link = f"{state.settings.PUBLIC_BASE_URL}/verify?token={raw_token}"
-            await outbox_repo.enqueue_email(
-                conn,
-                user_id=created["id"],
-                kind="verify_email",
-                to_address=email,
-                subject="Verify your WikiWooWoo email address",
-                body_text=(
-                    "Welcome to WikiWooWoo.\n\n"
-                    f"Please verify your email address by opening this link (valid for 24 hours):\n"
-                    f"{verify_link}\n\n"
-                    "If you did not request this account, you can ignore this email."
-                ),
-            )
+            if verify:
+                raw_token = generate_url_token(32)
+                await users_repo.create_email_verification(
+                    conn,
+                    user_id=created["id"],
+                    email=email,
+                    token_hash=sha256_bytes(raw_token),
+                    ttl_hours=24,
+                )
+                verify_link = f"{state.settings.PUBLIC_BASE_URL}/verify?token={raw_token}"
+                await outbox_repo.enqueue_email(
+                    conn,
+                    user_id=created["id"],
+                    kind="verify_email",
+                    to_address=email,
+                    subject="Verify your WikiWooWoo email address",
+                    body_text=(
+                        "Welcome to WikiWooWoo.\n\n"
+                        "Please verify your email address by opening this link "
+                        "(valid for 24 hours):\n"
+                        f"{verify_link}\n\n"
+                        "If you did not request this account, you can ignore this email."
+                    ),
+                )
             wk_auth_events_total.labels(action="register_created").inc()
         else:
             existing = await users_repo.get_user_by_email(conn, email)
@@ -222,7 +227,7 @@ async def register(
 
         await conn.commit()
 
-    return MessageResponse(message=_REGISTER_MSG)
+    return MessageResponse(message=_REGISTER_MSG if verify else _REGISTER_NO_VERIFY_MSG)
 
 
 @router.post("/verify", response_model=AuthTokenResponse)

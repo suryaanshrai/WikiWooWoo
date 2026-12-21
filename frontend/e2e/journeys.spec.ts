@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
-import { PASSWORD, ask, registerAndVerify } from './helpers'
+import { PASSWORD, ask, registerUser } from './helpers'
 
 async function axe(page: Page) {
   const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze()
@@ -9,12 +9,12 @@ async function axe(page: Page) {
 
 test.use({ reducedMotion: 'reduce' }) // also exercises the reduced-motion path; avoids axe sampling mid-animation
 
-test('register, verify, ask, live timeline, answer with citations and gaps', async ({ page }) => {
+test('register, ask, live timeline, answer with citations and gaps', async ({ page }) => {
   await page.goto('/login')
   await axe(page)
   await page.goto('/register')
   await axe(page)
-  const email = await registerAndVerify(page)
+  const email = await registerUser(page)
   await axe(page)
 
   await ask(page, 'Who was Alan Turing?')
@@ -46,11 +46,12 @@ test('register, verify, ask, live timeline, answer with citations and gaps', asy
   await page.getByLabel('Email').fill(email)
   await page.getByLabel('Password').fill(PASSWORD)
   await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'What do you want to research?' })).toBeVisible()
+  await expect(page).toHaveURL(/\/chats\//) // login follows ?next= back to the chat
+  await expect(page.getByRole('heading', { name: 'Who was Alan Turing?', level: 1 })).toBeVisible()
 })
 
 test('reload mid-run resumes the stream without duplicate events', async ({ page }) => {
-  await registerAndVerify(page)
+  await registerUser(page)
   await ask(page, 'slow question about Turing')
   const steps = page.getByLabel('Research progress').getByRole('listitem')
   await expect(steps.first()).toBeVisible()
@@ -62,7 +63,7 @@ test('reload mid-run resumes the stream without duplicate events', async ({ page
 })
 
 test('failed run offers Try again that prefills the composer', async ({ page }) => {
-  await registerAndVerify(page)
+  await registerUser(page)
   await ask(page, 'please fail this run')
   await page.getByRole('button', { name: 'Try again' }).click({ timeout: 30_000 })
   await expect(page.getByLabel('Your question')).toHaveValue('please fail this run')
@@ -71,7 +72,7 @@ test('failed run offers Try again that prefills the composer', async ({ page }) 
 
 test('dark mode via OS preference and settings, settings page is accessible', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' })
-  await registerAndVerify(page)
+  await registerUser(page)
   const bg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor)
   expect(await bg()).toBe('rgb(20, 21, 24)')
   await axe(page)

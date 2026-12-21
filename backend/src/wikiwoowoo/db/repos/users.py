@@ -75,18 +75,19 @@ async def create_user_if_absent(
     email: str,
     password_hash: str,
     display_name: str | None = None,
+    status: str = "unverified",
 ) -> dict[str, Any] | None:
-    """Insert an unverified user; returns row dict if created, None if email exists."""
+    """Insert a user; returns row dict if created, None if email exists."""
     user_id = new_uuid7()
     cur = await conn.execute(
         """
         INSERT INTO users (id, email, password_hash, status, display_name, settings)
-        VALUES (%s, %s, %s, 'unverified', %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s)
         ON CONFLICT (email) DO NOTHING
         RETURNING id, email, email_verified_at, status, display_name, settings,
                   daily_run_quota, created_at, last_login_at
         """,
-        (user_id, email, password_hash, display_name, Jsonb(DEFAULT_USER_SETTINGS)),
+        (user_id, email, password_hash, status, display_name, Jsonb(DEFAULT_USER_SETTINGS)),
     )
     return await cur.fetchone()
 

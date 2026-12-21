@@ -89,6 +89,7 @@ class MaintenanceLeader:
         escalated = await notif_repo.escalate_due_browser_notifications(
             conn,
             public_base_url=self._settings.PUBLIC_BASE_URL,
+            require_verified_email=self._settings.EMAIL_VERIFICATION_ENABLED,
             include_answer_summary=self._settings.EMAIL_INCLUDE_ANSWER_SUMMARY,
         )
         flags = await users_repo.get_service_flags(conn)

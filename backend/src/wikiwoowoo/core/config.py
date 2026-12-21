@@ -163,6 +163,7 @@ class Settings(BaseSettings):
     REGISTER_GLOBAL_HOUR: int = Field(default=100, ge=1)
     REGISTRATION_MODE: Literal["open", "domain_allowlist", "invite_only", "closed"] = "open"
     CAPTCHA_ENABLED: bool = True
+    EMAIL_VERIFICATION_ENABLED: bool = False
     TURNSTILE_SITE_KEY: str = ""
     FORWARDED_ALLOW_IPS: str = "127.0.0.1"
 

@@ -54,6 +54,7 @@ def _make_settings(db_url: str, **overrides: Any) -> Settings:
         "SMTP_FROM": "noreply@example.com",
         "SMTP_TLS_MODE": "none",
         "CAPTCHA_ENABLED": False,
+        "EMAIL_VERIFICATION_ENABLED": True,
         "LANGFUSE_ENABLED": False,
         "TAVILY_FALLBACK_ENABLED": False,
         "BROWSER_ACK_SECONDS": 30,
