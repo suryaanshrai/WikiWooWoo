@@ -13,6 +13,7 @@ from tests.integration.test_guards import Env, env  # noqa: F401
 from wikiwoowoo.api.routes import auth as auth_routes
 from wikiwoowoo.api.routes import me as me_routes
 from wikiwoowoo.auth.tokens import sha256_bytes
+from wikiwoowoo.db.repos import sessions as sessions_repo
 from wikiwoowoo.db.repos import users as users_repo
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -25,8 +26,8 @@ async def test_session_refreshed_during_a_password_reset_does_not_survive(env: E
     ctx, _ = await env.user("race")
     old, new = uuid.uuid4().bytes, uuid.uuid4().bytes
     async with env.pool.connection() as conn:
-        await users_repo.create_auth_session(conn, user_id=ctx.user_id, refresh_hash=old)
-        first = await users_repo.rotate_auth_session(
+        await sessions_repo.create_auth_session(conn, user_id=ctx.user_id, refresh_hash=old)
+        first = await sessions_repo.rotate_auth_session(
             conn, old_refresh_hash=old, new_refresh_hash=new
         )
         assert first.session is not None
@@ -34,18 +35,18 @@ async def test_session_refreshed_during_a_password_reset_does_not_survive(env: E
             "UPDATE auth_sessions SET revoked_at = now() WHERE refresh_hash = %s", (old,)
         )
         await conn.commit()
-        res = await users_repo.rotate_auth_session(
+        res = await sessions_repo.rotate_auth_session(
             conn, old_refresh_hash=new, new_refresh_hash=uuid.uuid4().bytes
         )
         await conn.commit()
     assert res.session is None
-    assert res.error_code == "token_revoked"
+    assert res.error is not None and res.error.code == "token_revoked"
 
 
 async def _reset_token(env: Env, user_id: uuid.UUID, raw: str) -> None:  # noqa: F811
     async with env.pool.connection() as conn:
         await users_repo.create_password_reset(
-            conn, user_id=user_id, token_hash=sha256_bytes(raw)
+            conn, user_id=user_id, token_hash=sha256_bytes(raw), ttl_hours=1
         )
         await conn.commit()
 
@@ -150,14 +151,14 @@ async def test_revocation_cache_loads_only_what_can_still_matter(env: Env) -> No
     fams: list[uuid.UUID] = []
     async with env.pool.connection() as conn:
         for revoked in (now - timedelta(minutes=5), now - timedelta(days=3)):
-            s = await users_repo.create_auth_session(
+            s = await sessions_repo.create_auth_session(
                 conn, user_id=ctx.user_id, refresh_hash=uuid.uuid4().bytes
             )
             await conn.execute(
                 "UPDATE auth_sessions SET revoked_at = %s WHERE id = %s", (revoked, s["id"])
             )
             fams.append(s["family_id"])
-        families, _, _ = await users_repo.load_revocation_state(conn)
+        families, _, _ = await sessions_repo.load_revocation_state(conn)
         await conn.commit()
     assert families == {fams[0]}
 

@@ -602,7 +602,7 @@ async def test_healthz_readyz_and_csp_headers(
     assert rz_cap.json()["spend_capped"] is True
 
     # Failed listen check returns 503
-    app.state.wk.listen_health_check = lambda: False
+    app.state.wk.event_hub.is_listen_connected = lambda: False
     rz_down = await client.get("/readyz")
     assert rz_down.status_code == 503
     assert rz_down.json()["listen"] == "error"

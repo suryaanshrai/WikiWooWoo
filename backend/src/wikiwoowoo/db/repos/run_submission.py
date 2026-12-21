@@ -10,6 +10,7 @@ from typing import Any, Literal
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from wikiwoowoo.core.clock import seconds_until_midnight_utc
 from wikiwoowoo.core.errors import (
     ConflictError,
     NotFoundError,
@@ -23,7 +24,7 @@ from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.repos import chats as chats_repo
 from wikiwoowoo.db.repos import events as events_repo
 from wikiwoowoo.db.repos import users as users_repo
-from wikiwoowoo.db.repos.ledger import raise_if_daily_spend_capped, seconds_until_midnight_utc
+from wikiwoowoo.db.repos.ledger import raise_if_daily_spend_capped
 from wikiwoowoo.db.repos.run_queue import compute_queue_info
 
 _REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -197,9 +198,7 @@ async def _check_daily_quota(
     user = await users_repo.get_user_by_id(conn, ctx.user_id)
     if user is None:
         raise NotFoundError("User not found.")
-    limit = user["daily_run_quota"]
-    if limit is None:
-        limit = default_daily_quota
+    limit = users_repo.daily_run_limit(user, default_daily_quota)
     used = await users_repo.count_daily_runs_used(conn, ctx)
     if used >= limit:
         raise RateLimitedError(

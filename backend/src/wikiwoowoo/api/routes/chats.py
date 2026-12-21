@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, Query, Request, status
+from fastapi import APIRouter, Query, status
 
 from wikiwoowoo.api.deps import BearerCtxDep, ReadCtxDep, StateDep
 from wikiwoowoo.api.schemas import (
@@ -42,7 +42,6 @@ async def create_chat(
 
 @router.get("", response_model=PaginatedChatsResponse)
 async def list_chats(
-    request: Request,
     ctx: ReadCtxDep,
     state: StateDep,
     status_filter: Literal["active", "archived", "all"] = Query("active", alias="status"),
@@ -69,7 +68,6 @@ async def list_chats(
 @router.get("/{chat_id}", response_model=ChatDetail)
 async def get_chat(
     chat_id: uuid.UUID,
-    request: Request,
     ctx: ReadCtxDep,
     state: StateDep,
 ) -> ChatDetail:

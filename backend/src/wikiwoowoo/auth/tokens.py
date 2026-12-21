@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import hmac
 import re
@@ -27,9 +26,9 @@ REVOCATION_CACHE_TTL_SECONDS = 30.0
 PERSONAL_TOKEN_RE = re.compile(r"^wwt_([A-Za-z0-9]{8})_([A-Za-z0-9_-]{32,128})$")
 
 
-def generate_url_token(nbytes: int = 32) -> str:
-    """Generate a cryptographically random base64url token without padding."""
-    return base64.urlsafe_b64encode(secrets.token_bytes(nbytes)).rstrip(b"=").decode("ascii")
+def generate_url_token() -> str:
+    """Return 32 random bytes as text that is safe in a URL."""
+    return secrets.token_urlsafe(32)
 
 
 def sha256_bytes(value: str) -> bytes:
@@ -55,7 +54,7 @@ def generate_personal_token(pepper: str) -> tuple[str, str, bytes]:
     """
     # Use hex subset for strictly alphanumeric 8-char prefix matching PERSONAL_TOKEN_RE.
     prefix = secrets.token_hex(4)
-    secret = generate_url_token(32)
+    secret = generate_url_token()
     full_token = f"wwt_{prefix}_{secret}"
     return full_token, prefix, hmac_personal_secret(pepper, secret)
 

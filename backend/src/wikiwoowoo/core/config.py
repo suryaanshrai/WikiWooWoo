@@ -35,6 +35,11 @@ SECRET_NAMES: tuple[str, ...] = (
 )
 
 
+def reveal(secret: SecretStr | None) -> str:
+    """Return the plain value of a secret, or an empty string when it is not set."""
+    return secret.get_secret_value() if secret is not None else ""
+
+
 def parse_duration(value: str | int | float | timedelta) -> timedelta:
     """Parse duration strings like '3h', '30m', '7d', '60s' or integer seconds."""
     if isinstance(value, timedelta):

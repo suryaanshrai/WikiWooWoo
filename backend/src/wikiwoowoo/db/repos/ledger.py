@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from uuid import UUID
@@ -14,6 +14,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from wikiwoowoo.core.clock import seconds_until_midnight_utc
 from wikiwoowoo.core.errors import ServiceCapacityError
 from wikiwoowoo.core.metrics import wk_spend_capped
 from wikiwoowoo.llm.errors import CostReserveReachedError
@@ -32,13 +33,6 @@ _USD_QUANT = Decimal("0.000001")
 def _utc_today(now: datetime | None = None) -> date:
     ts = datetime.now(UTC) if now is None else now.astimezone(UTC)
     return ts.date()
-
-
-def seconds_until_midnight_utc(now: datetime | None = None) -> int:
-    """Return positive seconds remaining until the next 00:00 UTC rollover."""
-    ts = datetime.now(UTC) if now is None else now.astimezone(UTC)
-    next_midnight = datetime(ts.year, ts.month, ts.day, tzinfo=UTC) + timedelta(days=1)
-    return max(1, int((next_midnight - ts).total_seconds()))
 
 
 def compute_lookup_unit_key(titles: Sequence[str]) -> str:

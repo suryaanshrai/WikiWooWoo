@@ -1,4 +1,4 @@
-"""Auth routes: register, verify, resend, login, refresh, logout, password reset (D-54/76)."""
+"""Account routes: register, verify, sign in, refresh, sign out and password reset."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import Any
 import structlog
 from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import JSONResponse
+from psycopg import AsyncConnection
 from pydantic import ValidationError
 
 from wikiwoowoo.api.deps import (
@@ -18,6 +19,7 @@ from wikiwoowoo.api.deps import (
     StateDep,
     require_csrf,
 )
+from wikiwoowoo.api.errors import invalid_fields_error
 from wikiwoowoo.api.schemas import (
     AuthTokenResponse,
     EmptyRequest,
@@ -30,6 +32,7 @@ from wikiwoowoo.api.schemas import (
     VerifyEmailRequest,
     serialize_user,
 )
+from wikiwoowoo.auth import mail_texts
 from wikiwoowoo.auth.ip import hash_identifier
 from wikiwoowoo.auth.passwords import (
     hash_password,
@@ -46,28 +49,45 @@ from wikiwoowoo.auth.tokens import (
     generate_url_token,
     sha256_bytes,
 )
-from wikiwoowoo.core.errors import (
-    ForbiddenError,
-    UnauthorizedError,
-    ValidationAppError,
-)
+from wikiwoowoo.core.config import reveal
+from wikiwoowoo.core.errors import ForbiddenError, UnauthorizedError
 from wikiwoowoo.core.metrics import wk_auth_events_total
 from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.repos import limits as limits_repo
 from wikiwoowoo.db.repos import outbox as outbox_repo
+from wikiwoowoo.db.repos import personal_tokens as tokens_repo
+from wikiwoowoo.db.repos import sessions as sessions_repo
 from wikiwoowoo.db.repos import users as users_repo
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
 
+# The same answer whether or not the account exists, so nobody can probe for addresses.
 _REGISTER_MSG = "If this email is eligible, a verification link has been sent."
 _REGISTER_NO_VERIFY_MSG = "If this email is eligible, you can now sign in."
 _RESET_REQUEST_MSG = "If an account exists, a reset link has been sent."
 _GLOBAL_REGISTER_ALERT_THRESHOLD = 50
 
 
-def _secret_value(secret_str: Any) -> str:
-    return secret_str.get_secret_value() if secret_str is not None else ""
+def _count_event(action: str) -> None:
+    wk_auth_events_total.labels(action=action).inc()
+
+
+def _hash_for_limits(state: AppState, value: str) -> bytes:
+    return hash_identifier(value, reveal(state.settings.secrets.token_pepper))
+
+
+def _user_agent(request: Request) -> str | None:
+    return request.headers.get("user-agent", "")[:512] or None
+
+
+def _reject_if_limited(
+    request: Request, limit: limits_repo.RateLimitResult, *, event: str, message: str
+) -> None:
+    if not limit.allowed:
+        request.state.rate_limit_headers = limit.headers()
+        _count_event(event)
+        limit.raise_if_limited(message)
 
 
 def _set_refresh_cookie(response: Response, raw_refresh: str) -> None:
@@ -92,25 +112,55 @@ def _clear_refresh_cookie(response: Response) -> None:
     )
 
 
-def _issue_session_response(
-    state: AppState,
-    *,
-    user: dict[str, Any],
-    family_id: uuid.UUID,
-    raw_refresh: str,
+def _session_response(
+    state: AppState, *, user: dict[str, Any], family_id: uuid.UUID, refresh_token: str
 ) -> JSONResponse:
-    access_token = state.jwt_manager.issue(
-        user_id=user["id"],
-        session_family_id=family_id,
-    )
     payload = AuthTokenResponse(
-        access_token=access_token,
+        access_token=state.jwt_manager.issue(user_id=user["id"], session_family_id=family_id),
         expires_in=ACCESS_TOKEN_TTL_SECONDS,
         user=serialize_user(user),
     )
-    resp = JSONResponse(status_code=200, content=payload.model_dump(mode="json"))
-    _set_refresh_cookie(resp, raw_refresh)
-    return resp
+    response = JSONResponse(content=payload.model_dump(mode="json"))
+    _set_refresh_cookie(response, refresh_token)
+    return response
+
+
+async def _start_session(
+    conn: AsyncConnection[Any],
+    request: Request,
+    state: AppState,
+    *,
+    user: dict[str, Any],
+    client_ip: str,
+) -> JSONResponse:
+    refresh_token = generate_url_token()
+    session = await sessions_repo.create_auth_session(
+        conn,
+        user_id=user["id"],
+        refresh_hash=sha256_bytes(refresh_token),
+        user_agent=_user_agent(request),
+        ip_hash=_hash_for_limits(state, client_ip),
+    )
+    return _session_response(
+        state, user=user, family_id=session["family_id"], refresh_token=refresh_token
+    )
+
+
+async def _mail_verification_link(
+    conn: AsyncConnection[Any], state: AppState, *, user_id: uuid.UUID, email: str, text: str
+) -> None:
+    token = generate_url_token()
+    await users_repo.create_email_verification(
+        conn, user_id=user_id, email=email, token_hash=sha256_bytes(token), ttl_hours=24
+    )
+    await outbox_repo.enqueue_email(
+        conn,
+        user_id=user_id,
+        kind="verify_email",
+        to_address=email,
+        subject=mail_texts.VERIFY_SUBJECT,
+        body_text=text.format(link=f"{state.settings.PUBLIC_BASE_URL}/verify?token={token}"),
+    )
 
 
 @router.post("/register", status_code=status.HTTP_202_ACCEPTED, response_model=MessageResponse)
@@ -122,116 +172,94 @@ async def register(
 ) -> MessageResponse:
     email = normalize_email(body.email)
     validate_password_policy(body.password)
-    display_name = (
-        validate_clean_name(body.display_name, field_name="display_name", max_len=60)
-        if body.display_name is not None
-        else None
-    )
+    display_name = body.display_name
+    if display_name is not None:
+        display_name = validate_clean_name(display_name, field_name="display_name", max_len=60)
 
-    pepper = _secret_value(state.settings.secrets.token_pepper)
-    ip_hash = hash_identifier(client_ip, pepper)
-    ip_subject = f"ip:{ip_hash.hex()}"
-
-    async with state.pools.app_pool.connection() as conn:
-        flags = await users_repo.get_service_flags(conn)
-        # Invites and domain lists are not enforced yet: every mode but "open" is closed.
-        if flags.registration_mode != "open" or state.settings.REGISTRATION_MODE != "open":
-            await conn.commit()
-            raise ForbiddenError("Registration is currently closed.", code="registration_closed")
-
-        ip_limit = await limits_repo.check_fixed_window(
-            conn,
-            subject=ip_subject,
-            bucket="register_ip",
-            limit=state.settings.REGISTER_PER_IP_HOUR,
-            window_seconds=3600,
-        )
-        global_limit = await limits_repo.check_fixed_window(
-            conn,
-            subject="global",
-            bucket="register_global",
-            limit=state.settings.REGISTER_GLOBAL_HOUR,
-            window_seconds=3600,
-        )
-        await conn.commit()
-
-    request.state.rate_limit_headers = ip_limit.headers()
-    if not ip_limit.allowed:
-        wk_auth_events_total.labels(action="register_rate_limited_ip").inc()
-        ip_limit.raise_if_limited("Too many registration attempts. Please try again later.")
-    if not global_limit.allowed:
-        request.state.rate_limit_headers = global_limit.headers()
-        wk_auth_events_total.labels(action="register_rate_limited_global").inc()
-        global_limit.raise_if_limited(
-            "Registration capacity reached temporarily. Please try again later."
-        )
-    global_used = global_limit.limit - global_limit.remaining
-    if global_used == _GLOBAL_REGISTER_ALERT_THRESHOLD:
-        logger.warning("register_global_threshold_reached", count=global_used)
-
+    captcha_enabled = await _check_registration_allowed(request, state, client_ip)
     # Slow work without a pool connection: a few slow captcha calls would block the whole API.
     await state.turnstile.verify(
-        body.turnstile_token,
-        remote_ip=client_ip,
-        db_flag_enabled=flags.captcha_enabled,
+        body.turnstile_token, remote_ip=client_ip, db_flag_enabled=captcha_enabled
     )
-    verify = state.settings.EMAIL_VERIFICATION_ENABLED
-    pw_hash = await asyncio.to_thread(hash_password, body.password)
+    password_hash = await asyncio.to_thread(hash_password, body.password)
 
+    must_verify = state.settings.EMAIL_VERIFICATION_ENABLED
     async with state.pools.app_pool.connection() as conn:
         created = await users_repo.create_user_if_absent(
             conn,
             email=email,
-            password_hash=pw_hash,
+            password_hash=password_hash,
             display_name=display_name,
-            status="unverified" if verify else "active",
+            status="unverified" if must_verify else "active",
         )
-        if created is not None:
-            if verify:
-                raw_token = generate_url_token(32)
-                await users_repo.create_email_verification(
-                    conn,
-                    user_id=created["id"],
-                    email=email,
-                    token_hash=sha256_bytes(raw_token),
-                    ttl_hours=24,
-                )
-                verify_link = f"{state.settings.PUBLIC_BASE_URL}/verify?token={raw_token}"
-                await outbox_repo.enqueue_email(
-                    conn,
-                    user_id=created["id"],
-                    kind="verify_email",
-                    to_address=email,
-                    subject="Verify your WikiWooWoo email address",
-                    body_text=(
-                        "Welcome to WikiWooWoo.\n\n"
-                        "Please verify your email address by opening this link "
-                        "(valid for 24 hours):\n"
-                        f"{verify_link}\n\n"
-                        "If you did not request this account, you can ignore this email."
-                    ),
-                )
-            wk_auth_events_total.labels(action="register_created").inc()
-        else:
+        if created is None:
             existing = await users_repo.get_user_by_email(conn, email)
             await outbox_repo.enqueue_email(
                 conn,
                 user_id=existing["id"] if existing else None,
                 kind="verify_email",
                 to_address=email,
-                subject="You already have a WikiWooWoo account",
-                body_text=(
-                    "Someone tried to register a WikiWooWoo account with this email address, "
-                    "but an account already exists.\n\n"
-                    f"Sign in at: {state.settings.PUBLIC_BASE_URL}/login\n"
-                    "If you forgot your password, you can request a password reset."
+                subject=mail_texts.ACCOUNT_EXISTS_SUBJECT,
+                body_text=mail_texts.ACCOUNT_EXISTS.format(
+                    login_url=f"{state.settings.PUBLIC_BASE_URL}/login"
                 ),
             )
-            wk_auth_events_total.labels(action="register_duplicate").inc()
-
+        elif must_verify:
+            await _mail_verification_link(
+                conn,
+                state,
+                user_id=created["id"],
+                email=email,
+                text=mail_texts.VERIFY_NEW_ACCOUNT,
+            )
         await conn.commit()
 
-    return MessageResponse(message=_REGISTER_MSG if verify else _REGISTER_NO_VERIFY_MSG)
+    _count_event("register_duplicate" if created is None else "register_created")
+    return MessageResponse(message=_REGISTER_MSG if must_verify else _REGISTER_NO_VERIFY_MSG)
+
+
+async def _check_registration_allowed(request: Request, state: AppState, client_ip: str) -> bool:
+    """Raise if registration is closed or over a limit; returns whether a captcha is needed."""
+    settings = state.settings
+    async with state.pools.app_pool.connection() as conn:
+        flags = await users_repo.get_service_flags(conn)
+        # Invites and domain lists are not enforced yet: every mode but "open" is closed.
+        if flags.registration_mode != "open" or settings.REGISTRATION_MODE != "open":
+            raise ForbiddenError("Registration is currently closed.", code="registration_closed")
+
+        ip_limit = await limits_repo.check_fixed_window(
+            conn,
+            subject=f"ip:{_hash_for_limits(state, client_ip).hex()}",
+            bucket="register_ip",
+            limit=settings.REGISTER_PER_IP_HOUR,
+            window_seconds=3600,
+        )
+        global_limit = await limits_repo.check_fixed_window(
+            conn,
+            subject="global",
+            bucket="register_global",
+            limit=settings.REGISTER_GLOBAL_HOUR,
+            window_seconds=3600,
+        )
+        await conn.commit()
+
+    request.state.rate_limit_headers = ip_limit.headers()
+    _reject_if_limited(
+        request,
+        ip_limit,
+        event="register_rate_limited_ip",
+        message="Too many registration attempts. Please try again later.",
+    )
+    _reject_if_limited(
+        request,
+        global_limit,
+        event="register_rate_limited_global",
+        message="Registration capacity reached temporarily. Please try again later.",
+    )
+    registrations = global_limit.limit - global_limit.remaining
+    if registrations == _GLOBAL_REGISTER_ALERT_THRESHOLD:
+        logger.warning("register_global_threshold_reached", count=registrations)
+    return flags.captcha_enabled
 
 
 @router.post("/verify", response_model=AuthTokenResponse)
@@ -241,28 +269,14 @@ async def verify_email(
     state: StateDep,
     client_ip: ClientIpDep,
 ) -> JSONResponse:
-    pepper = _secret_value(state.settings.secrets.token_pepper)
-    ip_hash = hash_identifier(client_ip, pepper)
-    raw_refresh = generate_url_token(32)
-    user_agent = request.headers.get("user-agent", "")[:512] or None
-
     async with state.pools.app_pool.connection() as conn:
         user = await users_repo.consume_email_verification(
             conn, token_hash=sha256_bytes(body.token)
         )
-        session = await users_repo.create_auth_session(
-            conn,
-            user_id=user["id"],
-            refresh_hash=sha256_bytes(raw_refresh),
-            user_agent=user_agent,
-            ip_hash=ip_hash,
-        )
+        response = await _start_session(conn, request, state, user=user, client_ip=client_ip)
         await conn.commit()
-
-    wk_auth_events_total.labels(action="verify_ok").inc()
-    return _issue_session_response(
-        state, user=user, family_id=session["family_id"], raw_refresh=raw_refresh
-    )
+    _count_event("verify_ok")
+    return response
 
 
 @router.post(
@@ -278,11 +292,10 @@ async def resend_verification(
 ) -> JSONResponse:
     async with state.pools.app_pool.connection() as conn:
         user = await users_repo.get_me(conn, ctx)
-        if user["status"] == "active" and user.get("email_verified_at") is not None:
-            await conn.commit()
-            return JSONResponse(status_code=200, content={"message": "Email already verified."})
+        if user["status"] == "active" and user["email_verified_at"] is not None:
+            return JSONResponse(content={"message": "Email already verified."})
 
-        rl = await limits_repo.check_fixed_window(
+        limit = await limits_repo.check_fixed_window(
             conn,
             subject=f"user:{ctx.user_id}",
             bucket="verify_resend",
@@ -290,33 +303,15 @@ async def resend_verification(
             window_seconds=3600,
         )
         await conn.commit()
-        request.state.rate_limit_headers = rl.headers()
-        rl.raise_if_limited("Too many verification email requests. Please try again later.")
+        request.state.rate_limit_headers = limit.headers()
+        limit.raise_if_limited("Too many verification email requests. Please try again later.")
 
-        raw_token = generate_url_token(32)
-        email = str(user["email"])
-        await users_repo.create_email_verification(
-            conn,
-            user_id=ctx.user_id,
-            email=email,
-            token_hash=sha256_bytes(raw_token),
-            ttl_hours=24,
-        )
-        verify_link = f"{state.settings.PUBLIC_BASE_URL}/verify?token={raw_token}"
-        await outbox_repo.enqueue_email(
-            conn,
-            user_id=ctx.user_id,
-            kind="verify_email",
-            to_address=email,
-            subject="Verify your WikiWooWoo email address",
-            body_text=(
-                "Please verify your email address by opening this link (valid for 24 hours):\n"
-                f"{verify_link}\n"
-            ),
+        await _mail_verification_link(
+            conn, state, user_id=ctx.user_id, email=user["email"], text=mail_texts.VERIFY_AGAIN
         )
         await conn.commit()
 
-    wk_auth_events_total.labels(action="verify_resend").inc()
+    _count_event("verify_resend")
     return JSONResponse(
         status_code=202,
         content={"message": "Verification email sent."},
@@ -332,21 +327,17 @@ async def login(
     client_ip: ClientIpDep,
 ) -> JSONResponse:
     email = normalize_email(body.email)
-    pepper = _secret_value(state.settings.secrets.token_pepper)
-    ip_hash = hash_identifier(client_ip, pepper)
-    email_hash = hash_identifier(email.lower(), pepper)
-
     async with state.pools.app_pool.connection() as conn:
-        email_rl = await limits_repo.check_fixed_window(
+        email_limit = await limits_repo.check_fixed_window(
             conn,
-            subject=f"email:{email_hash.hex()}",
+            subject=f"email:{_hash_for_limits(state, email.lower()).hex()}",
             bucket="login_email",
             limit=10,
             window_seconds=900,
         )
-        ip_rl = await limits_repo.check_fixed_window(
+        ip_limit = await limits_repo.check_fixed_window(
             conn,
-            subject=f"ip:{ip_hash.hex()}",
+            subject=f"ip:{_hash_for_limits(state, client_ip).hex()}",
             bucket="login_ip",
             limit=30,
             window_seconds=900,
@@ -354,45 +345,34 @@ async def login(
         user = await users_repo.get_user_by_email(conn, email)
         await conn.commit()
 
-    request.state.rate_limit_headers = email_rl.headers()
-    if not email_rl.allowed:
-        wk_auth_events_total.labels(action="login_rate_limited").inc()
-        email_rl.raise_if_limited("Too many login attempts. Please try again later.")
-    if not ip_rl.allowed:
-        request.state.rate_limit_headers = ip_rl.headers()
-        wk_auth_events_total.labels(action="login_rate_limited").inc()
-        ip_rl.raise_if_limited("Too many login attempts. Please try again later.")
+    request.state.rate_limit_headers = email_limit.headers()
+    for limit in (email_limit, ip_limit):
+        _reject_if_limited(
+            request,
+            limit,
+            event="login_rate_limited",
+            message="Too many login attempts. Please try again later.",
+        )
 
-    pw_ok = await asyncio.to_thread(
+    password_ok = await asyncio.to_thread(
         verify_password_constant_time,
         body.password,
         user["password_hash"] if user is not None else None,
     )
-    if user is None or not pw_ok:
-        wk_auth_events_total.labels(action="login_failed").inc()
+    if user is None or not password_ok:
+        _count_event("login_failed")
         raise UnauthorizedError("Invalid email or password.", code="invalid_credentials")
     if user["status"] == "disabled":
         state.revocation_cache.mark_user_disabled(user["id"])
-        wk_auth_events_total.labels(action="login_disabled").inc()
+        _count_event("login_disabled")
         raise ForbiddenError("This account has been disabled.", code="account_disabled")
 
-    raw_refresh = generate_url_token(32)
-    user_agent = request.headers.get("user-agent", "")[:512] or None
     async with state.pools.app_pool.connection() as conn:
-        session = await users_repo.create_auth_session(
-            conn,
-            user_id=user["id"],
-            refresh_hash=sha256_bytes(raw_refresh),
-            user_agent=user_agent,
-            ip_hash=ip_hash,
-        )
+        response = await _start_session(conn, request, state, user=user, client_ip=client_ip)
         await users_repo.touch_last_login(conn, user["id"])
         await conn.commit()
-
-    wk_auth_events_total.labels(action="login_ok").inc()
-    return _issue_session_response(
-        state, user=user, family_id=session["family_id"], raw_refresh=raw_refresh
-    )
+    _count_event("login_ok")
+    return response
 
 
 @router.post("/refresh", response_model=AuthTokenResponse, dependencies=[Depends(require_csrf)])
@@ -401,49 +381,34 @@ async def refresh(
     state: StateDep,
     client_ip: ClientIpDep,
 ) -> JSONResponse:
-    raw_cookie = request.cookies.get(REFRESH_COOKIE_NAME)
-    if not raw_cookie:
+    old_token = request.cookies.get(REFRESH_COOKIE_NAME)
+    if not old_token:
         raise UnauthorizedError("Missing refresh cookie.", code="token_expired")
 
-    pepper = _secret_value(state.settings.secrets.token_pepper)
-    ip_hash = hash_identifier(client_ip, pepper)
-    new_raw_refresh = generate_url_token(32)
-    user_agent = request.headers.get("user-agent", "")[:512] or None
-
+    new_token = generate_url_token()
     async with state.pools.app_pool.connection() as conn:
-        result = await users_repo.rotate_auth_session(
+        result = await sessions_repo.rotate_auth_session(
             conn,
-            old_refresh_hash=sha256_bytes(raw_cookie),
-            new_refresh_hash=sha256_bytes(new_raw_refresh),
-            user_agent=user_agent,
-            ip_hash=ip_hash,
+            old_refresh_hash=sha256_bytes(old_token),
+            new_refresh_hash=sha256_bytes(new_token),
+            user_agent=_user_agent(request),
+            ip_hash=_hash_for_limits(state, client_ip),
         )
         await conn.commit()
 
-    if result.reuse_detected_family_id is not None:
-        state.revocation_cache.mark_family_revoked(result.reuse_detected_family_id)
-        wk_auth_events_total.labels(action="refresh_reuse_detected").inc()
-        raise UnauthorizedError(
-            result.error_message or "Session reuse detected.",
-            code="session_reuse_detected",
-        )
-    if result.account_disabled:
-        raise ForbiddenError(
-            result.error_message or "This account has been disabled.",
-            code="account_disabled",
-        )
-    if result.user is None or result.session is None:
-        raise UnauthorizedError(
-            result.error_message or "Session expired.",
-            code=result.error_code or "token_expired",
-        )
+    if result.reused_family_id is not None:
+        state.revocation_cache.mark_family_revoked(result.reused_family_id)
+        _count_event("refresh_reuse_detected")
+    if result.error is not None:
+        raise result.error
+    assert result.user is not None and result.session is not None
 
-    wk_auth_events_total.labels(action="refresh_ok").inc()
-    return _issue_session_response(
+    _count_event("refresh_ok")
+    return _session_response(
         state,
         user=result.user,
         family_id=result.session["family_id"],
-        raw_refresh=new_raw_refresh,
+        refresh_token=new_token,
     )
 
 
@@ -452,46 +417,29 @@ async def refresh(
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[Depends(require_csrf)],
 )
-async def logout(
-    request: Request,
-    state: StateDep,
-) -> Response:
+async def logout(request: Request, state: StateDep) -> Response:
     raw_body = await request.body()
     all_sessions = False
     if raw_body.strip():
         try:
-            parsed = LogoutRequest.model_validate_json(raw_body)
-            all_sessions = parsed.all_sessions
+            all_sessions = LogoutRequest.model_validate_json(raw_body).all_sessions
         except ValidationError as exc:
-            fields = [
-                {
-                    "loc": [str(p) for p in err.get("loc", ())],
-                    "msg": str(err.get("msg", "invalid value")),
-                    "type": str(err.get("type", "validation_error")),
-                }
-                for err in exc.errors()
-            ]
-            raise ValidationAppError(
-                "Request validation failed.", details={"fields": fields}
-            ) from exc
+            raise invalid_fields_error(exc.errors()) from exc
 
-    raw_cookie = request.cookies.get(REFRESH_COOKIE_NAME)
-    if raw_cookie:
+    refresh_token = request.cookies.get(REFRESH_COOKIE_NAME)
+    if refresh_token:
         async with state.pools.app_pool.connection() as conn:
-            revoked = await users_repo.revoke_session_by_refresh_hash(
-                conn,
-                refresh_hash=sha256_bytes(raw_cookie),
-                all_sessions=all_sessions,
-                reason="logout",
+            revoked = await sessions_repo.revoke_session_by_refresh_hash(
+                conn, refresh_hash=sha256_bytes(refresh_token), all_sessions=all_sessions
             )
             await conn.commit()
-        for fam in revoked:
-            state.revocation_cache.mark_family_revoked(fam)
+        for family_id in revoked:
+            state.revocation_cache.mark_family_revoked(family_id)
 
-    wk_auth_events_total.labels(action="logout").inc()
-    resp = Response(status_code=status.HTTP_204_NO_CONTENT)
-    _clear_refresh_cookie(resp)
-    return resp
+    _count_event("logout")
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    _clear_refresh_cookie(response)
+    return response
 
 
 @router.post(
@@ -505,10 +453,6 @@ async def password_reset_request(
     client_ip: ClientIpDep,
 ) -> MessageResponse:
     email = normalize_email(body.email)
-    pepper = _secret_value(state.settings.secrets.token_pepper)
-    ip_hash = hash_identifier(client_ip, pepper)
-    email_hash = hash_identifier(email.lower(), pepper)
-
     async with state.pools.app_pool.connection() as conn:
         flags = await users_repo.get_service_flags(conn)
         await conn.commit()
@@ -519,53 +463,45 @@ async def password_reset_request(
     )
 
     async with state.pools.app_pool.connection() as conn:
-        email_rl = await limits_repo.check_fixed_window(
+        email_limit = await limits_repo.check_fixed_window(
             conn,
-            subject=f"email:{email_hash.hex()}",
+            subject=f"email:{_hash_for_limits(state, email.lower()).hex()}",
             bucket="pw_reset_email",
             limit=3,
             window_seconds=3600,
         )
-        ip_rl = await limits_repo.check_fixed_window(
+        ip_limit = await limits_repo.check_fixed_window(
             conn,
-            subject=f"ip:{ip_hash.hex()}",
+            subject=f"ip:{_hash_for_limits(state, client_ip).hex()}",
             bucket="pw_reset_ip",
             limit=10,
             window_seconds=3600,
         )
         await conn.commit()
 
-        # Silently drop above rate limits (anti-enumeration).
-        if not email_rl.allowed or not ip_rl.allowed:
-            wk_auth_events_total.labels(action="pw_reset_dropped_rl").inc()
+        # Over the limit the answer stays the same, or it would show that the account exists.
+        if not email_limit.allowed or not ip_limit.allowed:
+            _count_event("pw_reset_dropped_rl")
             return MessageResponse(message=_RESET_REQUEST_MSG)
 
         user = await users_repo.get_user_by_email(conn, email)
         if user is not None and user["status"] != "disabled":
-            raw_token = generate_url_token(32)
+            token = generate_url_token()
             await users_repo.create_password_reset(
-                conn,
-                user_id=user["id"],
-                token_hash=sha256_bytes(raw_token),
-                ttl_hours=1,
+                conn, user_id=user["id"], token_hash=sha256_bytes(token), ttl_hours=1
             )
-            reset_link = f"{state.settings.PUBLIC_BASE_URL}/reset-password?token={raw_token}"
+            link = f"{state.settings.PUBLIC_BASE_URL}/reset-password?token={token}"
             await outbox_repo.enqueue_email(
                 conn,
                 user_id=user["id"],
                 kind="password_reset",
-                to_address=str(user["email"]),
-                subject="Reset your WikiWooWoo password",
-                body_text=(
-                    "A password reset was requested for your WikiWooWoo account.\n\n"
-                    f"Open this link to choose a new password (valid for 1 hour):\n"
-                    f"{reset_link}\n\n"
-                    "If you did not request this, you can safely ignore this email."
-                ),
+                to_address=user["email"],
+                subject=mail_texts.RESET_SUBJECT,
+                body_text=mail_texts.RESET.format(link=link),
             )
         await conn.commit()
 
-    wk_auth_events_total.labels(action="pw_reset_requested").inc()
+    _count_event("pw_reset_requested")
     return MessageResponse(message=_RESET_REQUEST_MSG)
 
 
@@ -582,12 +518,12 @@ async def password_reset_confirm(
         )
         new_hash = await asyncio.to_thread(hash_password, body.new_password)
         await users_repo.update_password(conn, user_id, new_hash)
-        revoked_families = await users_repo.revoke_all_user_sessions(
+        revoked_families = await sessions_repo.revoke_all_user_sessions(
             conn, user_id, reason="password_reset"
         )
-        # Keep personal tokens active, and email user a list of them (D-70).
+        # Personal tokens keep working, so tell the user which ones there are.
         ctx = UserContext(user_id=user_id, auth_via="session")
-        tokens = await users_repo.list_personal_tokens(conn, ctx)
+        tokens = await tokens_repo.list_personal_tokens(conn, ctx)
         user = await users_repo.get_user_by_id(conn, user_id)
         if user is not None and tokens:
             listing = "\n".join(f"- {t['name']} (prefix: wwt_{t['prefix']}_...)" for t in tokens)
@@ -595,18 +531,13 @@ async def password_reset_confirm(
                 conn,
                 user_id=user_id,
                 kind="password_reset",
-                to_address=str(user["email"]),
-                subject="Your WikiWooWoo password was changed",
-                body_text=(
-                    "Your password has been updated and all browser sessions were signed out.\n\n"
-                    "The following personal API tokens remain active. Revoke any you no longer "
-                    "recognize in Settings:\n"
-                    f"{listing}\n"
-                ),
+                to_address=user["email"],
+                subject=mail_texts.TOKENS_STILL_ACTIVE_SUBJECT,
+                body_text=mail_texts.TOKENS_STILL_ACTIVE.format(tokens=listing),
             )
         await conn.commit()
 
-    for fam in revoked_families:
-        state.revocation_cache.mark_family_revoked(fam)
-    wk_auth_events_total.labels(action="pw_reset_confirmed").inc()
+    for family_id in revoked_families:
+        state.revocation_cache.mark_family_revoked(family_id)
+    _count_event("pw_reset_confirmed")
     return MessageResponse(message="Password updated. Please sign in.")

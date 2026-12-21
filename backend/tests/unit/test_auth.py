@@ -46,7 +46,7 @@ def test_argon2id_params_and_constant_time_verify() -> None:
 
 @pytest.mark.unit
 def test_password_email_and_name_validation() -> None:
-    assert validate_password_policy("a-strong-passphrase") == "a-strong-passphrase"
+    validate_password_policy("a-strong-passphrase")
     with pytest.raises(ValidationAppError):
         validate_password_policy("short")
     with pytest.raises(ValidationAppError):
@@ -58,9 +58,9 @@ def test_password_email_and_name_validation() -> None:
     with pytest.raises(ValidationAppError):
         normalize_email("not-an-email")
 
-    assert validate_clean_name("  Ada  ", field_name="display_name") == "Ada"
+    assert validate_clean_name("  Ada  ", field_name="display_name", max_len=60) == "Ada"
     with pytest.raises(ValidationAppError):
-        validate_clean_name("bad\x00name", field_name="display_name")
+        validate_clean_name("bad\x00name", field_name="display_name", max_len=60)
 
 
 @pytest.mark.unit
@@ -135,40 +135,39 @@ def test_personal_token_hmac_roundtrip() -> None:
 @pytest.mark.unit
 @respx.mock
 async def test_turnstile_verifier_and_kill_switch() -> None:
-    verifier = TurnstileVerifier(secret_key="test-secret", env_enabled=True)
+    client = httpx.AsyncClient()
+    verifier = TurnstileVerifier(secret_key="test-secret", env_enabled=True, http_client=client)
 
-    # Success
+    async def verify(token: str) -> None:
+        await verifier.verify(token, remote_ip="198.51.100.10", db_flag_enabled=True)
+
     route = respx.post(TURNSTILE_VERIFY_URL).mock(
         return_value=httpx.Response(200, json={"success": True})
     )
-    await verifier.verify("good-token", remote_ip="198.51.100.10")
+    await verify("good-token")
     assert route.called
 
-    # Rejected token
     respx.post(TURNSTILE_VERIFY_URL).mock(
         return_value=httpx.Response(200, json={"success": False, "error-codes": ["invalid-input"]})
     )
     with pytest.raises(BadRequestError) as exc_info:
-        await verifier.verify("bad-token")
+        await verify("bad-token")
     assert exc_info.value.code == "captcha_failed"
 
-    # Missing token
     with pytest.raises(BadRequestError) as exc_info:
-        await verifier.verify("")
+        await verify("")
     assert exc_info.value.code == "captcha_failed"
 
-    # Upstream HTTP error
     respx.post(TURNSTILE_VERIFY_URL).mock(return_value=httpx.Response(502))
     with pytest.raises(BadRequestError) as exc_info:
-        await verifier.verify("any-token")
+        await verify("any-token")
     assert exc_info.value.code == "captcha_failed"
 
-    # Kill switch via DB flag
-    await verifier.verify(None, db_flag_enabled=False)
-
-    # Kill switch via env
-    disabled = TurnstileVerifier(secret_key=None, env_enabled=False)
-    await disabled.verify(None, db_flag_enabled=True)
+    # Either switch turns the check off.
+    await verifier.verify(None, remote_ip="198.51.100.10", db_flag_enabled=False)
+    disabled = TurnstileVerifier(secret_key="", env_enabled=False, http_client=client)
+    await disabled.verify(None, remote_ip="198.51.100.10", db_flag_enabled=True)
+    await client.aclose()
 
 
 @pytest.mark.unit

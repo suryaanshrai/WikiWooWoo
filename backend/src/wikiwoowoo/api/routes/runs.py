@@ -1,4 +1,4 @@
-"""Run submission, listing, detail, clarification reply, and cancellation routes (M4)."""
+"""Routes to submit, list, read, answer and cancel runs."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import JSONResponse
+from psycopg import AsyncConnection
 
 from wikiwoowoo.api.deps import (
     AppState,
@@ -35,11 +36,35 @@ from wikiwoowoo.llm.presets import load_presets_config
 
 router = APIRouter(prefix="/v1/runs", tags=["runs"])
 
+RUN_CONTROL_PER_MIN = 30
+
 VerifiedUserDep = Annotated[UserContext, Depends(require_verified_user)]
 
 
+async def _count_against_limit(
+    conn: AsyncConnection[Any],
+    request: Request,
+    ctx: UserContext,
+    *,
+    bucket: str,
+    per_minute: int,
+    message: str,
+) -> None:
+    result = await limits_repo.check_fixed_window(
+        conn,
+        subject=f"user:{ctx.user_id}",
+        bucket=bucket,
+        limit=per_minute,
+        window_seconds=60,
+    )
+    request.state.rate_limit_headers = result.headers()
+    # Commit first: a refused request counts too.
+    await conn.commit()
+    result.raise_if_limited(message)
+
+
 def _resolve_preset_snapshot(state: AppState, mode: str) -> tuple[str, dict[str, Any]]:
-    """Freeze operator preset ID and stage model chains at submit time (D-61)."""
+    """Return the preset and its models, saved with the run so later edits do not change it."""
     path = state.settings.MODEL_PRESETS_PATH
     if path.exists():
         cfg = load_presets_config(path)
@@ -63,26 +88,20 @@ async def submit_run(
 ) -> SubmitRunResponse | JSONResponse:
     ctx.require_scope("runs:write")
     async with state.pools.app_pool.connection() as conn:
-        # Commit fixed-window rate-limit counter even when 429 is raised.
-        rl = await limits_repo.check_fixed_window(
+        await _count_against_limit(
             conn,
-            subject=f"user:{ctx.user_id}",
+            request,
+            ctx,
             bucket="run_submit_min",
-            limit=state.settings.SUBMIT_PER_MIN,
-            window_seconds=60,
+            per_minute=state.settings.SUBMIT_PER_MIN,
+            message="Run submission rate limit exceeded.",
         )
-        request.state.rate_limit_headers = rl.headers()
-        await conn.commit()
-        rl.raise_if_limited("Run submission rate limit exceeded.")
 
         user = await users_repo.get_user_by_id(conn, ctx.user_id)
-        user_settings = users_repo.merge_user_settings(user.get("settings") if user else None)
-        mode: str = body.mode or str(user_settings.get("default_mode", "fast"))
-        if mode not in ("fast", "detailed"):
-            mode = "fast"
-        interactive = (
-            body.interactive if body.interactive is not None else (ctx.auth_via == "session")
-        )
+        user_settings = users_repo.merge_user_settings(user["settings"] if user else None)
+        mode = body.mode or user_settings["default_mode"]
+        # A script with a personal token has nobody at the keyboard to ask.
+        interactive = ctx.auth_via == "session" if body.interactive is None else body.interactive
         preset_id, models_snapshot = _resolve_preset_snapshot(state, mode)
 
         result, is_created = await run_submission.submit_run(
@@ -90,7 +109,7 @@ async def submit_run(
             ctx,
             request_id=body.request_id,
             question=body.question,
-            mode=mode,  # type: ignore[arg-type]
+            mode=mode,
             interactive=interactive,
             chat_id=body.chat_id,
             preset_id=preset_id,
@@ -183,16 +202,14 @@ async def reply_clarification(
 ) -> ClarificationReplyResponse | JSONResponse:
     ctx.require_scope("runs:write")
     async with state.pools.app_pool.connection() as conn:
-        rl = await limits_repo.check_fixed_window(
+        await _count_against_limit(
             conn,
-            subject=f"user:{ctx.user_id}",
+            request,
+            ctx,
             bucket="run_control_min",
-            limit=30,
-            window_seconds=60,
+            per_minute=RUN_CONTROL_PER_MIN,
+            message="Too many run control requests.",
         )
-        request.state.rate_limit_headers = rl.headers()
-        await conn.commit()
-        rl.raise_if_limited("Too many run control requests.")
 
         flags = await users_repo.get_service_flags(conn)
         result, first_accept = await run_clarifications.reply_clarification(
@@ -230,16 +247,14 @@ async def cancel_run(
 ) -> JSONResponse:
     ctx.require_scope("runs:write")
     async with state.pools.app_pool.connection() as conn:
-        rl = await limits_repo.check_fixed_window(
+        await _count_against_limit(
             conn,
-            subject=f"user:{ctx.user_id}",
+            request,
+            ctx,
             bucket="run_control_min",
-            limit=30,
-            window_seconds=60,
+            per_minute=RUN_CONTROL_PER_MIN,
+            message="Too many run control requests.",
         )
-        request.state.rate_limit_headers = rl.headers()
-        await conn.commit()
-        rl.raise_if_limited("Too many run control requests.")
 
         result, http_status = await run_endings.cancel_run(conn, ctx, run_id)
         await conn.commit()

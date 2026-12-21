@@ -1,6 +1,9 @@
-"""FastAPI exception handlers enforcing the standard JSON error envelope (SEC-4)."""
+"""Exception handlers: every error leaves the API in the same JSON shape."""
 
 from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
 
 import structlog
 from fastapi import FastAPI, Request
@@ -14,20 +17,16 @@ from wikiwoowoo.core.ids import new_error_id
 logger = structlog.get_logger(__name__)
 
 
-def _rate_limit_headers(exc: AppError) -> dict[str, str]:
-    headers: dict[str, str] = {}
-    if exc.retry_after_seconds is not None and exc.http_status in (429, 503):
-        headers["Retry-After"] = str(max(1, exc.retry_after_seconds))
-    extra_headers = getattr(exc, "headers", None)
-    if isinstance(extra_headers, dict):
-        for k, v in extra_headers.items():
-            headers[str(k)] = str(v)
-    return headers
+def invalid_fields_error(errors: Sequence[Any]) -> ValidationAppError:
+    """Turn pydantic's error list into the API error; the submitted values stay out of it."""
+    fields = [
+        {"loc": [str(part) for part in err["loc"]], "msg": err["msg"], "type": err["type"]}
+        for err in errors
+    ]
+    return ValidationAppError("Request validation failed.", details={"fields": fields})
 
 
 def register_exception_handlers(app: FastAPI) -> None:
-    """Install canonical error-envelope handlers on ``app``."""
-
     @app.exception_handler(AppError)
     async def handle_app_error(request: Request, exc: AppError) -> JSONResponse:
         if exc.http_status >= 500:
@@ -38,10 +37,9 @@ def register_exception_handlers(app: FastAPI) -> None:
                 status=exc.http_status,
                 path=request.url.path,
             )
-        headers = _rate_limit_headers(exc)
-        if hasattr(request.state, "rate_limit_headers"):
-            rl_headers: dict[str, str] = request.state.rate_limit_headers
-            headers = {**rl_headers, **headers}
+        headers: dict[str, str] = dict(getattr(request.state, "rate_limit_headers", {}))
+        if exc.retry_after_seconds is not None and exc.http_status in (429, 503):
+            headers["Retry-After"] = str(max(1, exc.retry_after_seconds))
         return JSONResponse(
             status_code=exc.http_status,
             content=exc.to_envelope(),
@@ -52,22 +50,8 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def handle_validation_error(
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
-        fields = [
-            {
-                "loc": [str(part) for part in err.get("loc", ())],
-                "msg": str(err.get("msg", "invalid value")),
-                "type": str(err.get("type", "validation_error")),
-            }
-            for err in exc.errors()
-        ]
-        domain_err = ValidationAppError(
-            "Request validation failed.",
-            details={"fields": fields},
-        )
-        return JSONResponse(
-            status_code=domain_err.http_status,
-            content=domain_err.to_envelope(),
-        )
+        err = invalid_fields_error(exc.errors())
+        return JSONResponse(status_code=err.http_status, content=err.to_envelope())
 
     @app.exception_handler(StarletteHTTPException)
     async def handle_http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:

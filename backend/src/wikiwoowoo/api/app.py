@@ -1,9 +1,9 @@
-"""FastAPI application factory with lifespan-owned Postgres pools (M1)."""
+"""Builds the FastAPI application."""
 
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -30,7 +30,7 @@ from wikiwoowoo.api.routes import config as config_routes
 from wikiwoowoo.api.sse import EventHub
 from wikiwoowoo.auth.tokens import JWTManager, RevocationCache
 from wikiwoowoo.auth.turnstile import TurnstileVerifier
-from wikiwoowoo.core.config import Settings, load_settings
+from wikiwoowoo.core.config import Settings, load_settings, reveal
 from wikiwoowoo.core.logging import configure_logging
 from wikiwoowoo.db.pools import DatabasePools, create_app_pool
 from wikiwoowoo.db.repos.limits import TokenBucketLimiter
@@ -70,23 +70,13 @@ def create_app(
     settings: Settings | None = None,
     *,
     turnstile_client: httpx.AsyncClient | None = None,
-    listen_health_check: Callable[[], bool] | None = None,
 ) -> FastAPI:
     """Build and configure the FastAPI application."""
     cfg = settings if settings is not None else load_settings()
     configure_logging()
 
-    jwt_key = (
-        cfg.secrets.jwt_signing_key.get_secret_value()
-        if cfg.secrets.jwt_signing_key is not None
-        else "dev-insecure-placeholder-key-override-in-prod"
-    )
-    turnstile_secret = (
-        cfg.secrets.turnstile_secret_key.get_secret_value()
-        if cfg.secrets.turnstile_secret_key is not None
-        else None
-    )
-    db_url = cfg.secrets.db_app_url.get_secret_value() if cfg.secrets.db_app_url is not None else ""
+    jwt_key = reveal(cfg.secrets.jwt_signing_key) or "dev-insecure-placeholder-key-override-in-prod"
+    db_url = reveal(cfg.secrets.db_app_url)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -96,8 +86,7 @@ def create_app(
 
         event_hub = EventHub(db_url, process_label="api")
         event_hub.start()
-        if listen_health_check is None:
-            await event_hub.wait_ready(wait_seconds=2.0)
+        await event_hub.wait_ready()
 
         owned_client = turnstile_client is None
         http_client = turnstile_client or httpx.AsyncClient(timeout=5.0)
@@ -107,17 +96,12 @@ def create_app(
             jwt_manager=JWTManager(jwt_key),
             revocation_cache=RevocationCache(),
             turnstile=TurnstileVerifier(
-                secret_key=turnstile_secret,
+                secret_key=reveal(cfg.secrets.turnstile_secret_key),
                 env_enabled=cfg.CAPTCHA_ENABLED,
                 http_client=http_client,
             ),
             read_limiter=TokenBucketLimiter(capacity=120, window_seconds=60),
             expected_alembic_head=_resolve_alembic_head(),
-            listen_health_check=(
-                listen_health_check
-                if listen_health_check is not None
-                else event_hub.is_listen_connected
-            ),
             event_hub=event_hub,
         )
         try:
