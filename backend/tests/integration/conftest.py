@@ -27,7 +27,7 @@ def _swap_db_name(url: str, db_name: str) -> str:
 def test_db_url() -> Iterator[str]:
     """Create a fresh isolated wikiwoowoo_test database for integration tests."""
     admin_url = os.environ.get("WK_TEST_ADMIN_URL", DEFAULT_DEV_URL)
-    target_db = "wikiwoowoo_test"
+    target_db = os.environ.get("WK_TEST_DB", "wikiwoowoo_test")
     target_url = _swap_db_name(admin_url, target_db)
 
     with psycopg.connect(admin_url, autocommit=True) as conn:
