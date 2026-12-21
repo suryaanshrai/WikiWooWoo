@@ -2,13 +2,13 @@
 
 Status: draft v0.1 (2026-12-21). Owner: wave 3, deployment and operations.
 
-Requirements: OBS-1, OBS-2, OBS-3, OPS-1, OPS-3, REL-2, REL-4, REL-5, SEC-4, SEC-5, MU-1, MU-2. Decisions: D-37, D-40, D-42, D-49, D-53, D-55, D-56, D-61, D-63, D-64, D-67, D-68, D-70.
+Requirements: OBS-1, OBS-2, OBS-3, OPS-1, OPS-3, REL-2, REL-4, REL-5, SEC-4, SEC-5, MU-1, MU-2. Decisions: D-37, D-40, D-42, D-49, D-53, D-55, D-56, D-61, D-63, D-64, D-67, D-68, D-70, D-71, D-72, D-73, D-76, D-78.
 
 Inputs: `topology.md`, `compose-and-config.md`, `reverse-proxy.md`, `../01-architecture/adr/ADR-008-langfuse-self-hosted.md`, `../01-architecture/state-machine.md` 2.4, `../05-performance/load-and-observability.md` 3 to 6, `../05-performance/cost-guardrails.md` 6.
 
 ## 1. Observability architecture
 
-Four lightweight pillars run on or alongside the VPS without starving PostgreSQL on a 16 GB box (`topology.md` 7.2):
+Four lightweight pillars run on or alongside the **2 vCPU / 8 GB RAM VPS** (`topology.md` 7.2, D-71) with zero local tracing or monitoring stacks (no self-hosted Langfuse per D-72; no Prometheus/Grafana on the VPS per D-73):
 
 ```mermaid
 flowchart LR
@@ -16,91 +16,59 @@ flowchart LR
     API["api<br/>/healthz, /readyz<br/>:9090/metrics"]
     WRK["worker + leader<br/>:9091/metrics<br/>alert evaluator (60s)"]
   end
-  subgraph LF["langfuse Compose project"]
-    LFW["langfuse-web<br/>127.0.0.1:3000"]
-    LFK["langfuse-worker"]
-    CH[("ClickHouse (30d TTL)")]
-    RD[("Valkey/Redis")]
-    S3[("MinIO (30d TTL)")]
-    LPG[("Langfuse Postgres")]
-  end
-  subgraph Host["VPS host"]
+  subgraph Host["VPS host (2 vCPU / 8 GB, D-71)"]
     LOGS["Docker local logs<br/>(JSON, rotated)"]
     CRON["host cron<br/>disk + backup check"]
   end
   subgraph Ext["External / operator"]
-    OP["Operator (SSH tunnel)"]
+    LF["Langfuse Cloud<br/>(free tier, D-72)"]
+    OP["Operator browser"]
     UP["External uptime<br/>(GET /readyz)"]
     HC["Heartbeat service<br/>(dead man's switch)"]
     ALERT["OPS_WEBHOOK_URL +<br/>OPS_ALERT_EMAIL"]
-    PROM["Prometheus + Grafana<br/>(>=24 GB VPS or remote)"]
+    PROM["Remote metrics collector<br/>(optional later, D-73)"]
   end
 
-  WRK -- "async SDK batches" --> LFW
-  LFW --> CH & RD & S3 & LPG
-  LFK --> CH & RD & S3
+  WRK -- "async SDK batches<br/>(PII/tokens redacted)" --> LF
+  OP -- "HTTPS + MFA" --> LF
   API & WRK --> LOGS
-  API & WRK -. "internal scrape" .-> PROM
+  API & WRK -. "optional remote scrape" .-> PROM
   WRK -- "60s leader ping" --> HC
   CRON -- "backup ping + disk alert" --> HC & ALERT
-  WRK -- "Postgres alert rules" --> ALERT
+  WRK -- "Postgres alert rules (D-73)" --> ALERT
   UP -- "HTTPS /readyz" --> API
-  OP -- "ssh -L 3000:127.0.0.1:3000" --> LFW
 ```
 
 | Pillar | Tooling | Requirement | Source of truth |
 |---|---|---|---|
-| **Traces** | Self-hosted Langfuse in `/opt/langfuse/` (separate Compose project) | OBS-3, D-37 | Prompts, tool calls, model outputs (never authoritative for billing) |
+| **Traces** | **Langfuse Cloud (free tier)** (D-72, overriding D-37 self-hosting) | OBS-3, D-72, SEC-4 | Prompts, tool calls, model outputs with user emails & tokens redacted before export (never authoritative for billing) |
 | **Logs** | Structured JSON to `stdout`, Docker `local` rotated driver | OBS-1, SEC-4 | Per-request and per-run operational events (strictly redacted) |
-| **Metrics** | Internal Prometheus `/metrics` (`api:9090`, `worker:9091`) + Postgres SQL views | OBS-2 | Exact metric catalogue in `05-performance/load-and-observability.md` 3 |
-| **Health, uptime & alerts** | `/healthz`, `/readyz`, external uptime check, dead-man heartbeats, built-in leader alert evaluator (+ optional Prometheus Alertmanager) | OPS-3 | Works out of the box even on a 16 GB VPS without local Prometheus |
+| **Metrics** | Internal Prometheus `/metrics` (`api:9090`, `worker:9091`) + Postgres SQL views (no local Prometheus/Grafana on VPS, D-73) | OBS-2, D-73 | Exact metric catalogue in `05-performance/load-and-observability.md` 3; optional remote scraper later |
+| **Health, uptime & alerts** | `/healthz`, `/readyz`, external uptime check, dead-man heartbeats, **built-in leader Postgres alert evaluator** via `OPS_WEBHOOK_URL` + `OPS_ALERT_EMAIL` (D-73, D-78) | OPS-3, D-73 | Runs directly in the worker leader with zero extra containers |
 
-## 2. Self-hosted Langfuse deployment (OBS-3, D-37, ADR-008)
+## 2. Langfuse Cloud tracing (OBS-3, D-72, ADR-008)
 
-### 2.1 Layout and Compose boundaries
+D-72 overrides D-37 self-hosting because self-hosted Langfuse v3 (web, worker, ClickHouse, Redis/Valkey, MinIO, Postgres) requires ~4 vCPU / 16 GB RAM and does not fit the production 2 vCPU / 8 GB VPS (D-71). No Langfuse containers, ClickHouse, MinIO, Redis, or Langfuse Postgres run on the VPS, and no SSH tunnel is needed.
 
-Langfuse runs as its own Compose project in `/opt/langfuse/` using Langfuse's official v3 `docker-compose.yml` (`topology.md` section 3, Decisions needed 1) with **pinned image tags** (never `latest`). Leave out Langfuse's optional AI Gateway service if the upstream file allows it (`re-check at install`: <https://langfuse.com/self-hosting/deployment/docker-compose>).
+### 2.1 Account setup and keys
 
-| Service | RAM limit (cap 10 / cap 50) | CPU limit | Network / port | Notes |
-|---|---|---|---|---|
-| `langfuse-web` | 1 GB / 1.5 GB | 0.5 / 1.0 | `127.0.0.1:3000` (loopback only) | Operator UI + trace ingestion endpoint for `worker` via `langfuse_default` |
-| `langfuse-worker` | 1 GB / 1.5 GB | 0.5 / 1.0 | internal only | Async trace ingestion into ClickHouse and MinIO |
-| `clickhouse` | 3 GB / 4 GB | 1.0 / 2.0 | internal only | Largest consumer; hard memory limit prevents OOMing host Postgres |
-| `redis` (Valkey) | 256 MB / 384 MB | 0.25 | internal only | Langfuse queue only; WikiWooWoo never touches it (ADR-002) |
-| `minio` | 512 MB / 768 MB | 0.25 | internal only | Raw event blobs; console port not published |
-| `postgres` (Langfuse) | 256 MB / 384 MB | 0.25 | internal only | Langfuse users, projects, API keys only (`topology.md` 4) |
+1. Create a Langfuse Cloud (free tier) project (`wikiwoowoo-prod`) under an operator account protected with MFA.
+2. Set `LANGFUSE_HOST=https://cloud.langfuse.com` (or `https://us.cloud.langfuse.com` per chosen region) in `/opt/wikiwoowoo/config/app.env`.
+3. Store the project `pk-lf-...` and `sk-lf-...` keys in `/opt/wikiwoowoo/secrets/langfuse_public_key` and `secrets/langfuse_secret_key` (`0400`, uid `10001`, `compose-and-config.md` 3.1).
 
-Apply a local `compose.override.yaml` in `/opt/langfuse/` to enforce `deploy.resources.limits`, `logging: { driver: local, options: { max-size: "30m", max-file: "3" } }`, and loopback-only binding (`127.0.0.1:3000:3000`) so upstream `docker-compose.yml` updates merge cleanly.
+### 2.2 Mandatory pre-export redaction (SEC-4, D-72)
 
-### 2.2 Access control and hardening (T20, SEC-4)
+Because traces leave the VPS to Langfuse Cloud, the worker SDK **must** run a masking/redaction function before spans are enqueued or exported:
 
-Traces hold full user questions, retrieved Wikipedia passages, and model responses (MU-1, T20).
+- Strip/redact user **email addresses** (regex + structured key scrubber on `email`, `user_email`, `to`, `reply_to`).
+- Strip/redact **tokens and secrets**: `Authorization`, `Cookie`, `password`, `token`, `secret`, `wwt_*` personal API tokens, JWTs (`eyJ...`), Turnstile tokens, and verification/reset links.
+- Tag traces with **opaque UUIDs only**: `trace_id = run_id`, `session_id = chat_id`, `user_id = user_id` (never email or display name), plus tags `mode`, `preset_id`, answering `model` (after any D-68 fallback), and `flow_version`.
 
-1. **Not on the public subdomain:** `langfuse-web` listens only on `127.0.0.1:3000` (`reverse-proxy.md` P9, Decisions needed 2). The operator opens it with `ssh -L 3000:127.0.0.1:3000 <user>@<vps>` and browses `http://localhost:3000`.
-2. **Disable open sign-up:** After creating the single operator account and the `wikiwoowoo-prod` project on first boot, set `AUTH_DISABLE_SIGNUP=true` in `/opt/langfuse/.env` (`0600`) and recreate `langfuse-web`.
-3. **Secrets:** Generate distinct 32-byte random secrets for `NEXTAUTH_SECRET`, `SALT`, `ENCRYPTION_KEY` (64 hex chars), `CLICKHOUSE_PASSWORD`, `REDIS_AUTH`, `MINIO_ROOT_PASSWORD`, and `POSTGRES_PASSWORD`; store `/opt/langfuse/.env` copies in the operator password manager.
-4. **Project keys:** Copy the generated `pk-lf-...` and `sk-lf-...` keys into `/opt/wikiwoowoo/secrets/langfuse_public_key` and `langfuse_secret_key` (`compose-and-config.md` 3.1).
+### 2.3 Failure isolation and billing authority (ADR-008)
 
-### 2.3 Trace retention and disk bounding
-
-At ~0.3–0.5 MB per detailed run (`topology.md` 7.3), unbounded traces will fill a 160 GB VPS disk within months.
-
-- Configure **30-day retention** on Langfuse data (`re-check exact Langfuse v3 retention env vars and ClickHouse table TTL settings at install`: <https://langfuse.com/self-hosting/configuration>).
-- Configure a **30-day MinIO bucket lifecycle expiration** rule (`mc ilm rule add --expire-days 30`) on the Langfuse event/media buckets so raw S3 payloads expire alongside ClickHouse rows.
-- Expected steady-state disk at 1,000 runs/day: ~10–15 GB.
-
-### 2.4 Worker SDK integration and failure isolation (ADR-008)
-
-- Workers send batches to `http://langfuse-web:3000` over the external `langfuse_default` Docker network (never through the public proxy).
-- Trace correlation: `trace_id = run_id`, `session_id = chat_id`, `user_id = user_id`, tags `mode`, `preset_id`, answering `model` (after any D-68 fallback), and `flow_version`.
-- Masking callback: strips `Authorization`, `Cookie`, `password`, `token`, and `wwt_*` patterns before enqueueing spans (SEC-4).
-- **Zero-impact failure mode:** SDK runs asynchronously with a bounded in-memory queue and short HTTP timeout (5 s); if Langfuse is down, restarting, or slow, spans are dropped and counted via a warning log—runs **never** fail or wait on Langfuse.
+- **Zero-impact failure mode:** SDK runs asynchronously with a bounded in-memory queue and short HTTP timeout (5 s); if Langfuse Cloud is unreachable, slow, or hits free-tier rate/quota limits, spans are dropped and counted via a warning log—runs **never** fail or wait on Langfuse.
 - **Billing authority:** Langfuse cost estimates are advisory only; `llm_usage` and `daily_spend` in PostgreSQL are the sole authority for D-41 and D-55 caps (ADR-008).
-
-### 2.5 Backups and upgrades
-
-- **Backups:** Back up only `langfuse_postgres_data` via a small nightly `pg_dump` encrypted into the same offsite `restic` repo (Decisions needed 4). Do **not** back up ClickHouse or MinIO (losing historical traces is an acceptable operational loss; backing up 15 GB of ClickHouse daily wastes bandwidth and I/O).
-- **Upgrades:** Pin tags, check Langfuse release notes for ClickHouse/Postgres schema migrations, snapshot `langfuse_postgres_data`, run `docker compose pull && docker compose up -d` inside `/opt/langfuse/`. Because worker tracing degrades gracefully, Langfuse can be restarted without pausing WikiWooWoo runs.
+- **Retention & backups:** Managed by Langfuse Cloud (free tier). No local ClickHouse, MinIO, or Langfuse Postgres storage or backups exist on the VPS (D-72).
 
 ## 3. Structured logging and retention (OBS-1, SEC-4)
 
@@ -138,9 +106,9 @@ The complete Prometheus metric catalogue (35+ metrics across API/SSE, runs/queue
 - **Internal scrape ports:** `api` serves `/metrics` on `0.0.0.0:9090` and `worker` on `0.0.0.0:9091` inside the `wk_app` Docker network only. Neither port is published to the host or routed through the public reverse proxy.
 - **Cardinality rule:** Labels are strictly bounded enums (`mode`, `status`, `phase`, `end_reason`, `provider`, `model`, `stage`, `route`). Never emit `user_id`, `run_id`, `chat_id`, or `page_id` as Prometheus labels.
 - **DB-backed gauge cache:** The maintenance leader refreshes DB-sourced gauges (`wk_runs_active`, `wk_runs_queued`, `wk_runs_awaiting_clarification`, `wk_daily_spend_usd`, `wk_spend_capped`, `wk_collection_articles_total`, `wk_email_outbox_backlog`, `wk_stream_selftest_ok`, `wk_maintenance_job_last_success_timestamp`) every **15 s** into memory so Prometheus scrapes never trigger ad-hoc count queries on Postgres.
-- **Collector placement (reconciled with `05-performance/load-and-observability.md` Decision 2):**
-  - On a **>= 24 GB VPS** (or cap 50): enable the optional `monitoring` Compose profile (`prometheus` with 15-day retention + `grafana` bound to `127.0.0.1:3001` via SSH tunnel + `postgres_exporter` using `wk_monitor` + `node_exporter`, total ~600–800 MB RAM).
-  - On a **16 GB VPS** at launch: do **not** co-locate Prometheus and Grafana on the VPS (protects Postgres HNSW memory). Either scrape/remote-write via a lightweight agent (Grafana Alloy, ~80 MB RAM) to a remote/free-tier collector, or rely on the built-in leader alert evaluator (section 6) + `wikiwoowoo db stats` / `wikiwoowoo report spend` CLI queries + Langfuse until RAM is upgraded.
+- **Collector placement (D-71, D-73):**
+  - **Prometheus and Grafana do not run on the 2 vCPU / 8 GB VPS** (D-71, D-73). Operational alerting runs in the maintenance leader against Postgres via `OPS_WEBHOOK_URL` + `OPS_ALERT_EMAIL` (section 6), complemented by `wikiwoowoo db stats` / `wikiwoowoo report spend` CLI queries and Langfuse Cloud (D-72).
+  - The internal `/metrics` endpoints (`api:9090`, `worker:9091`, D-78) remain available for an optional remote/managed Prometheus scraper (e.g., Grafana Cloud via Alloy) later if desired, without consuming local RAM at launch.
 - **Host-level disk & memory safety net:** A lightweight host cron script (`/usr/local/sbin/wk-host-check.sh`, every 15 min) checks root and `/var/lib/docker` disk usage (> 80% warn, > 90% critical) and available memory/swap, firing directly to `OPS_WEBHOOK_URL` so a full disk is caught even if containers stop.
 
 ## 5. Health, readiness, and external uptime monitoring (OPS-3)
@@ -208,13 +176,13 @@ Run all `docker compose` commands from `/opt/wikiwoowoo/`. Every mutating CLI co
 |---|---|---|---|---|
 | **R1** | **Service down or `/readyz` 503** | `docker compose ps`; `curl -i http://127.0.0.1:8080/readyz`; `docker compose logs --tail=100 api`; check Postgres `systemctl status postgresql` and `SELECT count(*) FROM pg_stat_activity;` | If `api` crashed or stuck: `docker compose restart api`. If Postgres unreachable: check host Postgres logs and disk space (R9). If schema behind: run `docker compose run --rm migrate`. | Inspect root cause in logs; if caused by a bad deploy, roll back (`rollout-checklist.md` 4). |
 | **R2** | **Global spend cap hit (`503`, D-67) or spend spike** | `docker compose run --rm cli report spend --today`; check top users and registration rate (`cli users list --recent`). | If **abuse**: execute R3 first, then decide whether to raise cap. If **organic**: `cli spend-cap set <new_usd>` (clears `spend_capped` and wakes admission) or wait until 00:00 UTC. | Verify provider billing dashboard; check `RunCostCapSpike` traces in Langfuse for prompt/loop bugs. |
-| **R3** | **Registration surge / open sign-up abuse (D-55, D-70)** | `cli users list --recent --limit 50`; inspect email domains and `ip_hash` concentration in logs. | Escalate along the abuse playbook (`rollout-checklist.md` 3): disable bad accounts (`cli users disable <email>`), flip `cli flags set registration_mode invite_only` (or `domain_allowlist` / `closed`). | Block offending CIDR at reverse proxy; review SMTP bounce rate; consider enabling CAPTCHA if recurring. |
+| **R3** | **Registration surge / open sign-up abuse (D-55, D-70, D-76)** | `cli users list --recent --limit 50`; inspect email domains, Turnstile failure rates, and `ip_hash` concentration in logs. | Escalate along the abuse playbook (`rollout-checklist.md` 3): verify `CAPTCHA_ENABLED=true` (D-76), disable bad accounts (`cli users disable <email>`), flip `cli flags set registration_mode invite_only` (or `domain_allowlist` / `closed`). | Block offending CIDR at reverse proxy; review SMTP bounce rate and Turnstile widget analytics. |
 | **R4** | **Wikimedia 429 storm or 403 block (T17, D-40, D-63)** | Check `wiki_limiter` (`blocked_until`) and worker logs for status codes and `Retry-After`. Check Tavily fallback rate and remaining credits. | On **403**: pause admission immediately (`cli flags set admission_paused true`), verify compliant `WIKIMEDIA_USER_AGENT` with contact email (`09-sources`). On **429 storm**: lower `WIKIMEDIA_RATE_PER_MIN` (e.g. 90) or `GLOBAL_MAX_ACTIVE_RUNS`, verify Tavily fallback is active for searches. | Request higher Wikimedia rate limits / OAuth client if sustained; review 7-day reuse rate. |
 | **R5** | **LLM provider outage / sustained fallback (D-68)** | Check provider status pages, worker logs (`event="llm.call.failed"`), and `llm_usage` fallback share. | Cross-provider fallback chain and 60 s circuit breaker handle single-provider outages automatically. If a provider is hard-down for hours or billing-exhausted, reorder `config/model-presets.yaml` to put the healthy provider primary and recreate workers (`compose-and-config.md` 7.2). | Verify provider tier/quota and invoice reconciliation (`cost-guardrails.md` 5.4). |
 | **R6** | **`stream_selftest_failed` or frozen live UI (D-64)** | `docker compose run --rm cli selftest stream --long`; read which check failed (`buffering`, `gzip`, `http2`, `client_ip`, `timeout`). | Apply the matching proxy fix from `reverse-proxy.md` (`proxy_buffering off`, `gzip off`, `http2 on`, `X-Forwarded-For`, 300 s read timeout) and reload proxy; re-run `selftest stream`. | Check if a CDN (e.g. Cloudflare) was enabled in front of the subdomain. |
-| **R7** | **Worker stuck, crash-looping, or queue growing** | `docker compose ps`; `docker compose logs --tail=200 worker`; check `worker_heartbeats`, `runs` with `status='queued'` and `end_reason='crash_loop'`. | Restart stuck worker (`docker compose restart worker`; drains 30 s, re-queues runs safely per REL-2). If one poison run crashes workers, `attempts >= 3` auto-fails it; if a deploy broke all runs, roll back (`rollout-checklist.md` 4). | Open the failing `run_id` trace in Langfuse via SSH tunnel to find the offending node. |
+| **R7** | **Worker stuck, crash-looping, or queue growing** | `docker compose ps`; `docker compose logs --tail=200 worker`; check `worker_heartbeats`, `runs` with `status='queued'` and `end_reason='crash_loop'`. | Restart stuck worker (`docker compose restart worker`; drains 30 s, re-queues runs safely per REL-2). If one poison run crashes workers, `attempts >= 3` auto-fails it; if a deploy broke all runs, roll back (`rollout-checklist.md` 4). | Open the failing `run_id` trace in Langfuse Cloud (D-72) to find the offending node. |
 | **R8** | **Email outbox stalled / SMTP failures (FR-10, D-54)** | `cli outbox stats`; inspect `outbound_emails.last_error` for auth (535), rate-limit (421/450), or DNS/TLS errors. | Rotate/fix `secrets/smtp_password` or switch SMTP relay host in `config/app.env`, recreate worker; run `cli outbox retry-failed --since 6h` if transient. Note: research results stay visible in UI (FR-6). | Check SPF/DKIM/DMARC alignment and provider bounce/suppression list. |
-| **R9** | **Disk space > 80% or backup missed** | `df -h`; `du -sh /var/lib/docker/volumes/* /var/backups/wikiwoowoo /var/lib/postgresql/*`; check `/var/log/wk-backup.log`. | Quick safe space wins: verify Langfuse ClickHouse/MinIO 30 d TTL is active; `docker image prune -f` (unused old tags); check if nightly `purge` missed (`cli db stats` expired chunk count). Never delete `PGDATA` or WAL manually! For missed backup: run `/usr/local/sbin/wk-backup.sh` manually and check `restic` credentials/quota. | Resize VPS volume or shorten Langfuse trace retention (e.g. 30 d -> 14 d). |
+| **R9** | **Disk space > 80% or backup missed** | `df -h`; `du -sh /var/lib/docker/volumes/* /var/backups/wikiwoowoo /var/lib/postgresql/*`; check `/var/log/wk-backup.log`. | Quick safe space wins: `docker image prune -f` (unused old tags); check if nightly `purge` missed (`cli db stats` expired chunk count). Never delete `PGDATA` or WAL manually! For missed backup: run `/usr/local/sbin/wk-backup.sh` manually and check `restic` credentials/quota. | Resize VPS volume or tighten `INDEX_TTL` if collection outgrows disk. |
 | **R10** | **Invariant violation (`I1..I11`) or vandalized article (T8)** | Read the invariant alert payload (which of `I1..I11` failed and offending `run_id`/`page_id`). | **Vandalized article:** `docker compose run --rm cli article purge <page_id> --yes` (D-70). **Invariant violation:** freeze deploys, pause admission if `I1` (slot leak) or `I7` (budget overrun) is firing, capture DB snapshot of offending rows before repairing. | Turn the root cause into a regression test (`06-evals-tests/`) before unfreezing deploys. |
 
 ## Sources
@@ -236,29 +204,17 @@ Vendor docs (`re-check at install`):
 
 1. Which notification receiver does the operator already use for personal ops alerts (Telegram, Discord, Slack, ntfy, PagerDuty, or email only)?
 2. Does the operator already run an external uptime monitor (e.g., UptimeRobot, Better Stack, Healthchecks.io, or Uptime Kuma on another host)?
-3. Does the VPS have >= 24 GB RAM (allowing the optional local `monitoring` Prometheus + Grafana profile) or 16 GB RAM (leader alerts + remote/minimal metrics)?
 
 ## Decisions needed
 
 1. **Primary alert delivery channel (`OPS_WEBHOOK_URL` + email vs email only)?**
-   - (a) Both `OPS_WEBHOOK_URL` (e.g. ntfy or Telegram/Discord webhook for immediate mobile push) **and** `OPS_ALERT_EMAIL`, with built-in leader alert evaluation active from day one.
-   - (b) `OPS_ALERT_EMAIL` only.
-   - **Recommendation: (a).** An SMTP outage (`EmailOutboxStalled`) silences email-only alerts; a lightweight webhook gives an independent, instant channel for Critical pages like `GlobalSpendCapHit` and `ServiceDown`.
+   - **Resolved: (a), D-73, D-78.** Both `OPS_WEBHOOK_URL` and `OPS_ALERT_EMAIL`, with built-in maintenance-leader Postgres alert evaluation active from day one (no local Prometheus/Grafana on the VPS, D-73).
 
 2. **External uptime monitor and dead man's switch provider?**
-   - (a) Managed free-tier pair: Healthchecks.io (leader + backup heartbeats) plus UptimeRobot or Better Stack (`/readyz` + TLS cert expiry check).
-   - (b) Self-hosted Uptime Kuma on a second cheap VPS.
-   - (c) Host-only checks (no external monitor).
-   - **Recommendation: (a).** Zero maintenance, genuinely outside the VPS failure domain, and free at our check count (3 checks).
+   - **Resolved: (a), D-78.** Managed free-tier pair: Healthchecks.io (leader + backup heartbeats) plus UptimeRobot or Better Stack (`/readyz` + TLS cert expiry check).
 
 3. **Langfuse trace retention window (ClickHouse + MinIO)?**
-   - (a) **30 days** (matches LangGraph checkpoint retention D-49; ~10–15 GB at 1,000 runs/day).
-   - (b) **14 days** (~5–7 GB; tighter disk footprint on a 160 GB VPS).
-   - (c) **7 days** (matches index TTL D-51).
-   - **Recommendation: (a)** on a >= 160 GB disk, dropping to (b) if trace volume pushes disk usage past 70%.
+   - **Resolved: Void (D-72).** Tracing uses Langfuse Cloud (free tier); no local ClickHouse or MinIO runs on the VPS.
 
-4. **Back up Langfuse's Postgres metadata database (`langfuse_postgres_data`)?** *(Referenced by `topology.md` section 6.)*
-   - (a) Small nightly encrypted `pg_dump` of `langfuse_postgres_data` uploaded alongside `wikiwoowoo` backups (ClickHouse traces and MinIO blobs excluded).
-   - (b) Do not back up any Langfuse data (re-create the operator user, project, and SDK keys manually after a total VPS loss).
-   - (c) Back up ClickHouse and MinIO in addition to Langfuse Postgres.
-   - **Recommendation: (a).** The metadata dump is a few megabytes, takes < 2 s, and saves re-provisioning projects, keys, and prompt/eval tags after a VPS rebuild without paying the bandwidth cost of backing up ClickHouse.
+4. **Back up Langfuse's Postgres metadata database (`langfuse_postgres_data`)?**
+   - **Resolved: Void (D-72).** Tracing uses Langfuse Cloud (free tier); no local Langfuse Postgres exists on the VPS.

@@ -126,11 +126,7 @@ Linting stack recommendation: **ESLint v9 (flat config)** + `typescript-eslint` 
 ## Decisions needed
 
 1. **Linter & formatter: ESLint v9 (+ `jsx-a11y`) + Prettier, or Biome?**
-   - (a) ESLint v9 flat config (`typescript-eslint`, `react-hooks`, `jsx-a11y`) + Prettier.
-   - (b) Biome (single binary for lint + format).
-   - **Recommendation: (a).** Comprehensive `eslint-plugin-jsx-a11y` rules directly reinforce our WCAG 2.2 AA commitment (`testing.md` 5) without relying solely on runtime Axe tests.
+   - **Resolved: (a), D-78.** ESLint v9 flat config (`typescript-eslint`, `react-hooks`, `jsx-a11y`) + Prettier.
 
 2. **How are SSE event TypeScript types shared with the Python backend?**
-   - (a) Register every SSE event payload Pydantic model in FastAPI's OpenAPI `components.schemas`, and generate both REST and SSE types with `openapi-typescript` in one pass.
-   - (b) Maintain handwritten TypeScript interfaces in `src/lib/sse/types.ts` validated only by contract tests.
-   - **Recommendation: (a).** Single source of truth in Python Pydantic models; schema drift breaks `pnpm api-types:check` in CI before merge.
+   - **Resolved: (a), D-78.** Register every SSE event payload Pydantic model in FastAPI's OpenAPI `components.schemas`, and generate both REST and SSE types with `openapi-typescript` in one pass.

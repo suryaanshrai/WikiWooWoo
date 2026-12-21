@@ -53,9 +53,9 @@ Illustrative pseudo-code only. Final API contracts, SQL and table names belong t
 | LangGraph Agent Server (cloud or self-hosted) | **Skip** | Section 9 | |
 | Agent Chat UI | **Skip** | Archived 2026-11-03, Next.js, chat-shaped | FR-5 |
 | `@langchain/react` `useStream` | **Maybe (later)** | Needs Agent Streaming Protocol endpoints on our side | FR-5 |
-| LangSmith tracing | **Use** | Zero infra; free tier covers early traffic | OBS-3 |
+| LangSmith tracing | **Skip** | Superseded by Langfuse Cloud free tier (D-72, overriding D-37 self-hosting) | OBS-3 |
 | LangSmith evaluators | **Skip** | Judging runs through Claude Code subagents (D-18, EVAL-3) | EVAL-3 |
-| Langfuse self-hosted | **Maybe** | If traces must stay on our server | OBS-3, MU-1 |
+| Langfuse Cloud (free tier) | **Use** | Open SDK (`CallbackHandler`), zero VPS infra (D-71, D-72); redact user emails/tokens before export (SEC-4) | OBS-3, MU-1, D-72 |
 
 ## 3. Graph design
 
@@ -238,11 +238,11 @@ What we build instead of Agent Server features: run queue and slots (Postgres `F
 - Deploy: on SIGTERM call `RunControl.request_drain()` for active runs; on `GraphDrained` put the run back at the head of the queue.
 - Retention: on a terminal state call `aprune([run_id], strategy="keep_latest")` (history lives in `run_events` and the answer tables, FR-11); a nightly job calls `adelete_thread` after `CHECKPOINT_RETENTION_DAYS` (default 30).
 
-## 11. Observability (OBS-1..3)
+## 11. Observability (OBS-1..3, D-72)
 
-- LangSmith: `LANGSMITH_TRACING=true`, project per environment, `metadata={"run_id", "user_id", "stage"}`, tags for model and flow version ([observability](https://docs.langchain.com/oss/python/langgraph/observability.md)). Developer plan: 5k traces/month, 14-day retention; Plus $39/seat for 10k ([pricing](https://www.langchain.com/pricing)).
-- Evals (D-18): the eval runner links each case to its trace URL; judging happens in Claude Code subagents, not LangSmith evaluators.
-- Escape hatch: `langsmith[otel]` with `LANGSMITH_OTEL_ONLY=true` to send OTLP elsewhere, or Langfuse `CallbackHandler`.
+- **Langfuse Cloud (free tier)** (D-72, overriding D-37 self-hosting and the earlier LangSmith draft; ADR-008): `from langfuse.langchain import CallbackHandler`, `trace_id = run_id`, `session_id = chat_id`, opaque `user_id` UUID, tags for mode, preset id, answering model, and `flow_version`. Mandatory pre-export masking strips user emails, bearer/refresh/personal tokens, and secrets (SEC-4, D-72). Async SDK drops on error so tracing never stalls runs.
+- Evals (D-18): the eval runner links each case to its trace URL; judging happens in Claude Code subagents, not LangSmith or Langfuse evaluators.
+- Billing authority: `llm_usage` in Postgres, not Langfuse (ADR-008).
 
 ## 12. Packages
 
@@ -275,23 +275,8 @@ Not installed: `langchain-postgres`, `langgraph-cli`, `langgraph-api`, `langchai
 
 ## Decisions needed
 
-1. **Graph shape: how much is LLM-driven?**
-   - A. One `decide` agent node that chooses search / fetch / retrieve / answer, plus fixed analyze, verify, judge (recommended: matches D-19, few LLM stages, budget enforced in tool nodes).
-   - B. The proposed design's fixed pipeline (gather -> index -> analyse -> retrieve -> summarize -> judge), 6+ LLM stages.
-   - C. `create_agent` with tools and limit middleware inside an outer graph.
-2. **Where is NFR-3 enforced?**
-   - A. Postgres ledger with deterministic unit keys, checked inside tool nodes; state mirrors counts (recommended).
-   - B. State counters only (simpler; external calls can repeat after a crash).
-   - C. `ToolCallLimitMiddleware(thread_limit=3)` (counts calls, not fetches; resume bug).
-3. **How are live events produced?**
-   - A. Nodes write idempotent rows to `run_events`; SSE replays from `Last-Event-ID` (recommended).
-   - B. `get_stream_writer` custom events persisted by the runner (small loss window on crash).
-   - C. Stream graph output straight to the HTTP client (no replay, no reconnect).
-4. **Clarification expiry behavior (FR-7)?**
-   - A. On expiry resume with `expired=True` and answer with a stated assumption, as in FR-8 (recommended: the user still gets a result).
-   - B. Cancel the run.
-   - C. Keep it paused forever (until cancelled).
-5. **Checkpoint durability mode?**
-   - A. `"sync"` (recommended: REL-2 guarantee; a few ms per step).
-   - B. `"async"` (faster; can lose the latest step; open memory-leak issue).
-   - C. `"exit"` (no mid-run recovery; breaks REL-2).
+1. **Graph shape: how much is LLM-driven?** — **Resolved: (A), D-27, D-45, D-78** (hybrid two-mode graph; structured `DecideAction` in detailed mode).
+2. **Where is NFR-3 enforced?** — **Resolved: (A), D-45, ADR-005** (Postgres `budget_ledger` with deterministic unit keys).
+3. **How are live events produced?** — **Resolved: (A), D-45, ADR-006** (idempotent `run_events` table with `Last-Event-ID` replay).
+4. **Clarification expiry behavior (FR-7)?** — **Resolved: (B), D-53, D-70** (`cancelled` with reason `inactivity_timeout` after `CLARIFICATION_TTL` 3h, checkpoint deleted, notification sent; overrides D-21).
+5. **Checkpoint durability mode?** — **Resolved: (A), D-45** (`durability="sync"`).

@@ -166,7 +166,7 @@ Tone: neutral and descriptive ("You compared...", "Questions about X ended with 
 - Topics are per user (`topics.user_id`), never shared; the topic-to-Wikipedia cache is per user too (`data-and-pipeline.md` 4.3).
 - The insight prompt contains the user's own questions, answer summaries and topic labels. It goes to the same operator-configured LLM providers that already process the user's runs (D-61); no new third party.
 - Wikipedia linking sends topic labels (not questions, not user ids) to the Wikimedia API, the same service runs already send search queries to (D-50).
-- No sharing, public links or export in v1. Langfuse traces of insight jobs are tagged `user_id` like runs (OBS-3).
+- No sharing, public links or export in v1. Langfuse Cloud traces of insight jobs are tagged with opaque `user_id` UUID like runs, with user emails and tokens redacted before export (OBS-3, D-72, SEC-4).
 - The summary describes research topics only. The prompt forbids inferring personal attributes (health, politics, religion, identity) beyond restating what was asked.
 - Retention follows run history (kept indefinitely, `persistence-and-recovery.md` 6). Cached insights are deleted when replaced (only the latest per scope is kept).
 
@@ -180,16 +180,8 @@ Tone: neutral and descriptive ("You compared...", "Questions about X ended with 
 ## Decisions needed
 
 1. **Are sub-questions (detailed mode, D-48) their own nodes?**
-   - (a) No: list them with coverage in the question's side panel.
-   - (b) Yes: `subquestion` nodes between question and articles.
-   - (c) Only inside the local (focus) graph.
-   - **Recommendation: (a).** Up to 3 extra nodes per detailed question add clutter without new connections; their coverage is more useful as text next to the question.
+   - **Resolved: (a), D-78.** No: list them with coverage in the question's side panel.
 2. **Are archived chats included in the all-chats map?**
-   - (a) Excluded by default, with an "Include archived" toggle.
-   - (b) Always included.
-   - (c) Never included.
-   - **Recommendation: (a).** Archiving means "put away", but the research still happened and may connect to current work.
+   - **Resolved: (a), D-78.** Excluded by default, with an "Include archived" toggle.
 3. **When a topic links to a Wikipedia page the user also cited, how is it drawn?**
-   - (a) One merged topic node with a "read" ring and the article's details.
-   - (b) Two nodes (topic and article) joined by an `is` edge.
-   - **Recommendation: (a).** It removes the most common duplicate and makes the map read as concepts with sources attached.
+   - **Resolved: (a), D-78.** One merged topic node with a "read" ring and the article's details.

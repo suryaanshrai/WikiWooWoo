@@ -2,11 +2,11 @@
 
 Status: draft v0.1 (2026-12-21). Owner: wave 3, deployment and operations.
 
-Requirements: OPS-1, OPS-2, OPS-3, REL-1, REL-2, SEC-1, SEC-4, FR-12, FR-13, FR-20, FR-21, NFR-1, NFR-2. Decisions: D-04, D-05, D-26, D-43, D-44, D-45, D-49, D-51, D-52, D-53, D-56, D-62, D-70.
+Requirements: OPS-1, OPS-2, OPS-3, REL-1, REL-2, SEC-1, SEC-4, FR-12, FR-13, FR-20, FR-21, NFR-1, NFR-2. Decisions: D-04, D-05, D-26, D-43, D-44, D-45, D-49, D-51, D-52, D-53, D-56, D-62, D-70, D-71, D-72, D-74, D-78.
 
 Inputs: `topology.md`, `compose-and-config.md`, `../01-architecture/persistence-and-recovery.md`, `../01-architecture/concurrency-and-budgets.md` 9, `../05-performance/embeddings-benchmark-plan.md` 4, ADR-002, ADR-009, ADR-011.
 
-WikiWooWoo stores all durable application state—identity, chats, runs, events, ledgers, checkpoints, and the 7-day shared pgvector collection—in a dedicated database (`wikiwoowoo`) on the user's **existing PostgreSQL server** (D-04, D-44). Langfuse runs its own separate Postgres container (`topology.md` section 4) so it never competes for connections or backup space on the shared cluster.
+WikiWooWoo stores all durable application state—identity, chats, runs, events, ledgers, checkpoints, and the 7-day shared pgvector collection—in a dedicated database (`wikiwoowoo`) on the user's **existing PostgreSQL server** (D-04, D-44). Tracing uses Langfuse Cloud free tier (D-72), so Langfuse never uses connections or storage on the shared cluster.
 
 ## 1. Preparing the existing Postgres
 
@@ -129,7 +129,7 @@ If host Postgres does not have `ssl = on`, either enable self-signed local TLS (
 
 ### 3.1 Connection budget (no PgBouncer, D-44)
 
-From `topology.md` section 7.4 (with Langfuse on its own Postgres container):
+From `topology.md` section 7.4 (Langfuse Cloud uses 0 local connections, D-72):
 
 | Consumer | Cap 10 (1 api, 1 worker) | Cap 50 (2 api, 3 workers) | Notes |
 |---|---|---|---|
@@ -147,12 +147,12 @@ Changing `max_connections` requires a **PostgreSQL restart**, which briefly inte
 
 ### 3.2 Cluster memory and WAL tuning
 
-Values below represent the shared cluster's tuning assuming a 16 GB VPS at launch (cap 10, ~3–4 GB Postgres share) or 32 GB VPS at cap 50 (~6–8 GB Postgres share) (`topology.md` 7.2). Re-check against the existing site's workload before applying:
+Values below represent the shared cluster's tuning on the production **2 vCPU / 8 GB RAM VPS** at launch (cap 10, ~2.5–3 GB Postgres share, D-71) or a future 16 GB+ VPS at cap 50 (~4–6 GB Postgres share, gated by M6 per D-74) (`topology.md` 7.2). Re-check against the existing site's workload before applying:
 
-| Parameter | Cap 10 (16 GB box) | Cap 50 (32 GB box) | Why |
+| Parameter | Cap 10 (8 GB box, D-71) | Cap 50 (16 GB+ box, D-74) | Why |
 |---|---|---|---|
-| `shared_buffers` | `1536MB` (1.5 GB) | `4GB` | Keeps hot metadata and HNSW upper layers resident without starving Langfuse/OS page cache |
-| `effective_cache_size` | `3GB` | `8GB` | Planner hint for index scans (does not allocate RAM) |
+| `shared_buffers` | `1GB`–`1536MB` | `4GB` | Keeps hot metadata and HNSW upper layers resident while leaving OS page cache and existing site headroom on 8 GB (D-71) |
+| `effective_cache_size` | `2560MB`–`3GB` | `8GB` | Planner hint for index scans (does not allocate RAM) |
 | `work_mem` | `16MB` | `32MB` | Keeps hybrid RRF sorts and `ts_rank_cd` in memory; multiplied by concurrent queries |
 | `maintenance_work_mem` | `512MB` | `1GB` | Keeps HNSW builds and `REINDEX CONCURRENTLY` in memory (`embeddings-benchmark-plan.md` 4) |
 | `random_page_cost` | `1.1` | `1.1` | NVMe/SSD VPS; prevents planner from avoiding HNSW/GIN indexes |
@@ -167,7 +167,7 @@ Aligned with `../05-performance/embeddings-benchmark-plan.md` section 4 (one emb
 
 | Setting | Value | Scope | Rationale |
 |---|---|---|---|
-| Column type | `halfvec(1536)` + `halfvec_cosine_ops` (recommended; fallback `vector(1536)`) | Migration DDL | Halves vector + HNSW memory: **~1.15 GB** vs ~2.3 GB at 150k chunks (cap 50, 7-day TTL) and ~3.1 GB vs ~6.1 GB at 400k chunks |
+| Column type | `halfvec(1536)` + `halfvec_cosine_ops` (D-78; fallback `vector(1536)` only if benchmark Stage A < 99% recall) | Migration DDL | Halves vector + HNSW memory: **~1.15 GB** vs ~2.3 GB at 150k chunks (cap 50, 7-day TTL) and ~3.1 GB vs ~6.1 GB at 400k chunks |
 | Index build params | `WITH (m = 16, ef_construction = 64)` | `CREATE INDEX chunks_hnsw` | Good recall/RAM balance for 45k–150k live chunks; re-evaluated in benchmark Stage A |
 | `hnsw.ef_search` | `64` | `SET LOCAL` inside retrieval transaction | Default `40` under-returns when filtering `expires_at > now()` with `LIMIT 40` |
 | `hnsw.iterative_scan` | `relaxed_order` | `SET LOCAL` inside retrieval transaction | Continues traversing graph when expired rows are skipped; default in pgvector 1.0, set explicitly so pgvector 0.8 matches |
@@ -329,17 +329,10 @@ Vendor docs (`re-check at install`):
 ## Decisions needed
 
 1. **Backup tooling and offsite encryption for `wikiwoowoo` logical dumps (OPS-2)?**
-   - (a) `pg_dump -Fc` (with D-70 exclusions) + `restic` to an offsite S3-compatible bucket (AES-256 client-side encryption, built-in pruning and `restic check`).
-   - (b) `pg_dump -Fc` encrypted with `age` + uploaded with `rclone` (custom pruning script).
-   - (c) Cluster-wide `pgBackRest` / `WAL-G` continuous WAL archiving (adds PITR, requires `archive_mode = on` and affects the existing site's Postgres config).
-   - **Recommendation: (a).** Gives verified encrypted offsite backups with zero changes to the shared Postgres cluster's WAL settings.
+   - **Resolved: (a), D-78.** `pg_dump -Fc` (with D-70 exclusions) + `restic` to an offsite S3-compatible bucket (AES-256 client-side encryption, built-in pruning, and `restic check`).
 
 2. **Backup cadence and RPO at launch?**
-   - (a) Daily at 04:00 UTC (RPO <= 24 h) plus an automatic pre-deploy dump before contract migrations.
-   - (b) Every 6 hours (RPO <= 6 h) plus pre-deploy dump.
-   - **Recommendation: (a) at launch**, switching to (b) trivially via cron once active user volume warrants RPO <= 6 h (excluded dumps are small, so 6-hourly runs cost negligible CPU/storage).
+   - **Resolved: (a), D-78.** Daily at 04:00 UTC (RPO <= 24 h) plus an automatic pre-deploy dump before contract migrations.
 
 3. **Schedule for `REINDEX INDEX CONCURRENTLY chunks_hnsw`?**
-   - (a) Condition-triggered only: run manually (or alert-triggered) when HNSW bytes/live-chunk exceeds 2x baseline or retrieval p95 regresses > 50% (relying on tuned autovacuum day-to-day).
-   - (b) Unconditional weekly Sunday cron reindex.
-   - **Recommendation: (a).** Avoids unnecessary weekly RAM/disk spikes on a 16 GB VPS while keeping a clear, measurable trigger if 7-day purge churn degrades the graph.
+   - **Resolved: (a), D-78.** Condition-triggered only when HNSW bytes/live-chunk exceeds 2x baseline or retrieval p95 regresses > 50% (avoids RAM/disk spikes on the 8 GB VPS, D-71).

@@ -121,15 +121,17 @@ Exposed in Prometheus/OpenMetrics text format on an **internal-only** endpoint (
 | `wk_maintenance_job_last_success_timestamp` | Gauge | `job` (`lease_sweep`, `rel5`, `clarify_expiry`, `purge`, `prune`, `invariants`) | Dead-man checks on leader jobs |
 | `wk_invariant_violations_total` | Counter | `invariant` (`I1`..`I11`) | Any non-zero value is an immediate critical alert |
 
-## 4. Dashboards (Grafana)
+## 4. Dashboards (Grafana — optional remote collector, D-73)
+
+*(Prometheus and Grafana do **not** run on the 2 vCPU / 8 GB VPS per D-71 and D-73; the table below specifies the panels for an optional remote/managed Grafana scraper wired to `/metrics` later.)*
 
 | Dashboard | Audience | Key panels |
 |---|---|---|
 | **1. Service health & SLOs** | Operator (landing view) | Active runs vs global cap; queue depth; provisional p50/p95 active latency per mode (with 2x provisional / committed SLO lines); 28-day error budget remaining; HTTP 5xx rate; `/readyz` & `wk_stream_selftest_ok`; active alerts |
 | **2. Pipeline & LLM cost** | Operator / eval review | Cost/run p50/p95 by mode & preset; daily spend vs `GLOBAL_DAILY_SPEND_CAP_USD` gauge; token breakdown (`input`, `cache_read`, `cache_write`, `output`, `reasoning`); per-stage latency stacked bars; provider 429/5xx & fallback Sankey; circuit-breaker states |
 | **3. Concurrency, queue & Wikipedia** | Operator (scaling to cap 50) | Queue wait p50/p95; per-user cap rejections; Wikimedia req/min vs 150/min limit; `wk_wiki_permits_in_use`; limiter wait p95; `waiting_wikipedia` share; Tavily fallback rate & daily credits; article reuse rate |
-| **4. Postgres, pgvector & VPS** | Operator / infra | Pool utilization per process; total Postgres connections vs `max_connections`; `chunks` row count & expired backlog; retrieval SQL p95; HNSW cache hit ratio (`pg_statio_user_indexes`); VPS CPU, RAM (Postgres vs Langfuse vs workers), disk free |
-| **5. Notifications, auth & abuse** | Operator / security | Browser vs email delivery share; email outbox backlog & failure rate; registrations/hour vs 50-alert line (SEC-5, D-55); login failures & refresh-reuse revocations; `daily_quota_exceeded` hits; top spenders (SQL panel, not Prometheus) |
+| **4. Postgres, pgvector & VPS** | Operator / infra | Pool utilization per process; total Postgres connections vs `max_connections`; `chunks` row count & expired backlog; retrieval SQL p95; HNSW cache hit ratio (`pg_statio_user_indexes`); VPS CPU, RAM (Postgres vs workers vs existing site), disk free |
+| **5. Notifications, auth & abuse** | Operator / security | Browser vs email delivery share; email outbox backlog & failure rate; registrations/hour vs 50-alert line (SEC-5, D-55); Turnstile failure rate (D-76); login failures & refresh-reuse revocations; `daily_quota_exceeded` hits; top spenders (SQL panel, not Prometheus) |
 
 ## 5. Alerts (OPS-3, SLO error-budget burn)
 
@@ -190,29 +192,19 @@ All `api` and `worker` processes emit single-line JSON logs to `stdout` (capture
 
 A central logging processor scrubs every log event before serialization:
 - **Never log:** `question` text, `answers` prose, Wikipedia passage text, `password`, `Authorization` headers, `Cookie` / refresh tokens, personal API token secrets, verification/reset tokens, email bodies, or raw client IPs (log only `ip_hash` if needed for rate-limit forensics).
-- **Where content lives for debugging:** Self-hosted Langfuse (ADR-008, operator-only via SSH tunnel) holds full prompts, tool outputs, and model responses, correlated 1:1 by `trace_id = run_id` and masked for auth secrets.
+- **Where content lives for debugging:** **Langfuse Cloud (free tier)** (D-72, overriding D-37 self-hosting; ADR-008) holds full prompts, tool outputs, and model responses, correlated 1:1 by `trace_id = run_id` with opaque `user_id` UUID and mandatory pre-export redaction stripping user emails, bearer/refresh/personal tokens, and secrets (SEC-4, D-72).
 
 ## Open questions
 
-1. Will Prometheus and Grafana run on the same VPS as WikiWooWoo (~600–800 MB RAM, `budgets-and-slos.md` 5.3) or on a separate monitoring box / managed free tier (e.g., Grafana Cloud)? Co-locating on a 16 GB VPS is tight with Langfuse.
-2. Should load tests S1–S5 run automatically on a nightly CI schedule (against ephemeral Docker Compose) or only manually before releases and cap increases (M4/M6)?
-3. Does the operator want PagerDuty/ntfy/Telegram webhook routing for `Critical` alerts (`OPS_WEBHOOK_URL`), or SMTP email only at launch?
+1. Should load tests S1–S5 run automatically on a nightly CI schedule (against ephemeral Docker Compose) or only manually before releases and cap increases (M4/M6)?
 
 ## Decisions needed
 
 1. **Load-testing tool for scenarios S1–S7?**
-   - (a) Locust (Python) with a lightweight `gevent` fetch-SSE user and integrated Postgres invariant checks (I1–I11).
-   - (b) k6 with a custom-compiled `xk6-sse` binary and a separate Python post-check script.
-   - **Recommendation: (a).** Keeps the entire backend + test + load-test stack in Python, avoids maintaining a custom Go binary, and easily supports our 500-stream target and Bearer + `Last-Event-ID` + `event: reauth` protocol (D-69).
+   - **Resolved: (a), D-78.** Locust (Python) with a lightweight `gevent` fetch-SSE user and integrated Postgres invariant checks (I1–I11).
 
 2. **Where do Prometheus and Grafana run at launch?**
-   - (a) Lightweight Prometheus + Grafana (or VictoriaMetrics) in an optional `monitoring` Compose profile on the VPS only if the VPS has >= 24 GB RAM; on a 16 GB VPS, scrape from a small remote/managed collector (or expose `/metrics` to a host/external scraper) and run leader-based Postgres alert rules via `OPS_WEBHOOK_URL` / `OPS_ALERT_EMAIL`.
-   - (b) Always run Prometheus + Grafana on the same VPS regardless of RAM.
-   - (c) Skip Prometheus at launch; rely solely on Langfuse + Postgres SQL queries.
-   - **Recommendation: (a).** Protects Postgres HNSW RAM on a 16 GB box while still guaranteeing full OBS-2 metrics and OPS-3 alerts from day one.
+   - **Resolved: D-73 (8 GB branch of option (a); D-71).** Prometheus and Grafana do **not** run on the 2 vCPU / 8 GB VPS; leader-based Postgres alerts deliver via `OPS_WEBHOOK_URL` / `OPS_ALERT_EMAIL`, with `/metrics` available for an optional remote/managed collector later.
 
 3. **When are load tests S1–S7 required as a gate?**
-   - (a) Full S1–S6 before launch (M4) and before any `GLOBAL_MAX_ACTIVE_RUNS` increase above 10 (M6); 2-hour soak S7 before launch and before major persistence/concurrency refactors.
-   - (b) S1–S5 on every PR in CI.
-   - (c) Manual ad-hoc runs only.
-   - **Recommendation: (a).** Running S1–S7 on every PR is too slow (~3 h total); gating launch, cap increases, and concurrency refactors catches real regressions without slowing daily iteration.
+   - **Resolved: (a), D-74, D-78.** Full S1–S6 before launch (M4) and before any `GLOBAL_MAX_ACTIVE_RUNS` increase above 10 (M6); 2-hour soak S7 before launch and before major persistence/concurrency refactors.

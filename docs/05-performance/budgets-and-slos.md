@@ -154,11 +154,11 @@ Mix assumption: 50 percent fast, 50 percent detailed; average active time 30 s.
 | Gemini spend-rate limit (rolling 10 min), P2 | about USD 7 per 10 min before 2027-01-01, about USD 13 after | about USD 21 per 10 min (at 33 runs/min) | **Tier 1 allows USD 10 per 10 min** ([Gemini rate limits](https://ai.google.dev/gemini-api/docs/rate-limits)). Tier 2 (USD 200) needed for P2/P3 at cap 10 after the price change, and at cap 50 |
 | Provider monthly spend caps | P1 at 20 runs/min all day would be far above | | Anthropic Start tier: USD 500/month, Build USD 1,000/month ([rate limits](https://platform.claude.com/docs/en/api/rate-limits)). Set `GLOBAL_DAILY_SPEND_CAP_USD` below provider cap / 31 (`cost-guardrails.md` 3) |
 | Ramp limits | | | Anthropic may 429 a sudden jump in usage even under ITPM ("ramp limit"); stagger the cap increase from 10 to 50 over days |
-| Postgres connections | 59 (app only; 77 if Langfuse shares host Postgres) | 134 (app only; `max_connections >= 200` with existing site) | `07-deployment/topology.md` 7.4; `concurrency-and-budgets.md` 9 |
-| Worker processes | 1 (25 runs each) | 2 to 3 | overview 5.1 |
-| CPU (VPS, incl. Langfuse + Postgres + existing site) | 8 vCPU | 12 to 16 vCPU | `07-deployment/topology.md` 7.2 |
-| RAM (VPS, incl. Langfuse ~6 GB + Postgres 3-8 GB) | 16 GB (24 GB preferred) | 32 GB (or move Langfuse off-box) | see 5.3 and `07-deployment/topology.md` 7.2 |
-| Collection size (7-day TTL) | about 1.5k articles, 45k chunks | about 5k articles, 150k chunks, 3 to 4 GB with `vector(1536)` (~1.5 to 2 GB with `halfvec`) | `persistence-and-recovery.md` 8; `embeddings-benchmark-plan.md` 4 |
+| Postgres connections | 59 (app only; Langfuse Cloud uses 0, D-72) | 102 to 134 (app only; `max_connections >= 200` with existing site) | `07-deployment/topology.md` 7.4; `concurrency-and-budgets.md` 9 |
+| Worker processes | 1 (launch cap 10, D-74) | 2 to 3 (after M6) | overview 5.1 |
+| CPU (VPS, shared with Postgres + existing site, D-71) | 2 vCPU (user's existing box, D-71) | 4 to 8 vCPU (only if M6 saturates launch box) | `07-deployment/topology.md` 7.2 |
+| RAM (VPS, shared with Postgres + existing site, D-71) | 8 GB (no local Langfuse D-72; no local Prom/Grafana D-73) | 16 GB (only if M6 saturates launch box) | see 5.3 and `07-deployment/topology.md` 7.2 |
+| Collection size (7-day TTL) | about 1.5k articles, 45k chunks | about 5k articles, 150k chunks (~1.15 GB `halfvec(1536)` + HNSW, D-78) | `persistence-and-recovery.md` 8; `embeddings-benchmark-plan.md` 4 |
 
 ```mermaid
 flowchart LR
@@ -166,24 +166,24 @@ flowchart LR
   W -->|"cap 10: ~90 req/min OK"| L["LLM provider limits<br/>check tier per preset"]
   W -->|"cap 50: ~450 req/min needed<br/>-> ~33 runs/min effective"| Q["'Waiting for Wikipedia'<br/>Tavily for searches (D-63)"]
   Q --> L
-  L --> D["Postgres<br/>77 to 120 connections"]
+  L --> D["Postgres<br/>59 to 134 connections"]
 ```
 
 Conclusion: **at cap 10 the service is comfortable on every resource except OpenAI Build tier TPM and the Gemini Tier 1 spend-rate limit (both only at sustained full load). At cap 50 the Wikimedia limiter is the binding constraint** (33 to 50 effective runs/min), and raising the cap beyond about 25 buys queue position changes but little throughput until Wikimedia limits rise (authenticated access, D-40).
 
-### 5.3 VPS sizing (reconciled with `07-deployment/topology.md` 7.2)
+### 5.3 VPS sizing (reconciled with `07-deployment/topology.md` 7.2, D-71..D-74)
 
-Langfuse's official Docker Compose guide requires substantially more RAM (ClickHouse + web + worker + Redis + MinIO + its own Postgres) than the initial 2 to 4 GB assumption in ADR-008. Sizing below matches `07-deployment/topology.md` 7.2-7.3 (plus optional Prometheus/Grafana ~600 MB if co-located):
+D-71 fixes the launch production box to the user's existing **2 vCPU / 8 GB RAM** VPS shared with the existing site and Postgres. Because tracing uses **Langfuse Cloud (free tier)** (D-72) and **Prometheus/Grafana do not run on the VPS** (D-73), nothing heavy runs on the box and the I/O-bound app fits cleanly alongside Postgres and `halfvec(1536)` HNSW (D-78):
 
-| Component | Cap 10 | Cap 50 |
+| Component | Launch cap 10 (2 vCPU / 8 GB VPS, D-71, D-74) | Future cap 50 (gated by M6, D-74) |
 |---|---|---|
-| api (1 / 2 replicas) | 1.0 vCPU, 768 MB | 2.0 vCPU, 1.5 GB |
-| worker (1 / 2-3 replicas) | 2.0 vCPU, 2 GB | 4.0-6.0 vCPU, 5-7.5 GB |
-| Existing Postgres (app share: `shared_buffers` + HNSW page cache) | 1-2 vCPU, 3-4 GB | 2-4 vCPU, 6-8 GB |
-| Langfuse stack (web, worker, ClickHouse, Redis, MinIO, Langfuse Postgres) | 2.5 vCPU, 6 GB | 4.5 vCPU, 8.5 GB |
-| Prometheus + Grafana (optional on-box) | 0.2 vCPU, 600 MB | 0.3 vCPU, 800 MB |
-| OS, Docker, user's existing site | 0.5 vCPU, 1.5 GB | 1.0 vCPU, 2 GB |
-| **Recommended VPS** | **8 vCPU, 16 GB RAM (24 GB preferred), 160 GB SSD** | **12-16 vCPU, 32 GB RAM, 320 GB SSD** (or move Langfuse off-box and use 8 vCPU / 24 GB) |
+| `api` (1 / 2 replicas) | 0.75 vCPU, 512 MB | 2.0 vCPU, 1.5 GB |
+| `worker` (1 / 2 replicas) | 1.25 vCPU, 1.5 GB | 4.0 vCPU, 4.0 GB |
+| Existing Postgres (app share: `shared_buffers` + `halfvec` HNSW page cache) | 2.5–3.0 GB | 4–6 GB |
+| Langfuse tracing | 0 (Langfuse Cloud free tier, D-72) | 0 (Langfuse Cloud) |
+| Prometheus + Grafana | 0 (not on VPS; leader Postgres alerts, D-73) | 0 (optional remote scraper) |
+| OS, Docker, user's existing site | 2.0–3.0 GB | 2–3 GB |
+| **Production VPS** | **2 vCPU, 8 GB RAM** (existing box, D-71; add 2–4 GB swap safety net) | **4–8 vCPU, 16 GB RAM** (only if M6 load test saturates launch box) |
 
 ## 6. Measurement plan
 
@@ -206,19 +206,10 @@ Langfuse's official Docker Compose guide requires substantially more RAM (ClickH
 ## Decisions needed
 
 1. **What latency targets go into the provisional dashboards before the eval baseline (D-42)?**
-   - (a) Section 4 targets (fast p50 15 s / p95 35 s; detailed p50 45 s / p95 100 s), labelled provisional, alerting only on gross breaches (2x).
-   - (b) No targets at all until M2.
-   - (c) Tighter targets (detailed p95 60 s) to push for small models.
-   - **Recommendation: (a).** Dashboards need reference lines; alerting at 2x catches broken runs without pretending to be an SLO.
+   - **Resolved: (a), D-78.** Section 4 targets (fast p50 15 s / p95 35 s; detailed p50 45 s / p95 100 s), labelled provisional, alerting only on gross breaches (2x).
 
 2. **What launch VPS size (reconciled with `07-deployment/topology.md` Decision 2)?**
-   - (a) 8 vCPU / 16 GB RAM (24 GB preferred) / 160 GB SSD for cap 10 with Langfuse on the same box; upgrade to 12-16 vCPU / 32 GB (or move Langfuse off-box) before cap 50.
-   - (b) 4 vCPU / 8 GB RAM for cap 10 with Langfuse moved to a separate host or disabled.
-   - (c) 12-16 vCPU / 32 GB from day one.
-   - **Recommendation: (a).** Langfuse (especially ClickHouse) needs ~6 GB RAM with hard limits (`07-deployment/topology.md` 7.2); 8 GB total would starve Postgres's HNSW page cache.
+   - **Resolved: D-71, D-72, D-73 (overrides option (a)).** Launch runs on the user's existing **2 vCPU / 8 GB RAM** shared VPS, with Langfuse Cloud free tier (D-72) and no local Prometheus/Grafana on the VPS (D-73).
 
 3. **When may the operator raise `GLOBAL_MAX_ACTIVE_RUNS` above 10?**
-   - (a) Only after M6 passes and the provider tier for every model in both presets supports the cap-50 row of section 5.2.
-   - (b) Whenever queue wait p95 exceeds 2 minutes.
-   - (c) Fixed schedule (cap 25 after 2 weeks).
-   - **Recommendation: (a).** Raising the cap without provider headroom converts queueing into 429s and fallbacks (D-68), which cost more and are less predictable.
+   - **Resolved: (a), D-74, D-78.** Launches at `GLOBAL_MAX_ACTIVE_RUNS=10`; raise only after M6 load test passes on the real box and provider tiers support the higher concurrency.

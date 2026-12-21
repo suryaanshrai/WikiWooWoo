@@ -1,34 +1,35 @@
-# ADR-008: Self-hosted Langfuse tracing
+# ADR-008: Langfuse tracing (Langfuse Cloud, overriding self-hosted D-37)
 
-Status: Accepted (D-37). Date: 2026-12-21. Requirements: OBS-2, OBS-3, MU-1.
+Status: Accepted, amended by D-72 (overrides D-37 self-hosting). Date: 2026-12-21. Requirements: OBS-2, OBS-3, MU-1, SEC-4.
 
 ## Context
 
-Traces contain user questions and article passages. The user wants them to stay on their own infrastructure (D-37).
+The service needs LLM and tool-call tracing viewable by the operator (OBS-3). D-37 originally called for self-hosted Langfuse, but self-hosted Langfuse v3 (web, worker, ClickHouse, Redis/Valkey, MinIO, Postgres) needs ~4 vCPU / 16 GB RAM and does not fit the production 2 vCPU / 8 GB RAM VPS (D-71). D-72 therefore switches tracing to **Langfuse Cloud (free tier)** while keeping the same SDK and requiring pre-export redaction (SEC-4).
 
 ## Decision
 
-Run Langfuse (web, worker, ClickHouse, Redis/Valkey, MinIO, its own Postgres database) in the same Docker Compose project. Workers attach the Langfuse LangChain `CallbackHandler` with `trace id = run_id`, `session id = chat_id`, `user id = user_id`, tags for mode, preset id, answering model (after fallback, D-68) and `flow_version`. Langfuse is reachable only by the operator (not on the public subdomain). Token counts and costs for budgets come from our own `llm_usage` table, not from Langfuse.
+Send traces asynchronously to **Langfuse Cloud (free tier)** using `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, and `LANGFUSE_SECRET_KEY` (D-72). Do not run Langfuse containers, ClickHouse, Redis/Valkey, MinIO, or a Langfuse Postgres database on the VPS. Workers attach the Langfuse LangChain `CallbackHandler` with `trace id = run_id`, `session id = chat_id`, `user id = user_id` (opaque UUID only — never email), tags for mode, preset id, answering model (after fallback, D-68) and `flow_version`. Token counts and costs for budgets come from our own `llm_usage` table, not from Langfuse.
 
 ## Consequences
 
-- No user content leaves the VPS for tracing.
-- Five more containers and roughly 2 to 4 GB RAM (sized in `07-deployment/`).
+- Zero extra containers or RAM on the 2 vCPU / 8 GB VPS (D-71, D-72).
+- Questions and retrieved Wikipedia passages leave the VPS to Langfuse Cloud; a mandatory masking/redaction hook strips user emails, personal API tokens, bearer/refresh tokens, and secrets before export (SEC-4, D-72).
 - Tracing failures must never fail runs: the SDK batches asynchronously and drops on error.
-- Masking function strips tokens and secrets from traces (SEC-4).
+- Free-tier ingestion volume is watched; sampling or filtering can be enabled if needed without changing app code.
 
 ## Alternatives
 
 | Option | Why not |
 |---|---|
-| LangSmith Cloud | Questions and passages leave the server |
+| Self-hosted Langfuse on the VPS (original D-37) | Needs ~4 vCPU / 16 GB RAM; does not fit the 2 vCPU / 8 GB VPS (D-71, D-72) |
+| LangSmith Cloud | Langfuse keeps the open SDK and clean migration path back to self-hosted later |
 | OpenTelemetry to an existing collector | No LLM-specific views |
 | Logs only | Weak OBS-3 |
 
 ## Open questions
 
-1. Does Langfuse share the app's Postgres server or run its own Postgres container?
+None. (The earlier question on Langfuse's own Postgres container is void under D-72.)
 
 ## Decisions needed
 
-None. This ADR records a decision already in the decisions log.
+None. Amended and resolved by D-72.

@@ -283,9 +283,14 @@ CREATE TABLE llm_usage (
   state         text NOT NULL CHECK (state IN ('reserved','settled','abandoned')),
   reserved_usd  numeric(12,6) NOT NULL,
   cost_usd      numeric(12,6),
-  input_tokens  int, output_tokens int, cached_tokens int,
-  latency_ms    int,
-  trace_id      text,              -- Langfuse observation id (OBS-3)
+  input_tokens       int,
+  cache_read_tokens  int,
+  cache_write_tokens int,
+  output_tokens      int,
+  reasoning_tokens   int,
+  pricing_version    text,         -- pricing snapshot id (D-78 / 05-performance/cost-guardrails.md)
+  latency_ms         int,
+  trace_id           text,         -- Langfuse Cloud observation id (OBS-3, D-72)
   created_at    timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (run_id, call_key)
 );
@@ -355,13 +360,13 @@ CREATE TABLE chunks (
   context_prefix text NOT NULL,                   -- 'Title > Section > Subsection'
   text          text NOT NULL,                    -- 300-450 tokens, max 512 (D-32)
   token_count   smallint NOT NULL,
-  embedding     vector(1536) NOT NULL,            -- one operator-chosen model and dimension for the collection (D-62)
+  embedding     halfvec(1536) NOT NULL,           -- one operator-chosen model and dimension (D-62); halfvec halves HNSW RAM (D-78)
   tsv           tsvector GENERATED ALWAYS AS
                 (to_tsvector('english', context_prefix || ' ' || text)) STORED,
   expires_at    timestamptz NOT NULL,             -- copy of articles.expires_at for filtering in one table
   UNIQUE (page_id, rev_id, ordinal)
 );
-CREATE INDEX chunks_hnsw ON chunks USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX chunks_hnsw ON chunks USING hnsw (embedding halfvec_cosine_ops);
 CREATE INDEX chunks_fts  ON chunks USING gin (tsv);
 CREATE INDEX chunks_exp  ON chunks (expires_at);
 ```
@@ -692,14 +697,14 @@ Owned by `07-deployment/`; architecture facts that shape it:
 
 | Fact | Consequence |
 |---|---|
-| Everything durable is in one Postgres database (plus Langfuse's own stores) | One backup covers the app; Langfuse (ClickHouse, MinIO) is separate and optional to back up |
+| Everything durable is in one Postgres database (tracing is external on Langfuse Cloud, D-72) | One backup covers the entire app; no local ClickHouse, MinIO, or Langfuse DB to back up |
 | The collection is bounded by the 7-day TTL (D-51) | Collection size stays roughly "one week of distinct articles"; it is also re-creatable from Wikipedia, so it could be excluded from backups (`pg_dump --exclude-table-data`) to shrink them |
 | Checkpoints are bulky and short-lived (30 days) | Excluding them from logical backups is acceptable; a restored run without a checkpoint restarts from input (5.2 step 5) |
 | History, identity and results are the irreplaceable data | Must be in every backup |
 | Restore to an earlier point | Runs `running` at backup time have stale leases and are re-queued automatically; some notifications may be re-sent (at-least-once); Wikipedia work after the restore point is simply redone |
 | Tokens in the backup | Only hashes (refresh, personal, verification, reset); `password_hash` is argon2id. Backups still contain email addresses and questions (personal data): encrypt at rest |
 
-Rough sizes (estimates): a chunk is about 1.6 KB text + 6.2 KB embedding (`4 x 1536 + 8` bytes, [pgvector](https://github.com/pgvector/pgvector)) + about the same again in the HNSW index; an article of 30 chunks is about 0.5 MB with indexes, plus 0.1 to 0.4 MB gzipped raw HTML. 5,000 live articles (one busy week) is about 3 to 4 GB. Run history is small by comparison (tens of KB per run, mostly `run_events` and `run_evidence`).
+Rough sizes (estimates): with `halfvec(1536)` (D-78), a chunk is about 1.6 KB text + 3.1 KB embedding (`2 x 1536 + 8` bytes, [pgvector](https://github.com/pgvector/pgvector)) + roughly 1.15 GB HNSW index at 150k chunks (halved vs `vector(1536)`); an article of 30 chunks is about 0.3 MB with indexes, plus 0.1 to 0.4 MB gzipped raw HTML. 5,000 live articles (one busy week) is about 2 to 2.5 GB. Run history is small by comparison (tens of KB per run, mostly `run_events` and `run_evidence`).
 
 ## Open questions
 

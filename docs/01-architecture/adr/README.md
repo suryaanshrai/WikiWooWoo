@@ -11,7 +11,7 @@ Format: context, decision, consequences, alternatives, status. Status values: Pr
 | [ADR-005](ADR-005-budget-and-cost-ledger.md) | Budget and cost ledger reserved before every external call | Accepted | NFR-3, D-34, D-41, D-45 |
 | [ADR-006](ADR-006-sse-run-events.md) | SSE from an idempotent `run_events` table, fanned out with LISTEN/NOTIFY | Accepted | FR-5, D-39, D-45 |
 | [ADR-007](ADR-007-notification-outbox.md) | Notification and email outbox | Accepted | FR-6, FR-9, FR-10, REL-4, D-12 |
-| [ADR-008](ADR-008-langfuse-self-hosted.md) | Self-hosted Langfuse tracing | Accepted | OBS-3, D-37 |
+| [ADR-008](ADR-008-langfuse-self-hosted.md) | Langfuse Cloud tracing (overrides self-hosted D-37) | Accepted (amended D-72) | OBS-3, D-37, D-72 |
 | [ADR-009](ADR-009-process-model.md) | api and worker processes with an elected maintenance leader | Accepted (D-70) | REL-2, OPS-1 |
 | [ADR-010](ADR-010-ingestion-claim-lease.md) | Ingestion dedupe with a claim row and lease | Accepted (D-70) | NFR-2 |
 | [ADR-011](ADR-011-index-ttl-and-snapshots.md) | 7-day index TTL with evidence and citation snapshots | Accepted | FR-20, D-51, D-52 |
@@ -26,4 +26,4 @@ None.
 
 ## Decisions needed
 
-None. ADR-004, 009, 010 and 012 were confirmed at checkpoint 2 (D-70). Remaining open items: `../concurrency-and-budgets.md` Decisions needed 1 (Tavily candidates, ADR-014) and 2 (fallback duration, ADR-015).
+None. ADR-004, 009, 010 and 012 were confirmed at checkpoint 2 (D-70); ADR-008 was amended by D-72; ADR-015 fallback duration was resolved by D-78 (`concurrency-and-budgets.md` Decisions needed 2). Remaining open item: `../concurrency-and-budgets.md` Decisions needed 1 (Tavily candidates, ADR-014).

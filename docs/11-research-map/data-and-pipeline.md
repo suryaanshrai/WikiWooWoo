@@ -273,7 +273,7 @@ Node clicks for questions, chats and claims reuse existing run and chat endpoint
 
 ## 9. Observability
 
-`llm_usage` rows with `map_id` (OBS-2); Langfuse trace per job tagged `user_id`, `map_id`, scope (OBS-3); metrics: map jobs by outcome, duration per step, topics linked per job by resolution, cost per job; structured logs with `user_id` and `map_id`, never question text (OBS-1).
+`llm_usage` rows with `map_id` (OBS-2); Langfuse Cloud trace per job tagged with opaque `user_id` UUID, `map_id`, scope, with user emails and tokens redacted before export (OBS-3, D-72, SEC-4); metrics: map jobs by outcome, duration per step, topics linked per job by resolution, cost per job; structured logs with `user_id` and `map_id`, never question text (OBS-1).
 
 ## Open questions
 
@@ -285,21 +285,10 @@ Node clicks for questions, chats and claims reuse existing run and chat endpoint
 ## Decisions needed
 
 1. **How are topics canonicalised?**
-   - (a) Wikipedia title lookup in the map job: cited-article match, exact titles with redirects, then a capped strict search.
-   - (b) The same lookup at run finalize for every run.
-   - (c) Embedding similarity between labels, no Wikipedia ids.
-   - (d) An LLM merge pass over the topic list.
-   - **Recommendation: (a).** Canonical page ids merge synonyms through redirects, link topics to article nodes, and cost Wikipedia requests only for users who open maps.
+   - **Resolved: (a), D-78.** Wikipedia title lookup in the map job: cited-article match, batched exact titles with redirects, then a capped strict search.
 2. **Which model tier writes the insights?**
-   - (a) Small tier of the operator preset (`map_insights` stage), evals may upgrade.
-   - (b) Mid tier from the start.
-   - **Recommendation: (a).** About USD 0.003 per all-chats generation versus about USD 0.06; the task is short, structured summarisation with code-validated refs.
+   - **Resolved: (a), D-78.** Small tier of the operator preset (`map_insights` stage), evals (`EM-2`) may upgrade to mid tier.
 3. **Where is map LLM spend recorded?**
-   - (a) In `llm_usage` with nullable `run_id` plus `map_id` (exactly one set).
-   - (b) A separate `map_usage` table.
-   - **Recommendation: (a).** One ledger keeps the daily spend cap (D-55), reservations (ADR-005) and cost reports in one place.
+   - **Resolved: (a), D-78.** In `llm_usage` with nullable `run_id` plus `map_id` (exactly one set).
 4. **What caps apply to insight generation?**
-   - (a) 10 generations per user per day, 1 active job per user, 2 global, USD 0.10 per job, inside the global daily spend cap.
-   - (b) No per-user quota; only the global daily spend cap.
-   - (c) Insights only for chats, no all-chats summary, until usage is known.
-   - **Recommendation: (a).** Cheap enough to be generous, but bounded against scripted abuse of an open-registration service (D-55).
+   - **Resolved: (a), D-78.** 10 generations per user per day, 1 active job per user, 2 global, USD 0.10 per job, inside the global daily spend cap.

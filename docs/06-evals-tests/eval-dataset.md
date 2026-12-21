@@ -72,4 +72,4 @@ System-behaviour suites (duplicate, concurrency, isolation, resume, inactivity, 
 
 ## Decisions needed
 
-1. Verification pass: A) Claude verifies all 57 against live Wikipedia in one agy (Gemini) run before first baseline (recommended) B) verify only the 20 calibration cases.
+1. Verification pass: **Resolved: (A), D-78.** Verify all 57 cases against live Wikipedia in one agy (Gemini) run before first baseline.

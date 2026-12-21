@@ -39,8 +39,8 @@ Exact minor/patch versions must be verified and locked in `pnpm-lock.yaml` at im
 
 ## 2. CSP, theme, and safe content rendering
 
-### 2.1 Strict CSP compatibility (`07-deployment/reverse-proxy.md` 7)
-The reverse proxy / FastAPI serves `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'`.
+### 2.1 Strict CSP compatibility (`07-deployment/reverse-proxy.md` 7, D-76)
+FastAPI serves `default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; worker-src 'self'; frame-ancestors 'none'` (allowing Cloudflare Turnstile on `/register` and `/forgot-password` per D-76).
 
 Confirmations required by `reverse-proxy.md` line 191:
 - **Static CSS only:** Tailwind v4 compiles into hashed `/assets/*.css`. No CSS-in-JS runtime, no inline `<style>` tags.
@@ -240,15 +240,7 @@ Requires HTTPS in production (provided by the existing reverse proxy on the subd
 ## Decisions needed
 
 1. **Client-side router: React Router v7 (library mode) or TanStack Router?**
-   - (a) React Router v7 in library mode (`react-router`) + a small Zod helper for `/map` query params.
-   - (b) TanStack Router (`@tanstack/react-router`) with Vite route-tree plugin and compile-time typed search params.
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | Simple setup, zero codegen, universally familiar, small footprint | Search-param parsing is manual (easily covered by one Zod helper) |
-   | (b) | End-to-end typed params/search across `/chats/:chatId` and `/map` | Extra Vite codegen plugin and steeper onboarding |
-   - **Recommendation: (a).** The app has fewer than 10 routes; React Router v7 library mode keeps tooling lean while Zod gives runtime validation on `/map` URL filters.
+   - **Resolved: (a), D-78.** React Router v7 in library mode (`react-router`) + a small Zod helper for `/map` query params.
 
 2. **When should OS notifications fire when permission is `granted`?**
-   - (a) Only when the WikiWooWoo tab is hidden (`document.visibilityState === 'hidden'`); when visible, show the in-app toast only (plus a toggle in Settings for "Always").
-   - (b) Always fire both the in-app toast and the OS notification, even when the user is looking right at the tab.
-   - **Recommendation: (a).** Prevents double-alerting a user actively watching the live timeline while still alerting them immediately if they switched tabs or apps.
+   - **Resolved: (a), D-78.** Only when the WikiWooWoo tab is hidden (`document.visibilityState === 'hidden'`); when visible, show the in-app toast only (plus a Settings toggle for "Always").

@@ -2,7 +2,7 @@
 
 Read slices with offset = L-number.
 
-## `accessibility.md` (239 lines)
+## `accessibility.md` (231 lines)
 - L9 Target standard
 - L29 1. Keyboard navigation and shortcut map (`direction.md` 5)
   - L31 1.1 Landmarks and skip links (SC 2.4.1)
@@ -29,7 +29,7 @@ Read slices with offset = L-number.
 - L220 Open questions
 - L225 Decisions needed
 
-## `components.md` (335 lines)
+## `components.md` (323 lines)
 - L9 1. Shared component rules
 - L20 2. Anatomy of a RunBlock
 - L41 3. Component specifications
@@ -51,7 +51,7 @@ Read slices with offset = L-number.
 - L311 Open questions
 - L317 Decisions needed
 
-## `direction.md` (117 lines)
+## `direction.md` (110 lines)
 - L9 1. What we are designing
 - L17 2. Mood in one paragraph
 - L21 3. What "minimal premium" means here, concretely
@@ -63,7 +63,7 @@ Read slices with offset = L-number.
 - L95 Open questions
 - L101 Decisions needed
 
-## `motion.md` (208 lines)
+## `motion.md` (198 lines)
 - L9 1. Motion principles
 - L23 2. Duration, easing, and spring tokens
   - L27 2.1 Duration scale
@@ -87,7 +87,7 @@ Read slices with offset = L-number.
 - L187 Open questions
 - L192 Decisions needed
 
-## `screens.md` (481 lines)
+## `screens.md` (474 lines)
 - L11 1. Global shell anatomy (`>=1280 px`)
 - L39 2. Chat screen — Idle / empty state (`/` or new chat)
 - L69 3. Chat screen — Streaming & wait states (`/chats/:chatId`)
@@ -105,11 +105,11 @@ Read slices with offset = L-number.
 - L334 9. Responsive behaviour across breakpoints (`tokens.md` 8)
   - L344 9.1 Mobile Chat answered (`375 px`) & Mobile Map List (`375 px`)
 - L378 10. Auth screens (`/login`, `/register`, `/verify`, `/forgot-password`, `/reset-password`, D-54)
-- L409 11. Settings screen (`/settings`, D-54, D-58, FR-1, FR-9, FR-18)
-- L462 Open questions
-- L467 Decisions needed
+- L410 11. Settings screen (`/settings`, D-54, D-58, FR-1, FR-9, FR-18)
+- L463 Open questions
+- L468 Decisions needed
 
-## `tokens.md` (279 lines)
+## `tokens.md` (266 lines)
 - L7 1. Font choices and licences
 - L19 2. Type scale
 - L43 3. Colour system

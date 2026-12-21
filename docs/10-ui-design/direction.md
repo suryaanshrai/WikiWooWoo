@@ -101,17 +101,10 @@ Collected from the impeccable craft floor, the frontend-design skill's list of g
 ## Decisions needed
 
 1. **What is the signature move?**
-   - (a) The evidence trace: one marker-yellow highlight linking claim, passage, source card, timeline step and map node.
-   - (b) A distinctive live timeline (for example a growing vertical rail with animated connectors).
-   - (c) No signature move; pure neutral polish.
-   - **Recommendation: (a).** It is specific to a citation-first research tool and it speeds up the main verification task (FR-4). (b) adds motion without adding meaning; (c) reads as the category default.
+   - **Resolved: (a), D-77.** The evidence trace: one marker-yellow highlight linking claim, passage popover, source card, timeline step, and map claim node.
 
 2. **How strictly do we enforce the anti-slop list?**
-   - (a) Binding: a design or code review rejects violations.
-   - (b) Advisory: guidelines only.
-   - **Recommendation: (a).** The list is short and each item has a functional reason; advisory lists erode fast.
+   - **Resolved: (a), D-78.** Binding: a design or code review rejects violations.
 
 3. **Which product mode governs trade-offs when they conflict (density vs expression)?**
-   - (a) Operate first everywhere, with the answer as a Read surface.
-   - (b) Treat the auth and empty states as small Persuade surfaces with more expression.
-   - **Recommendation: (a), with a small allowance for (b) on the empty chat state only.** Users arrive to work; the empty state is the one place a little more type scale is allowed.
+   - **Resolved: (a), D-78.** Operate first everywhere, with the answer as a Read surface (small allowance for larger type on the empty chat state only).

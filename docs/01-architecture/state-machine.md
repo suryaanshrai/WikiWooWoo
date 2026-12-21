@@ -181,7 +181,7 @@ stateDiagram-v2
 | `pending_browser` | `delivered_browser` | api (ACK) | ACK from a session of the same user; `WHERE status = 'pending_browser'` |
 | `pending_browser` | `pending_email` | notifier | `browser_deadline_at < now()` |
 | `pending_email`, `pending_retry` | `sending` | notifier | `FOR UPDATE SKIP LOCKED`, `next_attempt_at <= now()`, lease 60 s |
-| `sending` | `delivered_email` / `pending_retry` / `failed` | notifier | Backoff 1 min, 5 min, 30 min, 2 h, 6 h |
+| `sending` | `delivered_email` / `pending_retry` / `failed` | notifier | 5 total attempts: attempt 1 immediate at 30 s deadline, then 4 retries at `+1 min, +5 min, +30 min, +6 h` (D-78 / `02-backend/notifications.md`) |
 
 Late ACK after `pending_email` or later: record `acked_at`; if still `pending_email` (email not yet sent) the ACK wins and sets `delivered_browser`; otherwise status is unchanged. The UI shows "Delivered in browser", "Emailed", "Email retrying (attempt n of 5)" or "Email failed", and the run result is always available regardless (FR-6).
 

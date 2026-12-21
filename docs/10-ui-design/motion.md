@@ -192,17 +192,7 @@ Non-negotiable across every component (`accessibility.md` 6, WCAG 2.3.3):
 ## Decisions needed
 
 1. **Collapsible step expansion technique.**
-   - (a) CSS Grid `grid-template-rows: 0fr -> 1fr` + inner `opacity`/`translateY` transition (`220 ms`).
-   - (b) Instant disclosure (`<details>` / Radix Collapsible with `opacity`-only fade, no height animation).
-   - (c) `motion` `layout` FLIP animation on the RunBlock container.
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | Smooth, lightweight, works natively with Radix `data-state="open"`, zero JS measurement | Slightly triggers layout on sibling rows during the 220 ms frame window |
-   | (b) | Zero layout cost ever; fastest feel | Abrupt jump on tall detail lists; feels less refined than Linear/Raycast references |
-   | (c) | True FLIP transform-only | Can distort child text aspect ratios unless every child opts into `layout`, fragile with streaming rows |
-   - **Recommendation: (a)** for routine steps, falling back to instant disclosure under `prefers-reduced-motion`.
+   - **Resolved: (a), D-78.** CSS Grid `grid-template-rows: 0fr -> 1fr` + inner `opacity`/`translateY` transition (`220 ms`), instant under `prefers-reduced-motion`.
 
 2. **View Transitions API in v1.**
-   - (a) Progressive enhancement for chat switching and Graph/List toggle only, guarded by feature detection and `prefers-reduced-motion`.
-   - (b) Skip View Transitions in v1; use simple `motion` opacity transitions on route outlets.
-   - **Recommendation: (a).** It is ~10 lines of code, degrades transparently to instant navigation on unsupported browsers, and avoids mounting duplicate React trees during chat switches.
+   - **Resolved: (a), D-78.** Progressive enhancement for chat switching and Graph/List toggle only, guarded by feature detection and `prefers-reduced-motion`.

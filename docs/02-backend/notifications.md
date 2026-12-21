@@ -222,17 +222,10 @@ All emails are rendered from checked-in Jinja2 templates (autoescape enabled for
 ## Decisions needed
 
 1. **Exact SMTP retry schedule for 5 total attempts (reconciling `state-machine.md` 5's five backoff numbers `1m, 5m, 30m, 2h, 6h` with `attempts = 5`):**
-   - (a) 5 total attempts: attempt 1 immediate (at 30 s deadline), then 4 retries at `+1m`, `+5m`, `+30m`, `+6h` (covers brief blips and a 6-hour relay outage; matches UI "attempt n of 5").
-   - (b) 6 total attempts: attempt 1 immediate, then all 5 retries (`+1m`, `+5m`, `+30m`, `+2h`, `+6h`).
-   - (c) 5 total attempts: attempt 1 immediate, then 4 retries at `+1m`, `+5m`, `+30m`, `+2h` (drops `+6h`).
-   - **Recommendation: (a).** Keeps the 5-attempt cap and UI copy consistent while still surviving a multi-hour SMTP outage via the 6-hour final retry.
+   - **Resolved: (a), D-78.** 5 total attempts: attempt 1 immediate (at 30 s deadline), then 4 retries at `+1m`, `+5m`, `+30m`, `+6h`.
 
 2. **Should `run_finished` fallback emails include the 2-sentence answer summary in the email body, or only the question preview + link back to the web app?**
-   - (a) Question preview (<=140 chars) + 2-sentence answer summary + deep link (most useful to a user reading on mobile).
-   - (b) Question preview + status + deep link only (minimizes research content sent over third-party SMTP / unencrypted email at rest).
-   - **Recommendation: (a)** for standard usability, with an operator flag `EMAIL_INCLUDE_ANSWER_SUMMARY=true|false` (default `true`) so privacy-strict deployments can switch to (b) without code changes.
+   - **Resolved: (a), D-78.** Include question preview (<=140 chars) + 2-sentence answer summary + deep link, behind operator flag `EMAIL_INCLUDE_ANSWER_SUMMARY=true` (default `true`).
 
 3. **Python SMTP client library:**
-   - (a) `aiosmtplib` (pure asyncio, TLS/STARTTLS, clean timeouts, actively maintained).
-   - (b) stdlib `smtplib` wrapped in `asyncio.to_thread`.
-   - **Recommendation: (a).** Native async timeouts and connection handling without tying up worker threads during slow SMTP handshakes (`re-check at implementation` for latest `aiosmtplib` 3.x/4.x version).
+   - **Resolved: (a), D-78.** `aiosmtplib`.

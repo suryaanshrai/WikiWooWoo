@@ -8,7 +8,7 @@ The service needs durable runs, events, budgets, checkpoints, a vector collectio
 
 ## Decision
 
-One Postgres database (16+, pgvector, citext) holds: identity and tokens, chats, runs, `run_events`, budget and cost ledgers, LangGraph checkpoints (`AsyncPostgresSaver`), articles, sections, chunks with `vector` and `tsvector` columns, evidence and citation snapshots, research-map tables, notifications and the email outbox, the run queue, the Wikipedia limiter, rate counters and service flags. No Redis or broker for the app. Langfuse keeps its own stores (ADR-008).
+One Postgres database (16+, pgvector, citext) holds: identity and tokens, chats, runs, `run_events`, budget and cost ledgers, LangGraph checkpoints (`AsyncPostgresSaver`), articles, sections, chunks with `halfvec` (D-78) and `tsvector` columns, evidence and citation snapshots, research-map tables, notifications and the email outbox, the run queue, the Wikipedia limiter, rate counters and service flags. No Redis or broker for the app. Tracing goes to Langfuse Cloud with no local tracing stores on the VPS (ADR-008, D-72).
 
 ## Consequences
 

@@ -144,23 +144,11 @@ flowchart TB
 ## Open questions
 
 1. Does `@react-sigma/core` support Sigma.js v4 cleanly at implementation time, or should we write our own ~60-line `SigmaCanvas` wrapper directly on `sigma` + `graphology`? (Default plan: thin direct wrapper unless `@react-sigma/core` explicitly supports v4 and React 19.)
-2. Will `10-ui-design/components.md` specify a `Cmd/Ctrl+K` command palette in v1 (`direction.md` 5 mentions it as a decision)? If yes, we include shadcn's `Command` (`cmdk`).
-3. Does the chosen version of `shadcn/ui` at implementation default to Radix UI or Base UI? Both are accessible and MIT; check compatibility with React 19 and our CSP rules.
 
 ## Decisions needed
 
 1. **Active-stage activity indicator: CSS pulsing dot (`direction.md`) or `libraries.dev` Thinking Orbs (D-15)?**
-   - (a) Quiet CSS pulsing dot (accent/neutral) next to the live stage headline, matching `10-ui-design/direction.md` anti-slop #14.
-   - (b) `thinking-orbs` (`libraries.dev/orbs`) constrained to a single 16 px monochrome/accent slot next to the live headline, mapping orb states to run phases (`analyzing`, `searching`, `reading`, `writing`), static under `prefers-reduced-motion`.
-   - (c) Subtle rotating lucide icon per phase (`Search`, `BookOpen`, `CheckCircle`).
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | Zero extra dependency; 100% consistent with `direction.md`; calm | Less visually distinctive than a phase-specific glyph |
-   | (b) | Distinct, alive feel (D-16); uses a library the user flagged (D-15) | Extra dependency; needs palette restraint and reduced-motion verification |
-   | (c) | Uses existing icon set; conveys phase clearly | Spinning icons can read as generic spinners |
-   - **Recommendation: (a)** to stay strictly aligned with `10-ui-design/direction.md`; **(b)** is a clean, isolated single-component swap if the user wants the orb look.
+   - **Resolved: (a), D-78.** Quiet CSS pulsing dot next to the live stage headline (matches `10-ui-design/direction.md` anti-slop #14).
 
 2. **shadcn/ui headless primitive layer: Radix UI or Base UI?**
-   - (a) Radix UI (`@radix-ui/react-*`), the mature shadcn default.
-   - (b) Base UI (`@base-ui-components/react`), newer unstyled primitives by the MUI/Floating UI authors.
-   - **Recommendation: (a).** Radix UI has the widest community battle-testing, matches `prompt-kit` and `Vercel AI Elements` snippets we borrow from, and works cleanly with Tailwind v4 and React 19 (verify peer deps at install).
+   - **Resolved: (a), D-78.** Radix UI (`@radix-ui/react-*`), including shadcn `Command` (`cmdk`) for the v1 `Ctrl/Cmd+K` palette (D-77).

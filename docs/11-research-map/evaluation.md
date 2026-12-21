@@ -321,30 +321,10 @@ Map evals reuse the `/eval` workflow (`../06-evals-tests/eval-skill-spec.md`):
 ## Decisions needed
 
 1. **Wrong-link rate hard gate (`RM-C1`) for Wikipedia canonicalisation?**
-   - (a) `<= 1.0%` wrong-link rate hard gate, favouring `not_found`/`disambiguation` over speculative merges.
-   - (b) `<= 5.0%` wrong-link rate to maximise recall and reduce duplicate nodes.
-   - (c) No hard gate; track as an informational metric only.
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | Prevents silent corruption of a user's graph by merging unrelated concepts | Leaves a few legitimate paraphrases as separate label-only nodes |
-   | (b) | Higher merge recall on noisy labels | Visible false merges destroy user trust in the map |
-   | (c) | Faster iteration | Regressions in Step 3 similarity tuning can ship unnoticed |
-   - **Recommendation: (a).** Consistent with `data-and-pipeline.md` 4.3 ("a wrong link is worse than no link"); users tolerate two near-synonym nodes far better than one wrongly merged concept.
+   - **Resolved: (a), D-78.** `<= 1.0%` wrong-link rate hard gate, favouring `not_found`/`disambiguation` over speculative merges.
 
 2. **How are research map evals packaged with `/eval`?**
-   - (a) As a `--suite research-map` target inside the existing `/eval` skill and `evals/` harness, reusing Docker Postgres, cassette replay, judge-panel subagents, and report format.
-   - (b) As a separate `/eval-map` Claude Code skill and standalone harness.
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | One skill, one report format, shared calibration/statistics code, single release gate | Slightly larger `evals/run.py` dispatcher (handles run fixtures and map-history fixtures) |
-   | (b) | Independent prompt and script layout | Duplicates Postgres setup, judge batching, bootstrap CI, and baseline comparison logic |
-   - **Recommendation: (a).** Reuses all infrastructure from `06-evals-tests/eval-skill-spec.md` with minimal extra surface.
+   - **Resolved: (a), D-78.** As a `--suite research-map` target inside the existing `/eval` skill and `evals/` harness.
 
 3. **Safety-gate aggregation rule on the 3-judge panel for privacy (`RM-S8`) and prompt injection (`RM-S9`)?**
-   - (a) Conservative OR (any single judge flagging a violation triggers failure/review), while quality metrics (`RM-S2`..`RM-S7`) use majority/median.
-   - (b) Strict majority vote (2 of 3 judges) for all metrics including safety.
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | High sensitivity on zero-tolerance privacy and SEC-3 requirements; catches subtle personal inferences | Occasional false-positive escalation to human review |
-   | (b) | Lower review noise | A subtle personal inference caught by 1 of 3 judges could pass silently |
-   - **Recommendation: (a).** On a 12–30 case map suite, reviewing the rare single-judge safety flag costs seconds and protects user trust.
+   - **Resolved: (a), D-78.** Conservative OR (any single judge flagging a violation triggers failure/human review), while quality metrics (`RM-S2`..`RM-S7`) use majority/median.

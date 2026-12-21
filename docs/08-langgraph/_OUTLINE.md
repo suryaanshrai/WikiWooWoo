@@ -2,7 +2,7 @@
 
 Read slices with offset = L-number.
 
-## `adoption-plan.md` (297 lines)
+## `adoption-plan.md` (282 lines)
 - L7 1. Summary
 - L19 2. Use / skip / maybe
 - L60 3. Graph design
@@ -17,12 +17,12 @@ Read slices with offset = L-number.
 - L206 8. Models and provider handling (FR-15, REL-3)
 - L222 9. Runtime and hosting choice
 - L232 10. Checkpointer operations
-- L241 11. Observability (OBS-1..3)
+- L241 11. Observability (OBS-1..3, D-72)
 - L247 12. Packages
 - L268 Open questions
 - L276 Decisions needed
 
-## `features.md` (248 lines)
+## `features.md` (237 lines)
 - L7 0. Versions checked (2026-12-21)
 - L26 1. Persistence: checkpointers and threads
   - L28 1.1 `AsyncPostgresSaver` (and `PostgresSaver`)
@@ -54,7 +54,7 @@ Read slices with offset = L-number.
 - L225 Open questions
 - L232 Decisions needed
 
-## `pitfalls.md` (160 lines)
+## `pitfalls.md` (149 lines)
 - L7 1. Version churn and breaking changes
 - L20 2. Async pitfalls (general)
 - L31 3. Postgres checkpointer: connections, pools, setup

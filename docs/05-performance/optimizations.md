@@ -15,7 +15,7 @@ Inputs: `budgets-and-slos.md` (cost breakdown, capacity bottlenecks), `embedding
 
 ## 2. Ranked optimization backlog
 
-Ranked by expected impact-to-effort ratio against the actual bottlenecks identified in `budgets-and-slos.md` (LLM research-loop cost, provider TPM/spend-rate caps, Wikimedia 150/min limiter at cap 50, VPS RAM for Postgres HNSW + Langfuse, and tail latency).
+Ranked by expected impact-to-effort ratio against the actual bottlenecks identified in `budgets-and-slos.md` (LLM research-loop cost, provider TPM/spend-rate caps, Wikimedia 150/min limiter at cap 50, VPS RAM for Postgres HNSW on the 8 GB box per D-71, and tail latency).
 
 | Rank | Optimization | Area | Expected gain (est.) | Effort | Risk | Proving metric & gate | When |
 |---|---|---|---|---|---|---|---|
@@ -24,7 +24,7 @@ Ranked by expected impact-to-effort ratio against the actual bottlenecks identif
 | **3** | **Fast-mode step pruning & detailed revision-loop gate (E1, E2, E6)** | Latency, cost | Fast mode: **-1.5 to -4 s** p50 and **-15% cost** if light judge is unnecessary; Detailed: **-15 to -35 s** tail latency if 1 revision loop adds no `Q` gain | Low–Medium (eval + config flag) | Medium (FR-4 compliance on fast mode, D-65) | E1/E2/E6: smallest fast arm with M1 = 100% and `Q` within CI; keep detailed revision loop only if M2 or M5 gain > CI | Pre-launch evals |
 | **4** | **Parallel article fetch (`Send`) + concurrent chunk embedding + threaded HTML parse** | Latency | **-3 to -8 s** on 3-new-article runs (overlap 3 fetches + `asyncio.to_thread` Lexbor parse + 100-chunk embed batches) | Low (core design) | Low (bounded by 3 Wikimedia permits & budget ledger) | Ingestion stage p95 < 6 s for 3 new articles under uncontended limiter (M2/M4) | Vertical slice (M1) |
 | **5** | **Retry-multiplication cap & per-process provider circuit breaker** (`pitfalls.md` 5.4, D-68) | Tail latency (p95), availability | Cuts worst-case stage stall during a provider outage from **~18 min** down to **< 90 s** (inside REL-5 300 s / 900 s) | Low | Low (briefly skips recovering primary for 60 s) | Load test S4: 0% REL-5 timeouts during primary provider outage; fallback latency overhead < 10 s p95 | Before launch (M4) |
-| **6** | **pgvector `halfvec(1536)` + HNSW `ef_search` & `iterative_scan` tuning** | VPS RAM, query p95 | **-50% vector + HNSW RAM** (~1.15 GB vs ~2.3 GB at 150k chunks); keeps HNSW resident in Postgres cache on 16 GB VPS | Low (schema + `SET LOCAL`) | Low (< 1% recall risk, verified offline) | `embeddings-benchmark-plan.md` Stage A: >= 99% Recall@12 retention; 150k-chunk query p95 < 40 ms | Before schema freeze |
+| **6** | **pgvector `halfvec(1536)` + HNSW `ef_search` & `iterative_scan` tuning** | VPS RAM, query p95 | **-50% vector + HNSW RAM** (~1.15 GB vs ~2.3 GB at 150k chunks); keeps HNSW resident in Postgres cache on 8 GB VPS (D-71) | Low (schema + `SET LOCAL`) | Low (< 1% recall risk, verified offline) | `embeddings-benchmark-plan.md` Stage A: >= 99% Recall@12 retention; 150k-chunk query p95 < 40 ms | Before schema freeze |
 | **7** | **Conditional (selective) LLM reranking in detailed mode** (D-33) | Cost, latency | Saves **~1.5–2.5 s** and **USD 0.003–0.009** on clear-winner queries while keeping reranker recall on hard/multi-hop queries | Medium | Low | E3 + follow-up: `Q` within CI of always-rerank; reranker triggered on <= 40% of detailed runs | Post-E3 (if R5 beats R3) |
 | **8** | **Per-stage `max_tokens`, reasoning-effort & passage-count budgeting** | Tail latency, cost, reservation headroom | Cuts hidden reasoning output by **30%–50%** on OpenAI (`reasoning.effort = low`) and Gemini thinking; trims writer latency **-2 to -5 s** | Low (preset params) | Low–Medium (truncating writer below ~1.5k tok hurts coverage) | M2/M3: writer truncation rate < 1%; output tokens/s & reasoning-to-visible ratio in `llm_usage`; `Q` non-regression | After M2 baseline |
 | **9** | **Wikimedia authenticated / higher-limit access (OAuth / API key, D-40) + `TAVILY_FALLBACK_WAIT_SECONDS` tuning** | Peak throughput (cap 50) | Lifts cap-50 bottleneck from **~33 runs/min** (150/min unauth) toward **~75–100 runs/min**; lowers Tavily spend | Medium (external approval + OAuth flow) | Low | Load test M6: `waiting_wikipedia` share < 15% at cap 50; Wikimedia 429 rate < 0.1% | Before raising cap > 10 (M6) |
@@ -65,9 +65,9 @@ Combining three retry layers naively causes runaway waits:
 |---|---|---|
 | Provider SDK `max_retries` | **Explicitly set `max_retries = 1`** on non-writer stages, **`max_retries = 2`** on writer (overrides Gemini default of 6) | Primary attempt + 1 short retry (~2 s backoff): capped by stage call timeout |
 | Stage call timeout (per model in chain) | `analyze`/`decompose`/`judge`: **20–30 s**; `decide`: **45 s**; `write`: **90 s** (tighter than the 120 s ceiling so a fallback still fits) | |
-| Cross-provider fallback chain (`with_fallbacks`, D-68) | Max **3 models** (primary + 2 backups across providers) | If primary times out (45 s) -> backup 1 responds in 3 s -> total **48 s** |
-| Per-process circuit breaker (`concurrency-and-budgets.md` Decision 2) | Trip after **3 consecutive `429`/`5xx`/timeout failures in 60 s**; skip tripped model for **60 s**, then half-open probe | Subsequent runs hit backup in **3 s** instead of waiting 45 s each |
-| LangGraph node `RetryPolicy` | **Disabled (`max_attempts = 1`)** on LLM nodes that already use `with_fallbacks`; allowed (`max_attempts = 2`) only on transient DB/serialization-conflict nodes | Eliminates multiplicative retries completely |
+| Cross-provider fallback chain (`ModelGateway` explicit async loop, D-68, D-78) | Max **3 models** (primary + 2 backups across providers) | If primary times out (45 s) -> backup 1 responds in 3 s -> total **48 s** |
+| Per-process circuit breaker (`concurrency-and-budgets.md` Decision 2, D-78) | Trip after **3 consecutive `429`/`5xx`/timeout failures in 60 s**; skip tripped model for **60 s**, then half-open probe | Subsequent runs hit backup in **3 s** instead of waiting 45 s each |
+| LangGraph node `RetryPolicy` | **Disabled (`max_attempts = 1`)** on LLM nodes handled by `ModelGateway`; allowed (`max_attempts = 2`) only on transient DB/serialization-conflict nodes | Eliminates multiplicative retries completely |
 
 Worst-case total across a 3-model chain if all 3 time out: `3 x 45 s = 135 s` (`decide`) or `3 x 90 s = 270 s` (`write`) — both fail cleanly with `provider_unavailable` before hitting the REL-5 ceiling (300 s fast / 900 s detailed).
 
@@ -94,7 +94,7 @@ Worst-case total across a 3-model chain if all 3 time out: `3 x 45 s = 135 s` (`
 | **Add PgBouncer or Redis for app state/queue** | Violates D-04, D-44, ADR-002; connection budget (59 at cap 10, 134 at cap 50) fits Postgres directly | Only above ~250 connections / > 3 worker replicas |
 | **Relax LangGraph `durability="sync"` to `"async"`** | Violates D-45 and REL-2 (risks losing last step on crash, double-spending or re-running nodes) | Only if profiling proves checkpoint writes are > 10% of active run latency |
 | **Cross-user semantic answer caching** | Risks MU-1 privacy leaks across users, stale answers on recency questions, and broken clarification/chat context | Never share answers across users; collection reuse (FR-12) already shares the safe layer |
-| **Local self-hosted embedding model on VPS CPU** | Competes with Parsoid parsing and Postgres for CPU/RAM on an 8-vCPU VPS; API embeddings cost < USD 0.001–0.005/run (< 1% of cost) | Only if embedding API outage frequency exceeds SLA |
+| **Local self-hosted embedding model on VPS CPU** | Competes with Parsoid parsing and Postgres for CPU/RAM on the 2-vCPU / 8 GB VPS (D-71); API embeddings cost < USD 0.001–0.005/run (< 1% of cost) | Only if embedding API outage frequency exceeds SLA |
 | **Prompt compression (LLMLingua / extractive trimming)** | Risk of dropping dates, negations, or qualifiers inside Wikipedia passages, hurting M2 groundedness | Never compress cited passages; tune chunk size (E7) and passage count instead |
 
 ## Open questions
@@ -105,18 +105,11 @@ Worst-case total across a 3-model chain if all 3 time out: `3 x 45 s = 135 s` (`
 
 ## Decisions needed
 
-1. **Retry policy layering across SDK, `with_fallbacks`, and LangGraph `RetryPolicy` (`pitfalls.md` 5.4)?**
-   - (a) Disable LangGraph node `RetryPolicy` on LLM nodes (`max_attempts = 1`), set explicit SDK `max_retries = 1` (2 for writer), rely on `with_fallbacks` (max 3 models) + per-process 60 s circuit breaker.
-   - (b) Keep SDK `max_retries = 2` everywhere plus node `RetryPolicy(max_attempts=2)` on idempotent LLM nodes.
-   - **Recommendation: (a).** Eliminates retry multiplication (up to 18x–54x worst case) and keeps failover well inside REL-5 active-time limits (300 s fast / 900 s detailed).
+1. **Retry policy layering across SDK, fallback chain, and LangGraph `RetryPolicy` (`pitfalls.md` 5.4)?**
+   - **Resolved: (a), D-78.** Disable LangGraph node `RetryPolicy` on LLM nodes (`max_attempts = 1`), set explicit SDK `max_retries = 1` (2 for writer), rely on the 3-model fallback chain (implemented via explicit async loop in `ModelGateway` per `02-backend/llm-providers.md`, D-78) + per-process 60 s circuit breaker.
 
 2. **Prompt-caching policy on single-shot stages (`analyze`, `write`, `judge`) at launch?**
-   - (a) Enable explicit cache breakpoints only on multi-turn stages (detailed research loop) at launch; add static system-prompt caching on single-shot stages only once traffic exceeds ~15 runs/hour (where 5-min TTL read rate > 50%).
-   - (b) Enable explicit cache breakpoints on all stages from day one.
-   - (c) Rely only on implicit/automatic caching (no explicit cache writes on Anthropic).
-   - **Recommendation: (a).** Avoids paying the 1.25x cache-write surcharge on low-traffic single-shot calls while capturing the full ~25%–35% savings inside the multi-turn research loop.
+   - **Resolved: (a), D-78.** Enable explicit cache breakpoints only on multi-turn stages (detailed research loop) at launch; add static system-prompt caching on single-shot stages only once traffic exceeds ~15 runs/hour.
 
 3. **Order of first three post-baseline optimization experiments?**
-   - (a) Item 1 (small researcher P6/P7) -> Item 3 (fast-mode step pruning E1/E2 + revision-loop gate E6) -> Item 8 (reasoning-effort & `max_tokens` tuning).
-   - (b) Optimize latency first (Item 3 -> Item 8 -> Item 1).
-   - **Recommendation: (a).** Item 1 has the largest single payoff (halving detailed-run cost AND cutting latency/TPM) with zero code changes (preset swap).
+   - **Resolved: (a), D-78.** Item 1 (small researcher P6/P7) -> Item 3 (fast-mode step pruning E1/E2 + revision-loop gate E6) -> Item 8 (reasoning-effort & `max_tokens` tuning).

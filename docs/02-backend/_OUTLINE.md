@@ -2,7 +2,7 @@
 
 Read slices with offset = L-number.
 
-## `agent-and-tools.md` (412 lines)
+## `agent-and-tools.md` (406 lines)
 - L9 1. Runtime architecture and two modes (ADR-001, D-27, D-36)
   - L16 1.1 Fast-mode graph
   - L42 1.2 Detailed-mode graph
@@ -25,7 +25,7 @@ Read slices with offset = L-number.
 - L391 Open questions
 - L397 Decisions needed
 
-## `api-contracts.md` (519 lines)
+## `api-contracts.md` (513 lines)
 - L9 1. General conventions
   - L11 1.1 Base URL, versioning, content types, and OpenAPI
   - L20 1.2 Authentication and scopes (SEC-1, D-54, D-69)
@@ -53,7 +53,7 @@ Read slices with offset = L-number.
 - L498 Open questions
 - L504 Decisions needed
 
-## `indexing-and-retrieval.md` (325 lines)
+## `indexing-and-retrieval.md` (319 lines)
 - L9 1. End-to-end ingestion pipeline (D-28)
 - L28 2. Extraction and chunking specification (D-32, D-50, `09-sources/extraction.md`)
   - L30 2.1 Parsoid extraction rules (CPU-bound -> `asyncio.to_thread`)
@@ -70,7 +70,7 @@ Read slices with offset = L-number.
 - L304 Open questions
 - L310 Decisions needed
 
-## `llm-providers.md` (241 lines)
+## `llm-providers.md` (234 lines)
 - L9 1. Design principles
 - L15 2. Operator preset configuration (`config/model-presets.yaml`)
 - L103 3. Model factory (`init_chat_model`) and provider quirks (`pitfalls.md` 7)
@@ -81,13 +81,13 @@ Read slices with offset = L-number.
   - L159 6.1 Extended `llm_usage` schema (mutually exclusive buckets)
   - L173 6.2 Provider `usage_metadata` normalizer
   - L183 6.3 Pre-call reservation and settlement transaction
-- L190 7. Timeouts, retries, and concurrency semaphores (REL-3, `pitfalls.md` 5.3–5.4)
+- L190 7. Timeouts, retries, and concurrency semaphores (REL-3, `pitfalls.md` 5.3–5.4, D-78)
 - L202 8. Embedding provider wrapper (D-09, D-62)
-- L212 9. Tracing integration (OBS-3, D-37, ADR-008)
+- L212 9. Tracing integration (OBS-3, D-72, ADR-008)
 - L220 Open questions
-- L226 Decisions needed
+- L225 Decisions needed
 
-## `notifications.md` (238 lines)
+## `notifications.md` (231 lines)
 - L9 1. Design overview
 - L31 2. Which run outcomes notify
 - L42 3. Browser delivery, multi-tab coordination, and ACK (FR-9, D-70)
@@ -105,7 +105,7 @@ Read slices with offset = L-number.
 - L216 Open questions
 - L222 Decisions needed
 
-## `project-layout.md` (298 lines)
+## `project-layout.md` (291 lines)
 - L9 1. Repository and Python package layout
 - L110 2. Pinned dependencies (`backend/pyproject.toml`, Python 3.12)
   - L114 2.1 Runtime dependencies
@@ -113,9 +113,9 @@ Read slices with offset = L-number.
   - L151 2.3 Explicitly excluded packages
 - L155 3. Configuration and environment variables (`config/app.env` + `WK_SECRETS_DIR`)
   - L159 3.1 Required settings (startup refuses if missing or invalid)
-  - L179 3.2 Optional settings and defaults
-- L211 4. Local development Docker Compose (`compose.dev.yaml`, D-05, D-12)
-- L254 5. CLI command reference (`wikiwoowoo`)
-- L277 Open questions
-- L283 Decisions needed
+  - L180 3.2 Optional settings and defaults
+- L213 4. Local development Docker Compose (`compose.dev.yaml`, D-05, D-12)
+- L253 5. CLI command reference (`wikiwoowoo`)
+- L276 Open questions
+- L282 Decisions needed
 

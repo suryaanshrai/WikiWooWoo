@@ -74,4 +74,4 @@ Triage: open the top failures in `report.md`, read the bundle, assign one code, 
 
 ## Decisions needed
 
-1. Baseline approval? A) user approves via `--tag-baseline` (recommended) B) automatic on significant gain.
+1. Baseline approval? **Resolved: (A), D-78.** User approves via `--tag-baseline`.

@@ -2,7 +2,7 @@
 
 Status: draft v0.1 (2026-12-21).
 
-Requirements: FR-5, FR-9, SEC-1, SEC-4, SEC-5, OPS-1, OPS-3. Decisions: D-39, D-56, D-64, D-69. Architecture inputs: `../01-architecture/overview.md` 7.3 to 7.5, `multi-user-and-security.md` 3, 4, 6, 10 (T10, T20).
+Requirements: FR-5, FR-9, SEC-1, SEC-4, SEC-5, OPS-1, OPS-3. Decisions: D-39, D-56, D-64, D-69, D-72, D-76, D-78. Architecture inputs: `../01-architecture/overview.md` 7.3 to 7.5, `multi-user-and-security.md` 3, 4, 6, 10 (T10, T20).
 
 The service sits on a subdomain behind the user's existing reverse proxy (D-56). We do not know which proxy that is, so this doc gives nginx, Caddy and Traefik variants and a startup self-test that tells the operator when streaming is broken (D-64).
 
@@ -18,7 +18,7 @@ The service sits on a subdomain behind the user's existing reverse proxy (D-56).
 | P6 | Max request body small | Questions are at most 2,000 characters (SEC-2) | 256 KB at the proxy; the app enforces 64 KB |
 | P7 | Real client IP forwarded, client-supplied `X-Forwarded-For` not trusted blindly | Per-IP limits on register and login (SEC-5) | Proxy sets `X-Forwarded-For`; app trusts it only from the proxy address (`FORWARDED_ALLOW_IPS`) |
 | P8 | Upstream keep-alive shorter than the app's | Avoids 502s when the app closes an idle upstream connection the proxy is about to reuse | uvicorn `--timeout-keep-alive 75`; proxy upstream idle 60 s |
-| P9 | Langfuse is not on the public subdomain | Traces hold all questions and passages (T20) | SSH tunnel (Decisions needed 2) |
+*(Earlier P9 for local Langfuse tunneling is void under D-72: tracing uses Langfuse Cloud free tier.)*
 
 The app itself sends `Content-Type: text/event-stream`, `Cache-Control: no-cache` and `X-Accel-Buffering: no` on stream responses, plus a comment line every 15 s (`overview.md` 7.5).
 
@@ -157,7 +157,7 @@ For the zero-downtime option, nginx uses `server 127.0.0.1:8081 max_fails=1 fail
 
 ## 7. Security headers and CSP
 
-Set by the app on every response (Decisions needed 1), so they are identical behind any proxy and covered by tests:
+Set by the app on every response (D-78), so they are identical behind any proxy and covered by tests:
 
 | Header | Value | Note |
 |---|---|---|
@@ -170,15 +170,16 @@ Set by the app on every response (Decisions needed 1), so they are identical beh
 | `Cross-Origin-Resource-Policy` | `same-origin` | |
 | `Cache-Control` | `no-store` on `/v1/*`; `public, max-age=31536000, immutable` on hashed `/assets/*`; `no-cache` on `index.html` | Deploys take effect on next load |
 
-CSP for the SPA (same origin for API and assets, no third-party scripts, no images from Wikipedia):
+CSP for the SPA (same origin for API and assets, Cloudflare Turnstile on registration and password-reset per D-76, no images from Wikipedia):
 
 ```text
 default-src 'self';
-script-src 'self';
+script-src 'self' https://challenges.cloudflare.com;
 style-src 'self';
 img-src 'self' data:;
 font-src 'self';
-connect-src 'self';
+connect-src 'self' https://challenges.cloudflare.com;
+frame-src https://challenges.cloudflare.com;
 worker-src 'self';
 manifest-src 'self';
 object-src 'none';
@@ -263,13 +264,7 @@ Re-check at install:
 ## Decisions needed
 
 1. **Who sets security headers and CSP?**
-   - (a) The app, on every response.
-   - (b) The reverse proxy.
-   - (c) Both (proxy for HSTS, app for the rest).
-   - **Recommendation: (a).** Same headers behind any of the three proxies, versioned with the SPA that the CSP must match, and testable in CI. Remove duplicates if the proxy already adds some.
+   - **Resolved: (a), D-78.** The app sets all security headers and CSP on every response.
 
 2. **How does the operator reach Langfuse?**
-   - (a) SSH tunnel only (`ssh -L 3000:127.0.0.1:3000`), Langfuse published on loopback.
-   - (b) An operator subdomain through the reverse proxy, with an IP allowlist plus Langfuse login.
-   - (c) An operator subdomain with Langfuse login only.
-   - **Recommendation: (a).** Traces contain every question and passage (T20); a tunnel exposes nothing new and costs one command. Choose (b) if non-SSH users need traces.
+   - **Resolved: Void (D-72).** Tracing uses Langfuse Cloud (free tier); no local Langfuse container or SSH tunnel runs on the VPS.

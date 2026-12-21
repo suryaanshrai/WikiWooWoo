@@ -21,6 +21,7 @@ SCOPES = """\
 
 | Task | Must read | Read only if needed |
 |---|---|---|
+| Implementing a milestone | `spec/README.md`, then the spec files its row lists | the milestone's `Read:` pointers |
 | Any task | `CLAUDE.md`, this file, `00-frd/FRD.md` sections for the IDs involved | `ID-MAP.md` to find where an ID is discussed |
 | Backend API / auth | `02-backend/api-contracts.md`, `01-architecture/multi-user-and-security.md` | `01-architecture/adr/ADR-012*` |
 | Agent graph (fast/detailed) | `02-backend/agent-and-tools.md`, `04-design-review/simplifications.md` (recommended flow section) | `08-langgraph/adoption-plan.md`, `08-langgraph/pitfalls.md` |

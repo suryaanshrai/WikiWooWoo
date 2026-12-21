@@ -397,16 +397,10 @@ In `finalize`, code automatically appends any systemic gap the writer omitted:
 ## Decisions needed
 
 1. **In detailed mode, how should `decide` choose actions: structured JSON output (`method="json_schema"`) or native provider tool-calling (`bind_tools`)?**
-   - (a) Structured JSON output (`DecideAction` Pydantic schema with `action: Literal["search", "fetch", "retrieve", "finish"]` and explicit fields) executed by dedicated LangGraph tool nodes (`search_node`, `fetch_article`, `retrieve_node`).
-   - (b) Native `bind_tools` + `ToolNode` ReAct message loop.
-   - **Recommendation: (a).** Avoids growing a `messages` list in checkpoint state (`pitfalls.md` 4.1), avoids Gemini thought-signature message-replay fragility (`pitfalls.md` 7.4), eliminates provider tool-calling schema differences, and keeps deterministic `unit_id` minting in state before side-effect nodes run (NFR-3, REL-2).
+   - **Resolved: (a), D-78.** Structured JSON output (`DecideAction` Pydantic schema via `method="json_schema"`) executed by dedicated LangGraph tool nodes.
 
 2. **When `first_search` in fast mode returns zero hits but Wikimedia includes a spelling `suggestion`, should fast mode retry once with the suggestion?**
-   - (a) Yes: automatically issue 1 retry search (search #2 of 3) using Wikimedia's `suggestion` before proceeding to fetch/answer.
-   - (b) No: keep fast mode strictly capped at 1 search; report `no_evidence` gap.
-   - **Recommendation: (a).** Costs 0 extra LLM calls and ~0.5 s only on zero-hit typos, dramatically improving fast-mode answer rate while staying well inside the 3-search budget (NFR-3).
+   - **Resolved: (a), D-78.** Automatically issue 1 retry search (search #2 of 3) using Wikimedia's `suggestion` before proceeding to fetch/answer.
 
 3. **When `out_of_scope` is detected by `analyze` (spending zero searches/fetches), what terminal status should the run record?**
-   - (a) `completed_with_gaps` with `end_reason = "gaps_reported"` and a `GapItem(kind="out_of_scope", ...)` explaining that WikiWooWoo answers factual questions grounded in English Wikipedia.
-   - (b) `completed` with `end_reason = "answered"`.
-   - **Recommendation: (a).** Keeps `completed / answered` strictly reserved for fully Wikipedia-cited answers and aligns cleanly with negative/out-of-scope eval metrics (`../06-evals-tests/eval-design.md`).
+   - **Resolved: (a), D-78.** `completed_with_gaps` with `end_reason = "gaps_reported"` and a `GapItem(kind="out_of_scope", ...)`.

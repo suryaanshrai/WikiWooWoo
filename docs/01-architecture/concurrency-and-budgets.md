@@ -8,14 +8,14 @@ Requirements: NFR-1, NFR-2, NFR-3, NFR-4, FR-12, FR-20, REL-2, REL-3, REL-5, MU-
 
 | Resource | Limit | Shared by | Mechanism | Section |
 |---|---|---|---|---|
-| Run slots | 2 per user, `GLOBAL_MAX_ACTIVE_RUNS` (10 at launch, target 50) | All users | Serialized admission in Postgres | 2 |
+| Run slots | 2 per user, `GLOBAL_MAX_ACTIVE_RUNS` (10 at launch, target 50 after M6 load test, D-74) | All users | Serialized admission in Postgres | 2 |
 | Article ingestion | Once per `page_id` | All runs | Claim row with lease | 4 |
 | Search / fetch / lookup budget | 3 / 3 (+3 failed fetches) / 3 per run | Nodes of one run, parallel branches, resumes | Budget ledger | 5 |
 | LLM spend | USD 0.50 per run; global daily cap | Nodes of one run; all runs | `llm_usage` reservations, `daily_spend` | 6 |
 | Daily runs | `USER_DAILY_RUN_QUOTA` (20) per user | One user's submissions | Count under user row lock | 6.3 |
 | Wikipedia | 3 concurrent, about 150/min service-wide | All runs, all workers | Postgres permits + token bucket | 7 |
 | LLM provider limits | Provider tier RPM/TPM | All runs on that provider | Per-process semaphores + 429 handling | 8 |
-| Postgres connections | `max_connections` | All processes, Langfuse | Fixed pools, no PgBouncer (D-44) | 9 |
+| Postgres connections | `max_connections` | All app processes (no local Langfuse DB, D-72) | Fixed pools, no PgBouncer (D-44) | 9 |
 
 ## 2. Slot scheduler (NFR-1, D-07, D-40)
 
@@ -282,9 +282,9 @@ At 150 requests/min the service sustains roughly 50 fast or 25 detailed run star
 ## 8. LLM provider rate limits (REL-3)
 
 - Each worker holds an `asyncio.Semaphore` per `(provider, model)` sized `LLM_MAX_CONCURRENCY / worker_count` (config per provider, from the account's tier).
-- Provider SDK `max_retries = 2` set explicitly on every model (Gemini defaults to 6, `pitfalls.md` 5.4); `429` honours `retry-after`.
+- Provider SDK `max_retries = 1` on non-writer stages and `max_retries = 2` on writer, set explicitly on every model (overrides Gemini's default of 6, `pitfalls.md` 5.4; LangGraph node `RetryPolicy` disabled on LLM nodes, D-78 / `05-performance/optimizations.md` 3.3); `429` honours `retry-after`.
 - Models come from the operator preset for the run's mode, frozen on the run at submit (D-61, FR-15). Users never choose a provider.
-- Fallbacks (D-68): each stage in the preset has an ordered fallback chain that may cross providers (for example writer: Claude mid, then OpenAI mid, then Gemini mid). The model factory builds it with `with_fallbacks`, triggered by `429` after retries, `5xx`, timeouts and connection errors, not by validation or content errors. Each call records the model that answered and `fallback_from` in `llm_usage`; the run's detail stream shows "Switched to backup model". Cost reservations use the price of the model being called. If every model in the chain fails, the stage fails visibly: research stages end with gaps; the writer failing makes the run `failed / provider_unavailable`.
+- Fallbacks (D-68): each stage in the preset has an ordered fallback chain that may cross providers (for example writer: Claude mid, then OpenAI mid, then Gemini mid). `ModelGateway` executes an explicit async fallback loop (not bare `Runnable.with_fallbacks`, D-78 / `02-backend/llm-providers.md` 4), triggered by `429` after retries, `5xx`, timeouts, connection errors, and `ModelRefusalError` / Gemini safety blocks (once, logged for operator review, D-78), not by schema validation errors. Each call records the model that answered and `fallback_from` in `llm_usage`; the run's detail stream shows "Switched to backup model". Cost reservations use the price of the model being called. If every model in the chain fails, the stage fails visibly: research stages end with gaps; the writer failing makes the run `failed / provider_unavailable`.
 - Structured output differs by provider (`json_schema` support, D-39); every model in a chain must pass the same structured-output smoke eval before the operator can enable it.
 - Tokens per minute: a detailed run uses about 50k to 130k tokens over about a minute (`expected-performance.md` 3), so 50 concurrent runs on one provider need several million tokens per minute. Lower provider tiers may not allow this; the operator must check each provider's tier before raising the global cap (`05-performance/`).
 - Embeddings use the single operator-chosen collection embedding model (D-62); it has no cross-provider fallback, because a second model would produce vectors in a different space. If it is down, ingestion of new articles fails and runs continue with reused articles and gaps with batches of up to 100 chunks.
@@ -298,11 +298,10 @@ No PgBouncer (D-44, `pitfalls.md` 3.4). Each process owns fixed pools created in
 | api | app pool 10 + 1 `LISTEN` | 11 | 11 | 22 |
 | worker | app pool 15 + checkpointer pool 15 + 1 `LISTEN` + 1 leader lock | 32 | 32 | 64 |
 | migrate, cli | 1-2 each, short-lived | 4 | 4 | 4 |
-| Langfuse web + worker (estimate) | own pools | about 20 | 20 | 20 |
 | Headroom (psql, backups, monitoring) | | 10 | 10 | 10 |
-| **Total** | | | **77** | **120** |
+| **Total** | | | **57** | **100** |
 
-Postgres defaults to `max_connections = 100`; set it to at least 150 at target scale (`07-deployment/`). SSE streams hold no connection while idle (`overview.md` 7.3). Statement timeouts: `statement_timeout = 5s` for api queries, `30s` for ingestion writes and purge batches; `idle_in_transaction_session_timeout = 30s` everywhere.
+Langfuse Cloud (D-72) holds zero connections on the VPS Postgres cluster. Postgres defaults to `max_connections = 100`, which comfortably covers launch (57 + existing site's pools); raise `max_connections` to 150 before scaling to target (2 api, 2 workers) (`07-deployment/`). SSE streams hold no connection while idle (`overview.md` 7.3). Statement timeouts: `statement_timeout = 5s` for api queries, `30s` for ingestion writes and purge batches; `idle_in_transaction_session_timeout = 30s` everywhere.
 
 ## 10. Timeouts and retries (REL-3, REL-5)
 
@@ -341,10 +340,7 @@ The REL-5 timer is enforced twice: the runner wraps each run segment in `asyncio
    - **Recommendation: (a).** No extra limiter load; disambiguation pages are caught at fetch time and the article is skipped with a gap note.
 
 2. **How long does a cross-provider fallback stay in effect (D-68)?**
-   - (a) Per call: every call tries the primary first.
-   - (b) Per-process circuit breaker: after 3 failures of one model within 60 s, calls in that worker skip it for 60 s, then probe again.
-   - (c) Sticky per run: once a stage falls back, the run uses the backup for that stage until it ends.
-   - **Recommendation: (b).** (a) wastes time and retries on every call during an outage; (c) still hammers a down provider from every new run. (b) is in-process, needs no shared state, and recovers on its own.
+   - **Resolved: (b), D-78.** Per-process circuit breaker: after 3 failures of one model within 60 s, calls in that worker skip it for 60 s, then allow a half-open probe (`02-backend/llm-providers.md` 4, `05-performance/optimizations.md` 3.3).
 
 ### Resolved at checkpoint 2
 

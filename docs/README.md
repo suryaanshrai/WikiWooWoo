@@ -29,5 +29,5 @@ Documentation phase for the Live Research Agent. No code yet. Start with `00-frd
 ## Next steps
 
 1. User audit of the docs (start with `INDEX.md`; open decisions in `00-frd/checkpoint-3-questions.md`).
-2. Consistency review + traceability matrix (`00-frd/consistency-review.md`).
-3. Compact `IMPLEMENTATION-SPEC.md` for implementation agents.
+2. Consistency review + traceability matrix (`00-frd/consistency-review.md`) (done).
+3. Implementation spec, split by area: `spec/README.md` (done).

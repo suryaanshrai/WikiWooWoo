@@ -2,7 +2,7 @@
 
 Read slices with offset = L-number.
 
-## `prebuilt-options.md` (166 lines)
+## `prebuilt-options.md` (154 lines)
 - L9 1. Why WikiWooWoo is not a generic chat UI
 - L18 2. Summary verdict matrix
 - L37 3. Detailed evaluation: UI kits and registries
@@ -21,9 +21,9 @@ Read slices with offset = L-number.
 - L107 5. Research map graph libraries (FR-16)
 - L120 6. Recommended composition
 - L144 Open questions
-- L150 Decisions needed
+- L148 Decisions needed
 
-## `screens.md` (301 lines)
+## `screens.md` (293 lines)
 - L9 1. Route map and global shell
   - L25 Global shell banners (shown at top of main pane when active)
 - L30 2. Auth screens (D-54, SEC-1, SEC-2)
@@ -57,7 +57,7 @@ Read slices with offset = L-number.
 - L281 Open questions
 - L287 Decisions needed
 
-## `skills-and-tooling.md` (136 lines)
+## `skills-and-tooling.md` (132 lines)
 - L9 1. Local development workflow
   - L13 1.1 Vite dev proxy (same-origin `/v1` + unbuffered SSE)
 - L35 2. Backend-to-frontend type synchronization
@@ -68,11 +68,11 @@ Read slices with offset = L-number.
 - L121 Open questions
 - L126 Decisions needed
 
-## `stack.md` (254 lines)
+## `stack.md` (246 lines)
 - L9 1. Final stack and versions
   - L31 Key stack alternatives considered
 - L40 2. CSP, theme, and safe content rendering
-  - L42 2.1 Strict CSP compatibility (`07-deployment/reverse-proxy.md` 7)
+  - L42 2.1 Strict CSP compatibility (`07-deployment/reverse-proxy.md` 7, D-76)
   - L52 2.2 Light / dark theme (`10-ui-design/tokens.md` 10, D-58)
   - L56 2.3 Safe rendering of untrusted text (SEC-3, T10)
 - L62 3. Folder structure
@@ -89,7 +89,7 @@ Read slices with offset = L-number.
 - L234 Open questions
 - L240 Decisions needed
 
-## `testing.md` (147 lines)
+## `testing.md` (139 lines)
 - L9 1. Testing pyramid
 - L27 2. Unit tests (Vitest)
 - L41 3. Component & stream integration tests (Testing Library + MSW v2)

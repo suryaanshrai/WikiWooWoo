@@ -24,7 +24,7 @@ WikiWooWoo is a FastAPI service with two process types, **api** and **worker**, 
 - **api** handles registration and sign-in (D-54), accepts questions (FR-1), serves chats and history (FR-11, FR-17), streams run events over SSE (FR-5), takes clarification replies (FR-7), cancels (FR-14) and ACKs notifications (FR-9). It never runs the agent.
 - **worker** claims queued runs from a Postgres queue under a serialized admission rule (per-user 2, global cap, global daily spend cap: D-07, D-40, D-55), runs the open-source LangGraph graph for the run's mode (fast or detailed, D-27) with the operator's model preset for that mode (D-61), calls Wikipedia through a shared Postgres-backed limiter (D-40) with Tavily as a search-only fallback when the limiter is saturated (D-63), ingests each article once (NFR-2), and finalizes runs with an outbox row (REL-4). One worker is elected **maintenance leader** and runs the lease sweeper, REL-5 timeouts, clarification inactivity expiry (D-53), the 7-day index purge (D-51), checkpoint pruning (D-49) and the email dispatcher.
 - Live progress is written once to `run_events` and fanned out by each api process through one `LISTEN` connection (ADR-006).
-- Tracing goes to a self-hosted Langfuse (D-37, ADR-008). Email (verification, password reset, run fallback) goes out over SMTP from one outbox (D-12, D-54).
+- Tracing goes to **Langfuse Cloud (free tier)** (D-72, overriding D-37 self-hosting; ADR-008), with user emails and tokens redacted before export (SEC-4). Email (verification, password reset, run fallback) goes out over SMTP from one outbox (D-12, D-54).
 - Everything runs in Docker Compose on a Linux VPS, on a subdomain behind the user's existing reverse proxy (D-56).
 
 ## 2. System context
@@ -41,7 +41,7 @@ flowchart LR
   TAV["Tavily search API<br/>(fallback, en.wikipedia.org only, D-63)"]
   SMTP["SMTP relay"]
   MAIL["User mailbox"]
-  LF["Langfuse<br/>(self-hosted, same VPS)"]
+  LF["Langfuse Cloud<br/>(free tier, D-72; PII/tokens redacted)"]
 
   U -- "HTTPS: sign up, sign in, submit, watch (SSE), clarify, cancel, ACK" --> WWW
   S -- "HTTPS: POST /v1/runs, poll, SSE" --> WWW
@@ -61,43 +61,31 @@ Trust boundaries: everything entering from users, senders, Wikipedia and LLM out
 
 ```mermaid
 flowchart TB
-  subgraph Host["Linux VPS (D-56)"]
+  subgraph Host["Linux VPS (2 vCPU / 8 GB RAM, D-56, D-71)"]
     RP["existing reverse proxy<br/>(user's, TLS, subdomain)<br/>must not buffer SSE"]
     subgraph Compose["Docker Compose project"]
       API1["api (uvicorn, FastAPI)<br/>REST + SSE + event hub<br/>serves SPA static files<br/>1 at launch, 2 at target"]
       WK1["worker (asyncio)<br/>run executor, ingestion,<br/>Wikipedia client, notifier,<br/>maintenance leader (one of N)<br/>1 at launch, 2-3 at target"]
       MIG["migrate (one-shot)<br/>Alembic + checkpointer setup()"]
       CLI["cli (one-shot)<br/>reset, purge, drain, users"]
-      subgraph Obs["Langfuse stack"]
-        LFW["langfuse-web"]
-        LFK["langfuse-worker"]
-        CH[("ClickHouse")]
-        RD[("Redis/Valkey")]
-        S3[("MinIO")]
-      end
     end
     PG[("Postgres 16+ (existing)<br/>pgvector, citext<br/>app schema + checkpoints")]
   end
+  LF["Langfuse Cloud<br/>(free tier, D-72)"]
   RP --> API1
-  RP -. "operator only" .-> LFW
   API1 <--> PG
   WK1 <--> PG
   MIG --> PG
   CLI --> PG
-  WK1 -- "SDK batches" --> LFW
-  LFW --> CH
-  LFK --> CH
-  LFW --> RD
-  LFK --> S3
-  LFW --> PG
+  WK1 -- "SDK batches (redacted, SEC-4)" --> LF
 ```
 
 Notes:
 
 - The reverse proxy belongs to the user's existing site (D-56). Its SSE settings (section 7.5) and HTTP/2 must be checked on that proxy; we do not control it. Handled by config snippets plus a startup streaming self-test (D-64).
 - The SPA is served by the api container from the same origin as the API. Same origin keeps the refresh cookie first-party and avoids CORS (`multi-user-and-security.md` 3).
-- No Redis or broker for the app itself (ADR-002, ADR-004). Redis exists only inside the Langfuse stack.
-- Langfuse uses its own database. Its connections count toward Postgres `max_connections` (`concurrency-and-budgets.md` 9).
+- No Redis, ClickHouse, MinIO, or broker runs on the VPS (ADR-002, ADR-004, D-72).
+- Tracing goes to Langfuse Cloud (free tier, D-72), so Langfuse uses zero Postgres connections and zero RAM on the VPS (`concurrency-and-budgets.md` 9).
 
 ## 4. Components
 
@@ -556,7 +544,7 @@ On SIGTERM a worker stops admitting, calls `RunControl.request_drain()` on each 
 
 | Key | Default | Purpose |
 |---|---|---|
-| `GLOBAL_MAX_ACTIVE_RUNS` | 10 at launch (target 50) | Global cap (D-40) |
+| `GLOBAL_MAX_ACTIVE_RUNS` | 10 at launch (target 50 after M6 load test) | Global cap (D-40, D-74) |
 | `PER_USER_MAX_ACTIVE_RUNS` | 2 | NFR-1, D-07 |
 | `WORKER_MAX_RUNS` | 25 | Per-process capacity |
 | `RUN_LEASE_SECONDS` / heartbeat | 60 / 15 | Crash detection |
@@ -580,11 +568,11 @@ On SIGTERM a worker stops admitting, calls `RunControl.request_drain()` on each 
 2. Which reverse proxy does the existing site use (nginx, Caddy, Traefik, Apache)? SSE buffering and HTTP/2 settings differ (section 7.5).
 3. Should the UI show which provider and model answered each stage (from the frozen preset, D-61), or hide it from users? Useful for trust and support, but users no longer choose providers.
 4. Should agent "internal thoughts" stream token by token inside the collapsible drop-downs, or step by step? This design persists step-level events (replayable). Token-level reasoning would need an extra ephemeral channel, not replayable, and providers expose reasoning text differently (D-39).
-5. Does Langfuse share the app's Postgres server or get its own Postgres container? It affects the connection budget (`concurrency-and-budgets.md` 9).
+5. ~~Does Langfuse share the app's Postgres server or get its own Postgres container?~~ Void under D-72 (Langfuse Cloud free tier; no local Langfuse database).
 
 ## Decisions needed
 
-No open decisions in this doc. New questions raised by checkpoint 2 are in `concurrency-and-budgets.md` (Tavily candidate resolution, fallback-chain scope).
+No open decisions in this doc. Remaining open architecture decision: `concurrency-and-budgets.md` Decisions needed 1 (Tavily candidate resolution; fallback-chain duration was resolved by D-78).
 
 ### Resolved at checkpoint 2
 

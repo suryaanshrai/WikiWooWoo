@@ -122,7 +122,7 @@ flowchart LR
    - `GET /v1/research-map/insights` & `GET /v1/research-map/insights/{map_id}` returning status, step, progress, `insights`, `stale` boolean, `new_runs_since`.
    - Model wrapper enforces `$0.10` per-job cost cap and reserves against `daily_spend` (ADR-005).
    - User stream (`GET /v1/stream`) emits non-replayed `map.progress`, `map.ready`, `map.failed`; client re-reads REST on reconnect.
-   - Langfuse trace per job tagged `user_id`, `map_id`, `scope` (OBS-3); Prometheus metrics (`OBS-2`); structured logs with `user_id` + `map_id`, never question text (`OBS-1`).
+   - Langfuse Cloud trace per job tagged with opaque `user_id` UUID, `map_id`, `scope` with user emails/tokens redacted before export (OBS-3, D-72, SEC-4); internal `/metrics` counters (`OBS-2`; no local Prometheus/Grafana on the VPS, D-73); structured logs with `user_id` + `map_id`, never question text (`OBS-1`).
 
 ### 4.2 Frontend deliverables
 
@@ -255,28 +255,10 @@ flowchart LR
 ## Decisions needed
 
 1. **Include Phase 0 data-capture hooks (writer `summary`, `topics`, `is_key` claims, purge-safe tables) inside core v1 from day one?**
-   - (a) Yes: write all purge-safe history tables in core v1 `finalize` (skipping the unused `research_maps` table until Phase 2), so users have rich maps immediately when Phase 1 launches.
-   - (b) No: defer `topics`/`run_topics` and `is_key` entirely until Phase 1/2, relying on backfill for earlier runs.
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | Zero extra LLM cost; instant populated maps at Phase 1 launch; avoids a large backfill | Adds ~0.5–1 day and 3 writer JSON fields to core v1 |
-   | (b) | Marginally smaller core v1 writer schema | Every pre-map run needs Phase 2 LLM backfill and lacks `is_key` claims |
-   - **Recommendation: (a).** Consistent with D-24 and `01-architecture/persistence-and-recovery.md` 3.7; almost all of Phase 0 is already required for core history and citation snapshots.
+   - **Resolved: (a), D-78.** Yes: write all purge-safe history tables in core v1 `finalize` (deferring the updated `research_maps` table to Phase 2).
 
 2. **Ship Phase 1 (per-chat deterministic graph MVP) before Phase 2 (LLM insights), or hold FR-16 until Phases 1–3 are all complete?**
-   - (a) Ship incrementally: Phase 1 behind `RESEARCH_MAP_ENABLED` first, then enable `RESEARCH_MAP_INSIGHTS_ENABLED` in Phase 2, then all-chats in Phase 3.
-   - (b) Hold the entire Research Map feature hidden until Phases 1–3 (all-chats + clustering + summary) are complete.
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | Validates Sigma.js performance, accessibility, and real topic distributions before spending LLM/eval effort; delivers value early | Early users see per-chat graphs without summaries for ~2 weeks |
-   | (b) | Bigger initial "wow" moment with full Obsidian-style cross-chat clustering and summary | Longer feedback loop; bundles frontend WebGL risk with worker/LLM/eval risk |
-   - **Recommendation: (a).** Keeps each release small, independently tested, and easy to roll back via feature flags.
+   - **Resolved: (a), D-78.** Ship incrementally behind `RESEARCH_MAP_ENABLED` (Phase 1) and `RESEARCH_MAP_INSIGHTS_ENABLED` (Phase 2), then all-chats in Phase 3.
 
 3. **Keep Phase 4 (local focus graph, timeline playback, persisted layout, relink CLI) as a separate post-MVP phase, or fold local focus into Phase 3?**
-   - (a) Keep Phase 4 separate; ship after Phase 3 once users have enough history for local focus and timelines to shine.
-   - (b) Fold local focus graph (US-9) into Phase 3 so large all-chats graphs immediately have a hairball escape hatch, leaving timeline (US-10) in Phase 4.
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | Cleanest scope boundary; cluster + chat + date filters already tame Phase 3 graphs | Heavy users wait 1–2 extra weeks for neighbourhood focus |
-   | (b) | Best UX for dense all-chats graphs on day one of Phase 3 | Adds ~1.5–2 frontend days to Phase 3 |
-   - **Recommendation: (a)** for fastest Phase 3 delivery, or **(b)** if early beta users rapidly exceed ~100 runs before Phase 3 ships.
+   - **Resolved: (a), D-78.** Keep Phase 4 separate as a post-MVP fast-follow.

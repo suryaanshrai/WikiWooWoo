@@ -235,7 +235,7 @@ Shows an active Detailed run with queue/Wikipedia wait awareness, live budget me
 | |     Please try again shortly.                                    | |
 | |     Error ID: err_9f2a1c                                         | |
 | |                                                                  | |
-| | [ Try again ]                                                    | |
+| | [ Try again ] (prefills composer, D-77)                            | |
 | +------------------------------------------------------------------+ |
 | [Alert] Email retrying (attempt 2 of 5)                              |
 +----------------------------------------------------------------------+
@@ -403,6 +403,7 @@ Centred single card (`max-w: 400 px`, `surface-2`, `1 px solid border-subtle`, `
                                                   |  [          Update password           ]    |
                                                   +--------------------------------------------+
 ```
+- `/register` and `/forgot-password` include the **Cloudflare Turnstile widget** (`theme="auto"` matching light/dark, D-58) above the submit button when `CAPTCHA_ENABLED=true` (enabled at launch, D-76).
 - `/verify` renders a focused status card (*"Verifying your email..."* -> redirects to `/` with toast; or expired-link message with **Resend verification email**).
 - Errors render inline inside `error-subtle` with `CircleX` icon and generic copy on `401` (*"Incorrect email or password"*).
 
@@ -467,15 +468,7 @@ Single-column sectioned page (`max-w: 680 px`, `space-stack-lg` between sections
 ## Decisions needed
 
 1. **Mobile citation popover presentation (`<640 px`).**
-   - (a) Render as a bottom sheet on `<640 px` and an anchored floating popover on `>=640 px`.
-   - (b) Render as an anchored floating popover at all viewport widths (using Floating UI `shift` + `flip`).
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | Comfortable thumb-level reading for multi-line Wikipedia passage quotes on narrow phones; never obscures the surrounding claim text awkwardly | Requires one responsive wrapper around Radix Popover / Dialog |
-   | (b) | One component path everywhere | On 360 px screens, a 320 px popover covers most of the viewport anyway and can clip near the sticky composer |
-   - **Recommendation: (a).**
+   - **Resolved: (a), D-78.** Bottom sheet on `<640 px`; anchored floating popover on `>=640 px`.
 
 2. **Sidebar rail mode when collapsed on desktop (`>=1024 px`).**
-   - (a) Collapse completely to `0 px` (reopen via top-left `[Panel]` button or `Ctrl/Cmd+B`), maximizing calm reading space around the `720 px` thread.
-   - (b) Collapse to a `52 px` icon-only mini-rail (`New chat`, `Research map`, `Settings`).
-   - **Recommendation: (a)** — matches Linear and Perplexity's clean reading mode, keeps the chrome quiet (`direction.md` 3), and avoids mystery icon-only buttons without text labels.
+   - **Resolved: (a), D-78.** Collapse completely to `0 px` (reopen via top-left `[Panel]` button or `Ctrl/Cmd+B`).

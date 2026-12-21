@@ -249,7 +249,7 @@ All callouts share the exact same grammar: tinted `-subtle` surface + `1 px soli
   - `invalid_model_output`: *"Could not produce a verifiable answer format. Please try again."*
   - `crash_loop` / `internal_error`: *"Something went wrong while running this research."* + `Error ID: err_9f2a1c` in `Geist Mono` (`text-xs`).
   - `collection_reset`: *"Interrupted by an operator maintenance reset."*
-  - Action: **Try again** button (prefills composer with same question & mode so user confirms before spending daily quota, `03-frontend/screens.md` Decisions needed 2). Partial timeline stays visible above the callout.
+  - Action: **Try again** button (prefills composer with same question & mode so user confirms before spending daily quota, D-77). Partial timeline stays visible above the callout.
 - **Inactivity-ended (`cancelled` / `inactivity_timeout`, D-53):** `surface-1` (or `warning-subtle`), `Clock` (`warning`), *"Ended due to inactivity — no reply received within 3 hours."* Action: **Ask again** (prefills composer in the same active chat, D-66).
 - **User cancelled (`cancelled` / `user_cancelled`):** Compact muted row: `Ban` (`text-tertiary`) + *"Cancelled"*. No notification badge.
 - **Global shell banners (full-width bar above main pane, `padding: 8px 16px`, `text-sm`):**
@@ -266,7 +266,7 @@ Keyboard-first power path for switching chats and jumping across surfaces.
 - **Groups:**
   1. **Actions:** *New chat*, *Open research map (all chats)*, *Open this chat's research map*, *Switch theme (Light / Dark / System)*, *Settings*, *Sign out*.
   2. **Recent chats:** Up to 8 matching chats (shows live dot if active run, `Archived` tag if archived).
-- **Navigation:** `ArrowUp`/`ArrowDown` moves active highlight (`accent-subtle`), `Enter` executes, `Esc` closes and restores previous focus. (See Decisions needed 1 for v1 vs v1.1 scope.)
+- **Navigation:** `ArrowUp`/`ArrowDown` moves active highlight (`accent-subtle`), `Enter` executes, `Esc` closes and restores previous focus. Included in v1 (D-77).
 
 ### 3.15 Research map graph nodes, edges, and cluster palette (FR-16, D-57, `tokens.md` 3.2)
 
@@ -317,19 +317,7 @@ Implements the visual encoding requested by `11-research-map/visualization.md` s
 ## Decisions needed
 
 1. **Include the `Ctrl/Cmd+K` Command Palette in v1?** (`direction.md` 5)
-   - (a) Include in v1 (chat search, new chat, theme toggle, jump to Research Map and Settings).
-   - (b) Defer to v1.1; rely on the sidebar search input and keyboard shortcuts (`accessibility.md` 1) in v1.
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | Delivers the Arc/Raycast keyboard-first polish (D-58); small footprint using existing Radix Dialog | Extra component and test surface before first release |
-   | (b) | Faster v1 shipping; sidebar already has search and New chat | Loses one of the signature Raycast/Linear power-user ergonomics |
-   - **Recommendation: (a)** — built as a thin ~120-line overlay over already-loaded TanStack Query chat data, with zero new backend endpoints.
+   - **Resolved: (a), D-77.** Include in v1 (chat search, new chat, theme toggle, jump to Research Map and Settings).
 
 2. **Claim node colour on the Research Map.**
-   - (a) Marker yellow (`--cite-highlight-strong`) diamond everywhere, extending the **evidence trace** signature move (`direction.md` 4) onto the map.
-   - (b) Muted cluster colour diamond (`visualization.md` 3), matching its parent cluster.
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | Consistent semantic meaning ("yellow = evidence/claim") across thread, popover, and map | Visually distinct from cluster colour when Claims chip is toggled on in all-chats view |
-   | (b) | Keeps cluster visual grouping uniform | Breaks the "yellow = claim/evidence" rule from `direction.md` 4 |
-   - **Recommendation: (a)** — especially because claims are hidden by default in All-chats scope and appear mainly in single-chat or focused views where distinguishing claims from topics/articles matters most.
+   - **Resolved: (a), D-77, D-78.** Marker yellow (`--cite-highlight-strong`) diamond everywhere, extending the evidence trace onto the map.

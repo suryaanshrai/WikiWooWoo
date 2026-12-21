@@ -102,14 +102,14 @@ Read slices with offset = L-number.
 - L71 Open questions
 - L75 Decisions needed
 
-## `test-strategy.md` (97 lines)
+## `test-strategy.md` (98 lines)
 - L5 1. Pyramid
 - L20 2. Unit test targets (must exist before the module ships)
 - L34 3. Integration tests (testcontainers Postgres + pgvector)
 - L47 4. Fault injection (nightly)
 - L65 5. Security and isolation tests
-- L73 6. E2E (Playwright)
-- L77 7. CI gating
-- L89 Open questions
-- L94 Decisions needed
+- L74 6. E2E (Playwright)
+- L78 7. CI gating
+- L90 Open questions
+- L95 Decisions needed
 

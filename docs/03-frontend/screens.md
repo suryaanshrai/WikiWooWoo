@@ -41,8 +41,8 @@ All auth screens sit centered (`max-w: 400 px`) on `bg`, using `surface-2` card 
   - Account disabled (`403 account_disabled`): "This account has been disabled. Contact the service operator."
 
 ### 2.2 Register (`/register`)
-- Fields: Email, Password (10–128 chars; live length indicator, no arbitrary symbol-composition rules per SEC-2; rejects breached passwords with server error message), Confirm password.
-- Submit (`POST /v1/auth/register` -> `202`): transitions cleanly into confirmation view: "Check your email — if an account can be created for `<email>`, we sent a verification link (valid for 24 hours)." Same copy whether email is new or existing (no enumeration).
+- Fields: Email, Password (10–128 chars; live length indicator, no arbitrary symbol-composition rules per SEC-2; rejects breached passwords with server error message), Confirm password, and **Cloudflare Turnstile widget** (enabled at launch when `CAPTCHA_ENABLED=true`, D-76; omitted cleanly when the kill switch is off).
+- Submit (`POST /v1/auth/register` with `turnstile_token` -> `202`): transitions cleanly into confirmation view: "Check your email — if an account can be created for `<email>`, we sent a verification link (valid for 24 hours)." Same copy whether email is new or existing (no enumeration). Handles `400 captcha_failed` with an inline prompt to retry the verification widget.
 
 ### 2.3 Verify email (`/verify`)
 - Mounts with token read from URL and immediately scrubbed via `history.replaceState` (`Referrer-Policy: no-referrer`, `stack.md` 4.1).
@@ -52,7 +52,7 @@ All auth screens sit centered (`max-w: 400 px`) on `bg`, using `surface-2` card 
   - Expired / already used (`400` / `410`): "This verification link has expired or was already used." Offers **Sign in to resend** (or **Resend verification email** if already signed in as unverified).
 
 ### 2.4 Forgot & Reset password (`/forgot-password`, `/reset-password`)
-- Request form always returns generic confirmation ("If an account matches `<email>`, a 1-hour reset link is on its way").
+- Request form includes the **Cloudflare Turnstile widget** (enabled at launch, D-76) and sends `turnstile_token` to `POST /v1/auth/password-reset/request`; always returns generic confirmation ("If an account matches `<email>`, a 1-hour reset link is on its way").
 - Confirm form scrubs URL token on mount, accepts new password (10–128 chars), on `200` navigates to `/login` with banner: "Password updated. All browser sessions were signed out; any personal API tokens remain active (we emailed you a list)" (D-70).
 
 ## 3. Chat list and sidebar (FR-17, D-29)
@@ -168,7 +168,7 @@ Error callout (`error-subtle`, 1 px `border-subtle`, `CircleX` icon—never a th
 - `invalid_model_output`: *"Could not produce a verifiable answer format. Please try again."*
 - `crash_loop` / `internal_error`: *"Something went wrong while running this research."* + support reference `error_id` in `Geist Mono`.
 - `collection_reset`: *"Interrupted by an operator maintenance reset. Please try again."*
-- Every failed run keeps its partial timeline visible above the error and offers **Try again** (creates a new run with a new `request_id`, Decisions needed 2).
+- Every failed run keeps its partial timeline visible above the error and offers **Try again**, which prefills the composer with the failed question and mode so the user reviews and submits manually (D-77).
 
 ## 6. Answer view, citations, popovers, sources rail, gaps, and notification status
 
@@ -287,15 +287,7 @@ Full specification in `../11-research-map/feature-spec.md` and `../11-research-m
 ## Decisions needed
 
 1. **Composer submit shortcut: `Enter` to send or `Cmd/Ctrl+Enter` to send?**
-   - (a) `Enter` submits, `Shift+Enter` inserts a newline (standard across Perplexity, ChatGPT, and Claude).
-   - (b) `Cmd/Ctrl+Enter` submits, `Enter` inserts a newline (safer for multi-paragraph research prompts).
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | Matches muscle memory from Perplexity/Linear/chat tools; fastest for 1–2 line questions | Occasional accidental submit if user hits Enter mid-thought |
-   | (b) | Prevents accidental submits on long multi-part questions | Feels sluggish for short questions; surprises users expecting Enter |
-   - **Recommendation: (a)** (`Enter` submits, `Shift+Enter` newline), with a subtle `Enter to ask` hint in the composer footer.
+   - **Resolved: (a), D-78.** `Enter` submits, `Shift+Enter` inserts a newline, with a subtle `Enter to ask` hint in the composer footer.
 
 2. **One-click "Try again" on failed runs (`state-machine.md` open question 1)?**
-   - (a) Show a **Try again** button on failed runs that creates a new run in the same chat with the same question and mode (new `request_id`).
-   - (b) Prefill the composer with the failed question so the user reviews/edits and presses **Ask**.
-   - **Recommendation: (b).** Prefilling the composer keeps retry behavior consistent with suggested questions in the Research Map (`feature-spec.md` 8) and "Ask again" on inactivity expiry (`state-machine.md` 4), and avoids accidentally spending the user's daily run quota (`20/day`, D-55) on an unfixable prompt.
+   - **Resolved: (b), D-77.** **Try again** prefills the composer with the failed question and mode so the user reviews/edits and submits manually (avoids accidental daily-quota spend and matches Research Map / inactivity "Ask again").

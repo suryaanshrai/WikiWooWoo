@@ -29,7 +29,7 @@ NFR-3 bounds searches and fetches "across all stages, loops, retries and resumes
 
 ## Open questions
 
-1. What answer reserve (default USD 0.10) fits each preset's writer and judge `max_tokens`, priced at the most expensive model in each fallback chain (D-61, D-68)? Set in `05-performance/`.
+None. (Earlier question on `ANSWER_RESERVE_USD` resolved: auto-computed at startup per preset from the most expensive model in each stage's fallback chain, D-78 / `05-performance/cost-guardrails.md`.)
 
 ## Decisions needed
 

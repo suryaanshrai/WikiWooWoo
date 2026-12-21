@@ -197,8 +197,8 @@ Alert definitions live in `load-and-observability.md` section 5.2; cost-specific
 |---|---|---|
 | Daily spend warning | **50%** of `GLOBAL_DAILY_SPEND_CAP_USD` before 12:00 UTC, or **80%** at any time | Check top-user SQL query and hourly registration rate |
 | Hourly spend anomaly | 1-hour spend > **3x** trailing 7-day same-hour average (min USD 2) | Check for new accounts abusing open registration (D-55) or a fallback to a costlier model (D-68) |
-| Global daily spend cap tripped | **100%** (`wk_spend_capped == 1`, D-67) | Service returns 503 until 00:00 UTC; disable abusive accounts via CLI, enable D-70 abuse playbook (email-domain allowlist / invite codes, then CAPTCHA) if under attack, or raise cap via CLI if organic |
-| Per-run cap hits elevated | `end_reason = cost_cap` > **2%** of runs in 1 h | Inspect traces in Langfuse for runaway research loops, broken prompt caching, or huge reasoning outputs |
+| Global daily spend cap tripped | **100%** (`wk_spend_capped == 1`, D-67) | Service returns 503 until 00:00 UTC; disable abusive accounts via CLI, confirm Turnstile is active (`CAPTCHA_ENABLED=true`, D-76), and apply D-70 abuse playbook (email-domain allowlist / invite codes / closed) if under attack, or raise cap via CLI if organic |
+| Per-run cap hits elevated | `end_reason = cost_cap` > **2%** of runs in 1 h | Inspect traces in Langfuse Cloud (D-72) for runaway research loops, broken prompt caching, or huge reasoning outputs |
 | Tavily credit cap approaching | **80%** of `TAVILY_DAILY_CREDIT_CAP` | Check Wikimedia limiter health & reuse rate; raise `TAVILY_FALLBACK_WAIT_SECONDS` or accept Wikimedia queueing |
 | Unreconciled invoice drift | Weekly check > **5%** | Audit `pricing.yaml`, provider SDK `usage_metadata` mapping, and `abandoned` timeout rate |
 
@@ -211,23 +211,13 @@ Alert definitions live in `load-and-observability.md` section 5.2; cost-specific
 ## Decisions needed
 
 1. **Extend `llm_usage` schema with `cache_write_tokens`, `reasoning_tokens`, and `pricing_version` (updating `persistence-and-recovery.md` 3.4 before migration 001)?**
-   - (a) Yes: store all 5 mutually exclusive token buckets (`input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`) plus `pricing_version`.
-   - (b) Keep only the 3 drafted columns (`input_tokens`, `output_tokens`, `cached_tokens`) and fold cache writes and reasoning into `input_tokens` / `output_tokens`.
-   - **Recommendation: (a).** Folding 1.25x cache writes into 1.0x `input_tokens` breaks cost math, and folding hidden reasoning into `output_tokens` hides the exact knob needed to tune `gpt-6.2-sol` and Gemini latency/cost.
+   - **Resolved: (a), D-78.** Store all 5 mutually exclusive token buckets (`input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`) plus `pricing_version`.
 
 2. **How should `abandoned` LLM reservations (worker crash or client timeout mid-call) be accounted in `daily_spend`?**
-   - (a) Release `runs.cost_usd` on crash so the resumed run is not unfairly truncated, but keep 50% of `reserved_usd` (or full conservative estimate) counted in `daily_spend` until midnight UTC so crashes cannot cause silent daily overspend.
-   - (b) Release both `runs.cost_usd` and `daily_spend.reserved_usd` fully on `abandoned`.
-   - (c) Keep 100% charged to both `runs.cost_usd` and `daily_spend`.
-   - **Recommendation: (a).** Protects the operator's global daily spend cap against provider-billed timeouts while preserving a fair USD 0.50 budget for an innocent resumed run.
+   - **Resolved: (a), D-78.** Release `runs.cost_usd` on crash so the resumed run keeps its fair USD 0.50 cap, while keeping 50% (or conservative estimate) of `reserved_usd` counted in `daily_spend` until 00:00 UTC.
 
 3. **How should `ANSWER_RESERVE_USD` be configured (`ADR-005` Open Question 1)?**
-   - (a) Compute automatically at startup per preset from the most expensive model in each stage's fallback chain (`max_writer_res + max_judge_res + USD 0.01`, yielding USD 0.10 for all mid-tier chains), failing startup if >= 50% of `RUN_COST_CAP_USD`.
-   - (b) Static config value `ANSWER_RESERVE_USD = 0.10` regardless of preset.
-   - (c) Reserve enough for two writer attempts (`~USD 0.18`) so the optional validation retry is always funded.
-   - **Recommendation: (a).** Prevents silent drift if presets or prices change, guarantees 1 full write + judge pass on `cost_cap`, and leaves USD 0.40 for research.
+   - **Resolved: (a), D-78.** Compute automatically at startup per preset from the most expensive model in each stage's fallback chain (`max_writer_res + max_judge_res + USD 0.01`, failing startup if >= 50% of `RUN_COST_CAP_USD`).
 
 4. **Add a dedicated `TAVILY_DAILY_CREDIT_CAP` alongside `GLOBAL_DAILY_SPEND_CAP_USD` (D-63)?**
-   - (a) Yes (default 500 credits/day, or `monthly_plan / 31`), gracefully falling back to waiting on the Wikimedia limiter when hit, while also charging Tavily calls into `llm_usage` / `daily_spend`.
-   - (b) No separate Tavily cap; rely only on `GLOBAL_DAILY_SPEND_CAP_USD`.
-   - **Recommendation: (a).** Prevents a prolonged Wikimedia slowdown from exhausting a small Tavily plan (e.g. 1,000 free credits/month) in a single afternoon without pausing the whole service.
+   - **Resolved: (a), D-78.** Yes (default 500 credits/day, or `monthly_plan / 31`), gracefully falling back to waiting on the Wikimedia limiter when hit, while also charging Tavily calls into `llm_usage` / `daily_spend`.

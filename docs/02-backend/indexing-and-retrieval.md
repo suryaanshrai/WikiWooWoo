@@ -65,7 +65,7 @@ Implemented in `wikiwoowoo/indexing/chunker.py` (run inside `asyncio.to_thread` 
 ### 3.1 Storage format: `halfvec(1536)`
 
 Aligned with `../05-performance/embeddings-benchmark-plan.md` sections 1 & 4, we store embeddings as **`halfvec(1536)`** rather than `vector(1536)` (superseding the initial draft type in `persistence-and-recovery.md` 3.5):
-- Halves vector column + HNSW index RAM (~1.15 GB vs ~2.3 GB at 150k chunks on a 16 GB VPS) with < 0.5 percentage point recall difference ([pgvector README](https://github.com/pgvector/pgvector)).
+- Halves vector column + HNSW index RAM (~1.15 GB vs ~2.3 GB at 150k chunks on the 8 GB VPS, D-71, D-78) with < 0.5 percentage point recall difference ([pgvector README](https://github.com/pgvector/pgvector)).
 - Standardizes on **1,536 dimensions** so OpenAI `text-embedding-3-small` (launch default), OpenAI `text-embedding-3-large` (1536 MRL), and Google `gemini-embedding-001` (1536 MRL + client L2 re-normalization) all fit the exact same column and index without DDL changes.
 
 ### 3.2 DDL sketch for collection tables
@@ -310,16 +310,10 @@ Immediately after `retrieve()` returns chunks, `EvidenceSnapshotter` executes on
 ## Decisions needed
 
 1. **Vector column storage type on `chunks.embedding` (reconciling `persistence-and-recovery.md` 3.5 `vector(1536)` with `embeddings-benchmark-plan.md` 4 `halfvec(1536)`):**
-   - (a) Use `halfvec(1536)` with `halfvec_cosine_ops` from migration 001 (halves HNSW RAM from ~2.3 GB to ~1.15 GB at 150k chunks; supports pgvector 0.8/1.0).
-   - (b) Use `vector(1536)` with `vector_cosine_ops` (full 32-bit float; double RAM).
-   - **Recommendation: (a).** Cuts VPS memory pressure in half at cap 50 with negligible recall impact (<0.5 pp), and is verified during the M1/M2 retrieval benchmark (`embeddings-benchmark-plan.md` 5.1).
+   - **Resolved: (a), D-78.** Use `halfvec(1536)` with `halfvec_cosine_ops` from migration 001 (halves HNSW RAM to ~1.15 GB at 150k chunks on the 8 GB VPS, D-71).
 
 2. **FTS query construction for multi-word research questions in `R3` Hybrid RRF:**
-   - (a) Run `websearch_to_tsquery('english', $q)` first; if it returns `< 5` FTS hits, automatically fall back inside the same retrieval call to an `OR`-based `tsquery` built from extracted non-stopword lexemes (so long questions don't get zero FTS hits from strict `AND`).
-   - (b) Use `websearch_to_tsquery('english', $q)` only.
-   - **Recommendation: (a).** Natural-language sub-questions often contain 6–12 words that don't all appear in one 400-token chunk; falling back to `OR` lexemes on `< 5` hits preserves lexical precision on short entity queries while preventing silent FTS starvation on verbose questions.
+   - **Resolved: (a), D-78.** Run `websearch_to_tsquery('english', $q)` first; if `< 5` FTS hits, automatically fall back inside the same retrieval call to an `OR`-joined lexeme `tsquery`.
 
 3. **Boosting articles explicitly fetched/reused by the current run during whole-collection retrieval (D-38):**
-   - (a) Search the whole unexpired collection uniformly (pure RRF score, no artificial boost), relying on `R3` relevance + `R5` rerank (if evals adopt it) to surface the best passages regardless of which run ingested them.
-   - (b) Add a small score bonus (`+0.005` RRF) for articles explicitly fetched or reused by the current run.
-   - **Recommendation: (a)** as the clean baseline; test (b) only if E3 retrieval evals show distractor articles from other runs crowding out an article the current run just fetched.
+   - **Resolved: (a), D-78.** Search the whole unexpired collection uniformly (pure RRF score, no artificial boost) as baseline; test an explicit boost only if E3 evals show crowding out.

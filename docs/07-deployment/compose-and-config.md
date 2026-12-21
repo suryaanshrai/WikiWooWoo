@@ -2,7 +2,7 @@
 
 Status: draft v0.1 (2026-12-21).
 
-Requirements: OPS-1, REL-1, REL-2, REL-5, SEC-4, OBS-1, OPS-3. Decisions: D-36, D-44, D-45, D-49, D-56, D-61, D-64, D-70. Architecture inputs: `../01-architecture/overview.md` 5 and 8.8, `persistence-and-recovery.md` 4, `08-langgraph/pitfalls.md` 3.3, 4.2.
+Requirements: OPS-1, REL-1, REL-2, REL-5, SEC-4, OBS-1, OPS-3. Decisions: D-36, D-44, D-45, D-49, D-56, D-61, D-64, D-70, D-71, D-72, D-74, D-75, D-76, D-78. Architecture inputs: `../01-architecture/overview.md` 5 and 8.8, `persistence-and-recovery.md` 4, `08-langgraph/pitfalls.md` 3.3, 4.2.
 
 This doc describes the files and procedures; it ships no code. File names and commands are the contract that `02-backend/` implements.
 
@@ -17,12 +17,11 @@ This doc describes the files and procedures; it ships no code. File names and co
     db_app_url  db_migrate_url  jwt_signing_key  token_pepper
     anthropic_api_key  gemini_api_key  openai_api_key  tavily_api_key
     smtp_password  langfuse_public_key  langfuse_secret_key  selftest_key
+    turnstile_secret_key
   deploy.sh                      one-command deploy (OPS-1)
   .last_version                  previous image tag, for rollback
-/opt/langfuse/                   separate project (topology.md Decisions needed 1)
-  docker-compose.yml             upstream file, pinned versions
-  .env                           0600, Langfuse secrets
 ```
+*(No `/opt/langfuse/` directory: tracing uses Langfuse Cloud free tier, D-72.)*
 
 ## 2. Compose structure (app project)
 
@@ -39,7 +38,8 @@ x-app: &app
     WK_SECRETS_DIR: /run/secrets
   secrets: [db_app_url, jwt_signing_key, token_pepper, anthropic_api_key,
             gemini_api_key, openai_api_key, tavily_api_key, smtp_password,
-            langfuse_public_key, langfuse_secret_key, selftest_key]
+            langfuse_public_key, langfuse_secret_key, selftest_key,
+            turnstile_secret_key]
   volumes: ["./config/model-presets.yaml:/app/config/model-presets.yaml:ro"]
   extra_hosts: ["host.docker.internal:host-gateway"]   # host Postgres (topology.md 5)
   user: "10001:10001"
@@ -68,12 +68,12 @@ services:
     stop_grace_period: 25s
     deploy:
       resources:
-        limits: { cpus: "1.0", memory: 768M }
+        limits: { cpus: "0.75", memory: 512M }   # sized for 2 vCPU / 8 GB VPS (D-71)
 
   worker:
     <<: *app
     command: ["wikiwoowoo", "worker"]
-    networks: [wk_app, langfuse]
+    networks: [wk_app]
     healthcheck:
       test: ["CMD", "wikiwoowoo", "health", "worker"]  # heartbeat file mtime < 45 s
       interval: 15s
@@ -83,7 +83,7 @@ services:
     stop_grace_period: 45s                   # 30 s drain + margin (overview 8.8)
     deploy:
       resources:
-        limits: { cpus: "2.0", memory: 2G }
+        limits: { cpus: "1.25", memory: 1536M }  # sized for 2 vCPU / 8 GB VPS (D-71)
 
   migrate:
     <<: *app
@@ -109,9 +109,6 @@ networks:
   wk_app:
     ipam:
       config: [{ subnet: 172.30.0.0/24 }]   # stable for pg_hba and FORWARDED_ALLOW_IPS
-  langfuse:
-    external: true
-    name: langfuse_default
 ```
 
 Notes:
@@ -121,7 +118,7 @@ Notes:
 | Restart policy | `unless-stopped` for api and worker; `"no"` for one-shots | A crashed process comes back; an operator `stop` stays stopped |
 | Healthchecks | CLI subcommand in the image (no `curl` in slim images) | api: `/readyz` (DB, migrations at head, LISTEN alive). worker: the event loop touches `/tmp/heartbeat` every 15 s, so a blocked loop (pitfalls 2.2) turns unhealthy |
 | Unhealthy containers | Docker Compose does not restart an unhealthy container by itself | Restart comes from the process exiting; the worker's own watchdog exits if its heartbeat is stale for 60 s. Alerts read health (`observability-and-alerts.md`) |
-| Resource limits | `deploy.resources.limits` | Applied by Docker Compose without Swarm (re-check the Compose spec at install: <https://docs.docker.com/reference/compose-file/deploy/>). Without limits, Langfuse or a parse spike can OOM Postgres |
+| Resource limits | `deploy.resources.limits` | Applied by Docker Compose without Swarm (re-check the Compose spec at install: <https://docs.docker.com/reference/compose-file/deploy/>). Without limits, a parse spike can OOM Postgres on the 8 GB VPS (D-71) |
 | `init: true` | tini | Python as PID 1 ignores default signal handling quirks; SIGTERM must reach the drain handler |
 | `stop_grace_period` | api 25 s, worker 45 s | Docker sends SIGKILL after it. Worker drain needs 30 s (overview 8.8) |
 | Profiles | `ops` for migrate and cli | `docker compose up` never starts them by accident |
@@ -136,8 +133,8 @@ Dev override `compose.dev.yaml` adds `postgres` (`pgvector/pgvector:pg<N>`, same
 
 | Kind | Where | In git | Examples |
 |---|---|---|---|
-| Non-secret config | `config/app.env` (template `config/app.env.example` in the repo) | Template only | `PUBLIC_BASE_URL`, `GLOBAL_MAX_ACTIVE_RUNS=10`, `GLOBAL_DAILY_SPEND_CAP_USD`, `USER_DAILY_RUN_QUOTA=20`, `INDEX_TTL=7d`, `CLARIFICATION_TTL=3h`, `CHECKPOINT_RETENTION_DAYS=30`, `FORWARDED_ALLOW_IPS=172.30.0.1`, `SMTP_HOST`, `SMTP_FROM`, `WIKIMEDIA_USER_AGENT`, `LANGFUSE_HOST=http://langfuse-web:3000`, `OPS_ALERT_EMAIL`, `OPS_WEBHOOK_URL`, `HEARTBEAT_URL`, `REGISTRATION_MODE=open` |
-| Secrets | One file per secret in `secrets/`, mounted as Compose secrets at `/run/secrets/<name>` | Never | DB URLs, JWT key, token pepper, provider keys, SMTP password, Langfuse keys, self-test key |
+| Non-secret config | `config/app.env` (template `config/app.env.example` in the repo) | Template only | `PUBLIC_BASE_URL`, `GLOBAL_MAX_ACTIVE_RUNS=10` (D-74), `GLOBAL_DAILY_SPEND_CAP_USD`, `USER_DAILY_RUN_QUOTA=20`, `INDEX_TTL=7d`, `CLARIFICATION_TTL=3h`, `CHECKPOINT_RETENTION_DAYS=30`, `FORWARDED_ALLOW_IPS=172.30.0.1`, `SMTP_HOST`, `SMTP_FROM`, `WIKIMEDIA_USER_AGENT`, `LANGFUSE_HOST=https://cloud.langfuse.com` (D-72), `CAPTCHA_ENABLED=true` (D-76), `TURNSTILE_SITE_KEY` (D-76), `OPS_ALERT_EMAIL`, `OPS_WEBHOOK_URL`, `HEARTBEAT_URL`, `REGISTRATION_MODE=open` (D-75) |
+| Secrets | One file per secret in `secrets/`, mounted as Compose secrets at `/run/secrets/<name>` | Never | DB URLs, JWT key, token pepper, provider keys, SMTP password, Langfuse Cloud keys (D-72), Turnstile secret key (D-76), self-test key |
 
 Rules:
 
@@ -146,7 +143,7 @@ Rules:
 - Nothing secret goes into the image, build args, `environment:` blocks, `docker inspect` output or logs. Build args are visible in image history.
 - Provider keys: one key per provider, scoped to a dedicated project or workspace with its own spend limit at the provider (defense in depth for D-55, see `rollout-checklist.md`).
 - `secrets/` is copied to the operator's password manager; it is never in the offsite database backup.
-- Langfuse uses its own `.env` (0600) because its images read plain environment variables.
+- Langfuse Cloud keys live in `secrets/langfuse_public_key` and `secrets/langfuse_secret_key` like all other app secrets (D-72; no local Langfuse `.env`).
 
 ### 3.2 Generating secrets
 
@@ -177,7 +174,7 @@ Rules:
 | Scan | Trivy or Docker Scout in CI; fail on critical CVEs with a fix available |
 | Size target | Under 400 MB runtime |
 
-Where to build: Decisions needed 1.
+Where to build: CI builds, scans, and pushes to a private registry (e.g., GHCR); VPS pulls by tag (D-78).
 
 ## 5. Migrations on deploy
 
@@ -221,7 +218,7 @@ flowchart TD
 | Old container gets SIGTERM | uvicorn stops accepting; open SSE streams would block graceful shutdown forever | On shutdown the app sends `event: reconnect` with `retry: 1000` to every stream and closes it, then exits within 20 s |
 | Gap until the new container is healthy | About 5 to 15 s of 502 from the proxy | SPA retries REST with backoff; SSE clients reconnect with `Last-Event-ID` (ADR-006); external senders retry with the same `request_id`, which is idempotent (FR-1, NFR-2) |
 
-Zero-downtime option: two services `api-1` and `api-2` on ports 8081 and 8082, both listed in the proxy upstream, restarted one at a time. Costs 11 more Postgres connections and a proxy upstream with health checks (`reverse-proxy.md` 6). Decisions needed 2.
+Zero-downtime option: two services `api-1` and `api-2` on ports 8081 and 8082, both listed in the proxy upstream, restarted one at a time. Costs 11 more Postgres connections and a proxy upstream with health checks (`reverse-proxy.md` 6); deferred until cap 50 (D-78).
 
 ### 7.2 worker drain and resume (REL-2)
 
@@ -276,17 +273,10 @@ Re-check at install:
 ## Decisions needed
 
 1. **Where are images built?**
-   - (a) CI builds, scans and pushes to a private registry (for example GHCR); the VPS only pulls by tag.
-   - (b) Build on the VPS with `docker compose build`.
-   - **Recommendation: (a).** Reproducible images, no compiler load on the production box, and rollback is just pulling the previous tag. Use (b) only if there is no CI.
+   - **Resolved: (a), D-78.** CI builds, scans, and pushes to a private registry (e.g., GHCR); VPS only pulls by tag.
 
 2. **How much api downtime per deploy is acceptable?**
-   - (a) Low downtime: one api container, about 5 to 15 s of 502 per deploy; clients reconnect and retry idempotently.
-   - (b) Zero downtime: two api containers restarted one at a time behind a health-checked proxy upstream.
-   - **Recommendation: (a) at launch.** SSE replay and idempotent submits make a short gap invisible except for a brief "reconnecting" indicator. Move to (b) at cap 50, when two api replicas are planned anyway.
+   - **Resolved: (a), D-78.** Low downtime at launch: one `api` container (~5–15 s of 502 per deploy; clients reconnect and retry idempotently), moving to 2 replicas at cap 50.
 
 3. **How are secrets stored on the VPS?**
-   - (a) One file per secret in `/opt/wikiwoowoo/secrets` (0400, uid 10001), mounted as Compose secrets.
-   - (b) A single `.env` file (0600) passed as environment variables.
-   - (c) Encrypted in git with sops + age, decrypted at deploy.
-   - **Recommendation: (a).** Secrets stay out of `docker inspect` and process environments, and each can be rotated alone. (c) is a good later step if more than one operator deploys.
+   - **Resolved: (a), D-78.** One file per secret in `/opt/wikiwoowoo/secrets` (`0400`, uid `10001`), mounted as Compose secrets.

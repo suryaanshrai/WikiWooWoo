@@ -64,7 +64,7 @@ flowchart LR
 | Storage type | Raw vector / chunk | Approx. HNSW index (`m=16`) / 150k chunks (cap 50, 7d TTL) | Approx. total vector + HNSW RAM (150k chunks) | Approx. at 400k chunks | Notes |
 |---|---|---|---|---|---|
 | `vector(1536)` | 6,152 B | ~1.4 GB | ~2.3 GB | ~6.1 GB | Baseline in `persistence-and-recovery.md` 3.5 |
-| **`halfvec(1536)` (recommended)** | **3,080 B** | **~0.7 GB** | **~1.15 GB** | **~3.1 GB** | **Halves RAM cliff on 16 GB VPS**; benchmarked vs `vector(1536)` in section 5 |
+| **`halfvec(1536)` (decided, D-78)** | **3,080 B** | **~0.7 GB** | **~1.15 GB** | **~3.1 GB** | **Halves RAM cliff on 8 GB VPS (D-71)**; verified vs `vector(1536)` in section 5 |
 | `halfvec(768)` (MRL) | 1,544 B | ~0.35 GB | ~0.58 GB | ~1.5 GB | Only if recall@10 drop vs 1536 is within CI |
 | `halfvec(3072)` (full large/Gemini) | 6,152 B | ~1.4 GB | ~2.3 GB | ~6.1 GB | Same RAM as `vector(1536)`; only if 3072 beats 1536 significantly |
 
@@ -149,17 +149,10 @@ Recommendation: **(a)** for v1 — the shared collection is a 7-day cache (D-51)
 ## Decisions needed
 
 1. **Initial default embedding model before the benchmark runs (D-09, D-62)?**
-   - (a) OpenAI `text-embedding-3-small` (1,536 dims), upgraded only if the section 5 benchmark shows a >= 3 pp statistically significant Strict Recall@12 or nDCG@10 gain from `gemini-embedding-001` (1,536) or `text-embedding-3-large` (1,536).
-   - (b) Google `gemini-embedding-001` (1,536 dims, `RETRIEVAL_DOCUMENT` / `RETRIEVAL_QUERY`) from day one.
-   - (c) OpenAI `text-embedding-3-large` (1,536 dims MRL) from day one.
-   - **Recommendation: (a).** Lowest risk at launch, matches existing schema/cost estimates, isolates ingestion from Gemini Tier 1 spend-rate limits, and takes one `collection reset` to upgrade after Stage A runs.
+   - **Resolved: (a), D-78.** OpenAI `text-embedding-3-small` (1,536 dims), upgraded only if the section 5 benchmark shows a >= 3 pp statistically significant Strict Recall@12 or nDCG@10 gain from `gemini-embedding-001` (1,536) or `text-embedding-3-large` (1,536).
 
 2. **pgvector column type for `chunks.embedding`?**
-   - (a) `halfvec(1536)` with `halfvec_cosine_ops` HNSW (verified for >= 99% recall retention in Stage A, fallback to `vector(1536)` if below).
-   - (b) `vector(1536)` with `vector_cosine_ops` HNSW (as drafted in `persistence-and-recovery.md` 3.5).
-   - **Recommendation: (a).** Halves vector + HNSW RAM (~1.15 GB vs ~2.3 GB at 150k chunks), directly protecting the 16 GB VPS memory budget (`07-deployment/topology.md` 7.2).
+   - **Resolved: (a), D-78.** `halfvec(1536)` with `halfvec_cosine_ops` HNSW (verified for >= 99% recall retention in Stage A, fallback to `vector(1536)` if below), protecting the 8 GB VPS memory budget (D-71).
 
 3. **Benchmark corpus & labelling scope before launch?**
-   - (a) 30 answerable seed questions + ~50 distractor articles (~4k–6k chunks), Claude-drafted graded qrels with user spot-checking 5–10 queries, plus a 150k-chunk synthetic HNSW latency probe.
-   - (b) Skip offline retrieval qrels and rely solely on end-to-end `/eval` `Q` across models.
-   - **Recommendation: (a).** End-to-end `Q` confounds retrieval misses with LLM writer errors; offline qrels pinpoint whether misses come from embedding, chunking, or fusion for under USD 10.
+   - **Resolved: (a), D-78.** 30 answerable seed questions + ~50 distractor articles (~4k–6k chunks), Claude-drafted graded qrels with user spot-checking 5–10 queries, plus a 150k-chunk synthetic HNSW latency probe.

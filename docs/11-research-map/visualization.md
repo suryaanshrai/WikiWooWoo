@@ -42,7 +42,7 @@ Type is shown by **shape cue + size + colour treatment**, never colour alone (WC
 | question | 8 px | Cluster colour | None; failed/cancelled = dashed ring, hollow fill | Shown on zoom / hover (truncated 40 chars) |
 | topic | 6 to 18 px by question count | Cluster colour | None; merged-with-article = thin "read" ring | Shown above text-fade threshold, larger topics first |
 | article | 5 to 12 px by times cited | Neutral (muted) | Small "W" glyph or square marker | On hover / zoom |
-| claim | 4 px | Muted cluster tint | Diamond marker | On hover only |
+| claim | 4 px | Marker yellow (`--cite-highlight-strong`, D-77, D-78) | Diamond marker | On hover only |
 
 Edges: 1 px, 25 to 35 % opacity of the foreground colour; `related` edges dotted; weight adds up to 1.5 px. Arrows off. On hover/focus, connected edges go to 80 % opacity and take the cluster colour.
 
@@ -67,7 +67,7 @@ Implemented as Sigma node/edge reducers over one graphology graph, so state chan
 | Filtered out | Hidden (type, date, chat, cluster filters) |
 | Search match | Matches full opacity, others 25 %; Enter animates camera to best match |
 | Timeline | Nodes with `first_seen_at` after the slider value hidden; during play, nodes fade in |
-| Claims (all-chats default) | Hidden until a node is focused or the Claims chip is on (Decisions needed 2) |
+| Claims (all-chats default) | Hidden until a node is focused or the Claims chip is on (D-78) |
 
 ## 6. Performance limits and level of detail
 
@@ -161,11 +161,6 @@ Entry points: a "Map" button in each chat header (chat scope) and a "Research ma
 ## Decisions needed
 
 1. **Which graph renderer?**
-   - (a) Sigma.js + graphology (WebGL).
-   - (b) react-force-graph 2D (Canvas, d3-force).
-   - (c) Cytoscape.js (Canvas, WebGL preview).
-   - **Recommendation: (a).** WebGL headroom for the about 3k-node worst case, reducers for cheap filter/hover/focus, and graphology utilities for the local graph; (b) is the fallback if the team wants the fastest MVP.
+   - **Resolved: (a), D-78.** Sigma.js v4 + graphology (WebGL).
 2. **Are claim nodes shown by default in the all-chats map?**
-   - (a) Hidden until a node is focused or the Claims filter is on.
-   - (b) Always shown.
-   - **Recommendation: (a).** Claims are about half of all nodes and add detail, not structure; they stay on by default in chat scope.
+   - **Resolved: (a), D-78.** Hidden until a node is focused or the Claims filter is on.

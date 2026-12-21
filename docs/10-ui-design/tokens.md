@@ -257,23 +257,10 @@ A sketch, not final code. Assumes Tailwind v4 CSS-first config with `@theme` and
 ## Decisions needed
 
 1. **Answer prose typeface.**
-   - (a) Geist Sans everywhere, answer at 16/26.
-   - (b) A text serif for the answer only (Source Serif 4, SIL OFL 1.1), Geist for UI.
-   - (c) Inter for UI and answer.
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | One family, fewer bytes, matches Vercel/Linear references, consistent | Answer looks like UI text |
-   | (b) | Answer reads like reference text; clear Read vs Operate split | Second family; serif + premium reads close to a known generated-design look; mixing faces inside citations needs care |
-   | (c) | Very familiar, great hinting | Category default; no matching mono |
-   - **Recommendation: (a).** One well-tuned family carries product UI (impeccable Operate guidance); the larger prose size and 68ch measure already separate the answer.
+   - **Resolved: (a), D-77.** Geist Sans everywhere, answer at `16/26 px`.
 
 2. **Accent hue.**
-   - (a) Reference blue near Wikipedia's link colour (hue 262).
-   - (b) Teal (hue ~190).
-   - (c) Neutral-only accent (black / white primary buttons like Vercel), blue only for links.
-   - **Recommendation: (a).** Blue means "goes to Wikipedia" in this product; a second hue for buttons would dilute the evidence trace. (c) is a strong runner-up if the team prefers monochrome buttons.
+   - **Resolved: (a), D-77.** Reference blue near Wikipedia's link colour (OKLCH hue `262`).
 
 3. **Default UI text size.**
-   - (a) 13 px (`text-sm`) for chrome, 14 px for headlines and inputs.
-   - (b) 14 px for chrome, 15 px for headlines and inputs.
-   - **Recommendation: (a)**, pending the Windows rendering check in Open question 2; fall back to (b) if 13 px looks thin.
+   - **Resolved: (a), D-78.** `13 px` (`text-sm`) for chrome, `14 px` for headlines and inputs (falling back to `14/15 px` only if Windows 100%-scaling check shows thin rendering).

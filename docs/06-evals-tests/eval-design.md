@@ -136,6 +136,6 @@ Retrieval relevance labels for E3/E7: for 25 answerable cases, Claude drafts rel
 
 ## Decisions needed
 
-1. Default judges per case? A) 3 (recommended) B) 1 for smoke, 3 for release C) 5.
-2. Composite weights in section 2: accept as initial? A) yes, revisit after calibration (recommended) B) equal weights.
-3. Gate thresholds in section 4: provisional until first baseline? A) yes, set final after baseline (recommended) B) enforce now.
+1. Default judges per case? **Resolved: (A), D-78.** 3 judges per case.
+2. Composite weights in section 2: accept as initial? **Resolved: (A), D-78.** Accept, revisit after calibration.
+3. Gate thresholds in section 4: provisional until first baseline? **Resolved: (A), D-78.** Provisional until first baseline.

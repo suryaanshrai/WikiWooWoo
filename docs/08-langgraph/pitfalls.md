@@ -139,22 +139,11 @@ Each item: what goes wrong, why it matters here (requirement IDs), mitigation, s
 1. Will a connection pooler (PgBouncer) sit in front of Postgres on the user's server? It changes 3.4.
 2. Which Python version does the server's container base image use? We need 3.11+, recommend 3.12.
 3. Is a weekly dependency-upgrade window acceptable, given how often these packages change (patches weekly, minors monthly)?
-4. Do traces need redaction (user questions) before they reach LangSmith?
+4. ~~Do traces need redaction before they reach LangSmith?~~ Resolved by D-72: tracing uses Langfuse Cloud (free tier) and **must** redact user emails, tokens, and secrets before export (SEC-4).
 
 ## Decisions needed
 
-1. **Dependency policy?**
-   - A. Pin majors in `pyproject.toml`, exact versions in a lockfile, upgrade weekly behind the smoke eval suite (recommended).
-   - B. Pin exact versions and upgrade only for security fixes.
-   - C. Float within majors (fast fixes, surprise regressions such as 1.1 and 1.2 above).
-2. **Checkpointer connection path?**
-   - A. Direct connection to Postgres with an `AsyncConnectionPool` owned by the app (recommended).
-   - B. Through PgBouncer in session mode.
-   - C. Through PgBouncer in transaction mode (needs `prepare_threshold=None`, no pipeline; most open issues live here).
-3. **Structured output method across providers?**
-   - A. `method="json_schema"` everywhere with flat, all-required schemas (recommended).
-   - B. Function calling everywhere (broader schema support, less strict).
-   - C. Per-provider defaults (inconsistent behavior across Claude, Gemini, OpenAI).
-4. **Strict msgpack deserialization for checkpoints?**
-   - A. On (`LANGGRAPH_STRICT_MSGPACK=true`) with primitive-only state (recommended).
-   - B. Off (fewer surprises, weaker SEC-3 posture).
+1. **Dependency policy?** — **Resolved: (A), D-45** (pin majors in `pyproject.toml`, exact versions in `uv.lock`, weekly upgrade gated by smoke evals).
+2. **Checkpointer connection path?** — **Resolved: (A), D-44, D-45** (direct `AsyncConnectionPool` owned by the app; no PgBouncer).
+3. **Structured output method across providers?** — **Resolved: (A), D-45** (`method="json_schema"` everywhere with flat, all-required schemas).
+4. **Strict msgpack deserialization for checkpoints?** — **Resolved: (A), D-45** (`LANGGRAPH_STRICT_MSGPACK=true` with primitive-only state).

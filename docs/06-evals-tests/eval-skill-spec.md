@@ -107,5 +107,5 @@ Steps:
 
 ## Decisions needed
 
-1. Judge parallelism: A) at most 2 judge subagents at a time (recommended; protects usage limits) B) all judges in parallel.
-2. Where do eval cases live after implementation starts? A) move to `evals/cases/` with this doc pointing there (recommended) B) keep in docs.
+1. Judge parallelism: **Resolved: (A), D-78.** At most 2 judge subagents at a time.
+2. Where do eval cases live after implementation starts? **Resolved: (A), D-78.** Move to `evals/cases/` with this doc pointing there.

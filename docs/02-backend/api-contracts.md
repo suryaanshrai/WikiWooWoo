@@ -123,13 +123,13 @@ flowchart LR
 
 | Method & path | Auth | Request body | Success | Key errors |
 |---|---|---|---|---|
-| `POST /v1/auth/register` | Public | `{email, password, display_name?}` | `202 {"message": "If this email is eligible, a verification link has been sent."}` (identical for new & existing emails; anti-enumeration T12) | `422` (bad email, password <10 or >128 chars or breached), `429` (5/h per IP, 100/h global) |
+| `POST /v1/auth/register` | Public | `{email, password, display_name?, turnstile_token}` (`turnstile_token` required when `CAPTCHA_ENABLED=true`, D-76) | `202 {"message": "If this email is eligible, a verification link has been sent."}` (identical for new & existing emails; anti-enumeration T12) | `400 captcha_failed` (D-76), `422` (bad email, password <10 or >128 chars or breached), `429` (5/h per IP, 100/h global) |
 | `POST /v1/auth/verify` | Public | `{token}` | `200 {access_token, expires_in: 600, user}` + `Set-Cookie: wk_refresh` | `400 invalid_token` (expired, unknown, or already used) |
 | `POST /v1/auth/verify/resend` | Session | `{}` | `202 {"message": "Verification email sent."}` (no-op `200` if already verified) | `429` (3/h per user) |
 | `POST /v1/auth/login` | Public | `{email, password}` | `200 {access_token, expires_in: 600, user}` + `Set-Cookie: wk_refresh` | `401 invalid_credentials` (constant-time dummy argon2id check for unknown email), `403 account_disabled`, `429` (10/15m per email, 30/15m per IP) |
 | `POST /v1/auth/refresh` | Cookie + `X-WK-CSRF: 1` | empty | `200 {access_token, expires_in: 600, user}` + rotated `Set-Cookie: wk_refresh` | `401 token_expired` / `session_reuse_detected` (revokes whole family), `403 csrf_check_failed` |
 | `POST /v1/auth/logout` | Cookie + `X-WK-CSRF: 1` | `{all_sessions?: false}` | `204` + cleared `wk_refresh` cookie | `403 csrf_check_failed` |
-| `POST /v1/auth/password-reset/request` | Public | `{email}` | `202 {"message": "If an account exists, a reset link has been sent."}` (silently dropped above 3/h email, 10/h IP) | `422` |
+| `POST /v1/auth/password-reset/request` | Public | `{email, turnstile_token}` (`turnstile_token` required when `CAPTCHA_ENABLED=true`, D-76) | `202 {"message": "If an account exists, a reset link has been sent."}` (silently dropped above 3/h email, 10/h IP) | `400 captcha_failed` (D-76), `422` |
 | `POST /v1/auth/password-reset/confirm` | Public | `{token, new_password}` | `200 {"message": "Password updated. Please sign in."}` (revokes all sessions; keeps personal tokens and emails a list of them, D-70) | `400 invalid_token`, `422` |
 
 ### 3.2 User profile and settings
@@ -504,16 +504,10 @@ Implemented in the Research Map phases (`../11-research-map/implementation-plan.
 ## Decisions needed
 
 1. **Should `GET /v1/runs/{run_id}` include the full `events[]` list by default, or require `?include_events=true`?**
-   - (a) Include `events[]` by default (`include_events=true`), with optional `?include_events=false` for lightweight polling and `?since_seq=<n>` for incremental polling fallback.
-   - (b) Omit `events[]` by default and require a separate `GET /v1/runs/{run_id}/events?format=json` call.
-   - **Recommendation: (a).** One round trip opens any historical or in-flight run cleanly and seeds `last_event_seq` for SSE reconnect without extra latency, while `?since_seq=` handles the `429 too_many_streams` polling fallback cleanly.
+   - **Resolved: (a), D-78.** Include `events[]` by default (`include_events=true`), with optional `?include_events=false` for lightweight polling and `?since_seq=<n>` for incremental polling fallback.
 
 2. **How should personal API token default `interactive` mode behave when omitted on `POST /v1/runs`?**
-   - (a) Default `interactive = false` for personal API tokens (external non-interactive senders, FR-8) and `interactive = user.settings.interactive_clarification` (default `true`) for browser sessions.
-   - (b) Always default to `user.settings.interactive_clarification` regardless of credential type.
-   - **Recommendation: (a).** External scripts rarely implement a clarification callback loop; defaulting personal tokens to non-interactive (while still allowing explicit `"interactive": true`) prevents silent 3-hour pauses on automated callers.
+   - **Resolved: (a), D-78.** Default `interactive = false` for personal API tokens (external non-interactive senders, FR-8) and `interactive = user.settings.interactive_clarification` (default `true`) for browser sessions.
 
 3. **Should `GET /v1/runs/{run_id}` expose model names from the frozen preset to end users?**
-   - (a) Expose only `mode` (`fast`/`detailed`) and opaque `preset_id` to end users; keep stage-to-model details in operator logs and Langfuse (consistent with D-61 hiding provider selection).
-   - (b) Expose a read-only `models_used` summary on completed runs for user transparency.
-   - **Recommendation: (a)** for v1 (keeps the UI focused on quality/speed modes per D-61 and avoids user confusion when cross-provider fallbacks fire); revisit if users ask for model transparency.
+   - **Resolved: (a), D-78.** Expose only `mode` (`fast`/`detailed`) and opaque `preset_id` to end users; keep stage-to-model details in operator logs and Langfuse Cloud (D-61, D-72).

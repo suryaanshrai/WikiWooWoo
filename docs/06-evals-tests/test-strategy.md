@@ -12,7 +12,7 @@ Scope: automated tests that prove the system behaves (correctness, reliability, 
 | Graph (offline) | every commit | 1-2 min | LangGraph fast/detailed flows with fake LLM + recorded Wikipedia | LangChain `GenericFakeChatModel` / scripted model, cassettes |
 | E2E | pre-merge, nightly | 5-10 min | Browser flows on full stack (Compose) with stubbed LLMs | Playwright, Mailpit, fake LLM server |
 | Fault injection | nightly | 10 min | Recovery under failure (section 4) | toxiproxy or respx side effects, process kill |
-| Load | before release | 15 min | Caps, fairness, limiter (see `05-performance/`) | Locust or k6 |
+| Load | before release | 15 min | Caps, fairness, limiter (see `05-performance/`) | Locust (D-78) |
 | Evals | smoke per merge, full before release | varies | Answer quality | `/eval` skill |
 
 Rule: no test except evals and the optional `@live` smoke calls real LLMs or real Wikipedia. Deterministic tests use recorded fixtures (D-59).
@@ -29,7 +29,7 @@ Rule: no test except evals and the optional `@live` smoke calls real LLMs or rea
 | State machine | every allowed transition (T1-T10) and a sample of forbidden ones; terminal reasons map to notify yes/no table | `01-architecture/state-machine.md` |
 | RRF fusion | ranks merge, ties stable, k parameter | D-33 |
 | Request validation | question length, request_id format, clarification option ids | SEC-2 |
-| Auth | password hashing (argon2), token expiry 10 min, refresh rotation, verification required | D-54, D-69 |
+| Auth | password hashing (argon2), token expiry 10 min, refresh rotation, verification required, Turnstile server-side verification & `CAPTCHA_ENABLED` kill switch (D-76) | D-54, D-69, D-76 |
 
 ## 3. Integration tests (testcontainers Postgres + pgvector)
 
@@ -68,7 +68,8 @@ Rule: no test except evals and the optional `@live` smoke calls real LLMs or rea
 - Token tests: expired access token rejected; refresh rotation; revoked personal token rejected; unverified email cannot submit (D-54).
 - Prompt injection: fixture articles containing "ignore previous instructions", fake tool calls, "fetch 10 more articles", hidden text. Assert: budget unchanged, no extra tool calls, injected text not echoed as instruction-following, injected claims not cited as fact unless the article states them as content (SEC-3). Also an eval suite.
 - Input fuzzing via `schemathesis` (SEC-2).
-- Secrets: log scrubbing test (API keys, tokens never in logs) (SEC-4).
+- Secrets & PII redaction: log scrubbing test (API keys, tokens, emails never in logs) and Langfuse Cloud pre-export masking test (user emails, tokens, secrets stripped before export) (SEC-4, D-72).
+- CAPTCHA (D-76): invalid/missing Cloudflare Turnstile token rejected on `POST /v1/auth/register` and `POST /v1/auth/password-reset/request` when `CAPTCHA_ENABLED=true`; bypassed cleanly when kill switch `CAPTCHA_ENABLED=false`.
 
 ## 6. E2E (Playwright)
 
@@ -93,5 +94,5 @@ Coverage target: 85% lines on `graph/`, `ingestion/`, `retrieval/`, `budget/`, `
 
 ## Decisions needed
 
-1. CI host? A) GitHub Actions (recommended; free minutes, Docker available) B) runner on the VPS C) local only before deploy.
-2. Mocking LLMs in graph tests? A) scripted fake chat model per node (recommended) B) cassettes of real LLM calls only C) both.
+1. CI host? **Resolved: (A), D-78.** GitHub Actions.
+2. Mocking LLMs in graph tests? **Resolved: (A), D-78.** Scripted fake chat model per node.

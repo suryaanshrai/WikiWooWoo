@@ -231,18 +231,7 @@ Requirements touched: FR-5, FR-7 (clarification UI), FR-9, FR-11.
 
 ## Decisions needed
 
-1. **Runtime: open-source LangGraph in our FastAPI, or LangGraph Agent Server?**
-   - A. Open-source `langgraph` library inside FastAPI + our own queue, slots, SSE (recommended: MIT, own server and Postgres per D-04, no Enterprise contract, per-user limits and `(user, request_id)` idempotency need custom code anyway).
-   - B. Agent Server on LangSmith Cloud (fast start; data leaves the user's server; serverless tier not for customer-facing).
-   - C. Self-hosted Agent Server (needs Enterprise licence).
-2. **Agent construction: custom `StateGraph` or `create_agent` + middleware?**
-   - A. Custom `StateGraph` with explicit nodes and budget counters (recommended; see `adoption-plan.md` section 3).
-   - B. `create_agent` with `ToolCallLimitMiddleware(thread_limit=3)` per tool (less code; counts calls not fetches; known resume bug).
-   - C. Custom outer graph with a `create_agent` research sub-loop.
-3. **Vector store access: raw pgvector SQL or `langchain-postgres` `PGVectorStore`?**
-   - A. Raw SQL over our own tables (recommended; see `adoption-plan.md` section 6).
-   - B. `PGVectorStore` mapped onto our table.
-4. **Tracing backend for OBS-3?**
-   - A. LangSmith Cloud Developer/Plus with metadata `run_id`, `user_id` (recommended for day one).
-   - B. Self-hosted Langfuse (more infra: ClickHouse, Redis, S3).
-   - C. OTel only to an existing collector.
+1. **Runtime: open-source LangGraph in our FastAPI, or LangGraph Agent Server?** — **Resolved: (A), D-36** (open-source MIT `langgraph` inside FastAPI).
+2. **Agent construction: custom `StateGraph` or `create_agent` + middleware?** — **Resolved: (A), D-27, D-45** (custom `StateGraph` with explicit nodes and Postgres budget ledger).
+3. **Vector store access: raw pgvector SQL or `langchain-postgres` `PGVectorStore`?** — **Resolved: (A), D-45** (raw pgvector SQL on own tables; `halfvec(1536)` per D-78).
+4. **Tracing backend for OBS-3?** — **Resolved: D-72 (overrides D-37 self-hosting).** Langfuse Cloud (free tier) using `CallbackHandler` with mandatory pre-export redaction of user emails and tokens (SEC-4).

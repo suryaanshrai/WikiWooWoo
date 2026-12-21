@@ -58,13 +58,13 @@ Read slices with offset = L-number.
 - L30 Open questions
 - L34 Decisions needed
 
-## `ADR-008-langfuse-self-hosted.md` (34 lines)
+## `ADR-008-langfuse-self-hosted.md` (35 lines)
 - L5 Context
 - L9 Decision
 - L13 Consequences
 - L20 Alternatives
-- L28 Open questions
-- L32 Decisions needed
+- L29 Open questions
+- L33 Decisions needed
 
 ## `ADR-009-process-model.md` (33 lines)
 - L5 Context
@@ -126,7 +126,7 @@ Read slices with offset = L-number.
 - L23 Open questions
 - L27 Decisions needed
 
-## `concurrency-and-budgets.md` (357 lines)
+## `concurrency-and-budgets.md` (353 lines)
 - L7 1. Contended resources
 - L20 2. Slot scheduler (NFR-1, D-07, D-40)
   - L22 2.1 Rule
@@ -154,12 +154,12 @@ Read slices with offset = L-number.
   - L273 7.2 Capacity math (estimates)
 - L282 8. LLM provider rate limits (REL-3)
 - L292 9. Postgres connections (D-44)
-- L307 10. Timeouts and retries (REL-3, REL-5)
-- L327 Open questions
-- L335 Decisions needed
-  - L349 Resolved at checkpoint 2
+- L306 10. Timeouts and retries (REL-3, REL-5)
+- L326 Open questions
+- L334 Decisions needed
+  - L345 Resolved at checkpoint 2
 
-## `multi-user-and-security.md` (272 lines)
+## `multi-user-and-security.md` (273 lines)
 - L7 1. Identity model (D-54)
 - L18 2. Account flows
   - L20 2.1 Register and verify
@@ -176,41 +176,41 @@ Read slices with offset = L-number.
 - L173 7. Input validation (SEC-2)
 - L194 8. Prompt-injection defenses (SEC-3)
 - L213 9. Secrets (SEC-4)
-- L227 10. Threat model
-- L253 Open questions
-- L260 Decisions needed
-  - L264 Resolved at checkpoint 2
+- L228 10. Threat model
+- L254 Open questions
+- L261 Decisions needed
+  - L265 Resolved at checkpoint 2
 
-## `overview.md` (597 lines)
+## `overview.md` (585 lines)
 - L20 1. Summary
 - L30 2. System context
 - L60 3. Containers
-- L102 4. Components
-- L169 5. Process model
-  - L171 5.1 Recommendation
-  - L189 5.2 How work is dispatched: Postgres queue (recommended)
-- L202 6. Graph shapes per mode (summary)
-- L237 7. Data and event flow
-  - L239 7.1 Write paths
-  - L252 7.2 Read paths
-  - L257 7.3 SSE fan-out across processes
-  - L292 7.4 Two streams per browser tab
-  - L303 7.5 Reverse proxy requirements for SSE (user's existing proxy, D-56)
-- L316 8. Key sequences
-  - L318 8.1 Submit, including the duplicate `request_id` race (FR-1, NFR-2)
-  - L351 8.2 Fast-mode run
-  - L394 8.3 Detailed-mode run
-  - L430 8.4 Clarification pause, resume after hours, and inactivity expiry (FR-7, FR-21, D-53)
-  - L466 8.5 Notification: browser ACK vs email fallback (FR-6, FR-9, FR-10, REL-4)
-  - L499 8.6 Crash and resume (REL-2)
-  - L524 8.7 Cancel (FR-14)
-  - L551 8.8 Deploy drain (REL-2, OPS-1)
-- L555 9. Configuration (architecture-level)
-- L577 Open questions
-- L585 Decisions needed
-  - L589 Resolved at checkpoint 2
+- L90 4. Components
+- L157 5. Process model
+  - L159 5.1 Recommendation
+  - L177 5.2 How work is dispatched: Postgres queue (recommended)
+- L190 6. Graph shapes per mode (summary)
+- L225 7. Data and event flow
+  - L227 7.1 Write paths
+  - L240 7.2 Read paths
+  - L245 7.3 SSE fan-out across processes
+  - L280 7.4 Two streams per browser tab
+  - L291 7.5 Reverse proxy requirements for SSE (user's existing proxy, D-56)
+- L304 8. Key sequences
+  - L306 8.1 Submit, including the duplicate `request_id` race (FR-1, NFR-2)
+  - L339 8.2 Fast-mode run
+  - L382 8.3 Detailed-mode run
+  - L418 8.4 Clarification pause, resume after hours, and inactivity expiry (FR-7, FR-21, D-53)
+  - L454 8.5 Notification: browser ACK vs email fallback (FR-6, FR-9, FR-10, REL-4)
+  - L487 8.6 Crash and resume (REL-2)
+  - L512 8.7 Cancel (FR-14)
+  - L539 8.8 Deploy drain (REL-2, OPS-1)
+- L543 9. Configuration (architecture-level)
+- L565 Open questions
+- L573 Decisions needed
+  - L577 Resolved at checkpoint 2
 
-## `persistence-and-recovery.md` (722 lines)
+## `persistence-and-recovery.md` (727 lines)
 - L9 1. Schema overview
 - L60 2. Extensions and conventions
 - L68 3. Tables (draft DDL)
@@ -218,24 +218,24 @@ Read slices with offset = L-number.
   - L139 3.2 Conversation
   - L226 3.3 Live progress
   - L260 3.4 Budgets (ADR-005)
-  - L301 3.5 Shared collection (FR-2, FR-12, FR-20, D-32, D-43, D-51)
-  - L387 3.6 Run-to-collection links and evidence snapshots (D-38, D-52, ADR-011)
-  - L424 3.7 Results and research map (FR-4, FR-11, FR-16, D-52, D-57)
-  - L495 3.8 Delivery (FR-6, FR-9, FR-10, REL-4, D-54)
-  - L536 3.9 Limits and operations
-  - L562 3.10 LangGraph checkpoint tables
-- L566 4. Migrations (Alembic)
-- L579 5. Idempotency and recovery
-  - L581 5.1 Idempotency map
-  - L598 5.2 Crash recovery procedure (REL-2)
-  - L616 5.3 Paused runs after a deploy
-- L620 6. Retention and background jobs
-  - L641 6.1 Index purge procedure (D-51, FR-20)
-- L668 7. Collection reset (FR-13, D-26)
-- L689 8. Backup implications (OPS-2)
-- L704 Open questions
-- L711 Decisions needed
-  - L715 Resolved at checkpoint 2
+  - L306 3.5 Shared collection (FR-2, FR-12, FR-20, D-32, D-43, D-51)
+  - L392 3.6 Run-to-collection links and evidence snapshots (D-38, D-52, ADR-011)
+  - L429 3.7 Results and research map (FR-4, FR-11, FR-16, D-52, D-57)
+  - L500 3.8 Delivery (FR-6, FR-9, FR-10, REL-4, D-54)
+  - L541 3.9 Limits and operations
+  - L567 3.10 LangGraph checkpoint tables
+- L571 4. Migrations (Alembic)
+- L584 5. Idempotency and recovery
+  - L586 5.1 Idempotency map
+  - L603 5.2 Crash recovery procedure (REL-2)
+  - L621 5.3 Paused runs after a deploy
+- L625 6. Retention and background jobs
+  - L646 6.1 Index purge procedure (D-51, FR-20)
+- L673 7. Collection reset (FR-13, D-26)
+- L694 8. Backup implications (OPS-2)
+- L709 Open questions
+- L716 Decisions needed
+  - L720 Resolved at checkpoint 2
 
 ## `state-machine.md` (259 lines)
 - L7 1. Model: coarse status, phase, reasons

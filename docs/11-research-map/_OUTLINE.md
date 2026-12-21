@@ -2,7 +2,7 @@
 
 Read slices with offset = L-number.
 
-## `data-and-pipeline.md` (305 lines)
+## `data-and-pipeline.md` (294 lines)
 - L7 1. Design in one paragraph
 - L11 2. Captured at run time (deterministic or already paid for)
 - L29 3. Schema changes
@@ -22,7 +22,7 @@ Read slices with offset = L-number.
 - L278 Open questions
 - L285 Decisions needed
 
-## `evaluation.md` (350 lines)
+## `evaluation.md` (330 lines)
 - L9 1. Principles and evaluation harness
 - L35 2. Topic extraction quality
   - L42 2.1 Metrics
@@ -41,7 +41,7 @@ Read slices with offset = L-number.
 - L315 Open questions
 - L321 Decisions needed
 
-## `feature-spec.md` (195 lines)
+## `feature-spec.md` (187 lines)
 - L9 1. What it is
 - L20 2. User stories
 - L36 3. Scope
@@ -55,7 +55,7 @@ Read slices with offset = L-number.
 - L173 Open questions
 - L180 Decisions needed
 
-## `implementation-plan.md` (282 lines)
+## `implementation-plan.md` (264 lines)
 - L9 1. Delivery strategy and phase overview
   - L23 User-story traceability (`feature-spec.md` 2)
 - L33 2. Phase 0: Core v1 data-capture prerequisites
@@ -80,7 +80,7 @@ Read slices with offset = L-number.
 - L249 Open questions
 - L255 Decisions needed
 
-## `visualization.md` (171 lines)
+## `visualization.md` (166 lines)
 - L7 1. Renderer recommendation
 - L22 2. Layout and forces
 - L35 3. Node and edge styling

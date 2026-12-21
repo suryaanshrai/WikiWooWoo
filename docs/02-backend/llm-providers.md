@@ -132,7 +132,7 @@ flowchart LR
   CB -->|"Closed / Half-Open"| SEM["Acquire asyncio.Semaphore<br/>(provider, model)"]
   SEM --> RES["Reserve worst-case USD<br/>in llm_usage + runs + daily_spend"]
   RES -->|"Exceeds cap/reserve"| CAP["Raise CostReserveReached"]
-  RES -->|"OK"| INV["Invoke model (SDK max_retries=2)"]
+  RES -->|"OK"| INV["Invoke model (SDK max_retries=1; 2 for writer, D-78)"]
   INV -->|"Success + valid JSON"| SET["Settle llm_usage (actual cost)<br/>record success on breaker"]
   INV -->|"Transient error:<br/>429, 5xx, timeout, conn, safety block"| AB["Mark llm_usage abandoned<br/>record failure on breaker<br/>emit model.fallback event"] --> NEXT
   INV -->|"Schema parse error"| PARSE["Settle llm_usage (tokens were billed!)<br/>retry same model once with error hint;<br/>if 2nd fail -> invalid_model_output"]
@@ -185,18 +185,18 @@ pricing_version     text    -- effective_from tag from pricing.yaml
 1. **Estimate:** `est_in = ceil(char_count / 3.2) * (1.3 if provider == "anthropic" else 1.0)`. Compute `reserved_usd = est_in * worst_input_rate + max_output_tokens * output_rate`.
 2. **Reserve (one Postgres tx):** Lock `runs` row and `daily_spend` row for `current_date AT TIME ZONE 'UTC'`; verify `runs.cost_usd + reserved_usd <= effective_cap` (where `effective_cap = runs.cost_cap_usd - ANSWER_RESERVE_USD` for pre-write stages, else `runs.cost_cap_usd`); insert `llm_usage(state='reserved', reserved_usd=...)`; increment `runs.cost_usd += reserved_usd` and `daily_spend.reserved_usd += reserved_usd`.
 3. **Settle (one Postgres tx):** Compute exact `actual_usd` using the `pricing.yaml` row active at `created_at` (`effective_from <= created_at`); update `llm_usage` to `state='settled'`, `cost_usd=actual_usd`, token columns, `latency_ms`, `trace_id`; adjust `runs.cost_usd += (actual_usd - reserved_usd)`; adjust `daily_spend.reserved_usd -= reserved_usd`, `daily_spend.spent_usd += actual_usd`. If `daily_spend.spent_usd + daily_spend.reserved_usd >= GLOBAL_DAILY_SPEND_CAP_USD`, set `service_flags.spend_capped` and trigger operator alert (D-55, D-67).
-4. **Abandon on pre-billing failure / crash:** Set `state='abandoned'`; subtract `reserved_usd` from `runs.cost_usd` and `daily_spend.reserved_usd`. (If a provider timeout occurred after the request was sent, keep `reserved_usd` or mark `abandoned` per Decisions needed 2 in `cost-guardrails.md`.)
+4. **Abandon on pre-billing failure / crash:** Set `state='abandoned'`; release `runs.cost_usd` so the resumed run keeps its fair USD 0.50 cap, while keeping 50% of `reserved_usd` counted in `daily_spend` until 00:00 UTC so crashes/timeouts cannot cause silent daily overspend (`cost-guardrails.md` Decisions needed 2, D-78).
 
-## 7. Timeouts, retries, and concurrency semaphores (REL-3, `pitfalls.md` 5.3–5.4)
+## 7. Timeouts, retries, and concurrency semaphores (REL-3, `pitfalls.md` 5.3–5.4, D-78)
 
-To prevent retry multiplication (`pitfalls.md` 5.4) and overlapping timed-out retries (`pitfalls.md` 5.3):
+To prevent retry multiplication (`pitfalls.md` 5.4, `../05-performance/optimizations.md` 3.3, D-78) and overlapping timed-out retries (`pitfalls.md` 5.3):
 
 | Control | Setting | Rationale |
 |---|---|---|
 | Per-provider/model `asyncio.Semaphore` | `LLM_MAX_CONCURRENCY_<PROVIDER>` divided by `worker_count` (defaults: Anthropic 15, OpenAI 20, Gemini 15 at launch) | Prevents bursts from triggering provider RPM/OTPM 429 storms |
-| Provider SDK `max_retries` | **2** explicitly on Anthropic, OpenAI, **and** Gemini (overrides Gemini's default 6) | Honours `Retry-After` on 429 with bounded backoff |
-| LangGraph node `RetryPolicy` | `max_attempts=2` on idempotent LLM nodes only, `retry_on` limited to non-handled transient infra errors (never `CostReserveReached`, `ProviderUnavailableError`, or validation errors) | Avoids multiplying SDK retries x fallback chain x node retries |
-| Client HTTP timeout | `20 s` (`analyze`/`decompose`), `30 s` (`judge`/`rerank`), `60 s` (`decide`), `120 s` (`write`/`rewrite`) | Hard cap on each single attempt |
+| Provider SDK `max_retries` | **`1` on non-writer stages, `2` on writer** explicitly on Anthropic, OpenAI, and Gemini (overrides Gemini's default 6; D-78 / `optimizations.md` 3.3) | Bounds retry multiplication across the 3-model fallback chain while honouring `Retry-After` |
+| LangGraph node `RetryPolicy` | **Disabled (`max_attempts = 1`)** on LLM nodes (D-78 / `optimizations.md` 3.3); allowed (`max_attempts = 2`) only on transient DB/serialization-conflict nodes | Eliminates SDK x fallback x node retry multiplication |
+| Client HTTP timeout | `20 s` (`analyze`/`decompose`), `30 s` (`judge`/`rerank`), `45 s` (`decide`), `90 s` (`write`/`rewrite`) (aligned with `optimizations.md` 3.3) | Hard cap per attempt so a full 3-model fallback fits inside REL-5 (300 s fast / 900 s detailed) |
 | Node timeout backstop | `300 s` (always > client timeout x retries) | Avoids `TimeoutPolicy` + `RetryPolicy` overlap bug (`pitfalls.md` 5.3) |
 
 ## 8. Embedding provider wrapper (D-09, D-62)
@@ -209,33 +209,26 @@ To prevent retry multiplication (`pitfalls.md` 5.4) and overlapping timed-out re
   - **Accounting:** Every call reserves and settles in `llm_usage` (`stage='embed_chunks'` or `'embed_query'`), charged to the calling run.
   - **No fallback:** If the embedding provider is unavailable after retries, ingestion of new articles fails visibly (`fetch.failed`, `reason="embedding_unavailable"`), and the run continues with reused articles and reports gaps (`concurrency-and-budgets.md` 8).
 
-## 9. Tracing integration (OBS-3, D-37, ADR-008)
+## 9. Tracing integration (OBS-3, D-72, ADR-008)
 
-- Each worker initializes one async Langfuse client pointing at `LANGFUSE_HOST` (internal Docker network `http://langfuse-web:3000`) with a masking function redacting secrets, passwords, and tokens (`multi-user-and-security.md` 9).
-- LangGraph `astream` passes a Langfuse `CallbackHandler` per run tagged with `user_id`, `run_id`, `chat_id`, `mode`, `preset_id`, and `flow_version`.
+- Each worker initializes one async Langfuse client pointing at **Langfuse Cloud (free tier)** (`LANGFUSE_HOST=https://cloud.langfuse.com`, overriding self-hosted D-37 per D-72) with a mandatory pre-export masking/redaction function that strips user emails, `Authorization`, cookies, `password`, bearer/refresh/personal tokens (`wwt_*`), Turnstile tokens, and secrets before spans leave the VPS (SEC-4, D-72; `multi-user-and-security.md` 9).
+- LangGraph `astream` passes a Langfuse `CallbackHandler` per run tagged with opaque `user_id` UUID (never email), `run_id`, `chat_id`, `mode`, `preset_id`, and `flow_version`.
 - **Failure isolation (ADR-008):** Langfuse SDK flush errors or unavailability are caught and logged at `WARNING`; they never fail or stall a research run.
 
 ---
 
 ## Open questions
 
-1. Should `config/model-presets.yaml` support hot-reloading on `SIGHUP` or remain restart-only (`docker compose up -d --force-recreate api worker`, ~45 s per `../07-deployment/rollout-checklist.md` 4.2)?
-2. Should `decide` in detailed mode use prompt caching from turn 1, or only when estimated loop context exceeds 2,048 tokens (above Anthropic's minimum cacheable token threshold, `re-check at implementation`)?
-3. When OpenAI's Responses API vs Chat Completions API is auto-selected by `langchain-openai`, does `usage_metadata` report identical `reasoning` and `cache_read` keys? Must be locked down by a live M1 smoke test.
+1. Should `decide` in detailed mode use prompt caching from turn 1, or only when estimated loop context exceeds 2,048 tokens (above Anthropic's minimum cacheable token threshold, `re-check at implementation`)?
+2. When OpenAI's Responses API vs Chat Completions API is auto-selected by `langchain-openai`, does `usage_metadata` report identical `reasoning` and `cache_read` keys? Must be locked down by a live M1 smoke test.
 
 ## Decisions needed
 
 1. **How should `config/model-presets.yaml` changes take effect in production?**
-   - (a) Read at process startup only; preset or pricing updates apply via a standard rolling restart (`deploy.sh` or `docker compose up -d --force-recreate`, ~45 s, with worker drain preserving in-flight runs).
-   - (b) Support hot-reload via `SIGHUP` or DB-stored presets.
-   - **Recommendation: (a).** Startup-only validation guarantees a bad preset or missing pricing entry fails fast before serving traffic and keeps git/VPS config as the single source of truth; in-flight runs already have their preset frozen in `runs.models`.
+   - **Resolved: (a), D-78.** Read at process startup only; apply updates via rolling restart (~45 s with worker drain).
 
-2. **When a provider returns `ModelRefusalError` or a Gemini safety block on an encyclopedic Wikipedia topic (false-positive safety filter on e.g. war, disease, or crime history), should `ModelGateway` fall back to the next provider in the chain?**
-   - (a) Yes: treat `ModelRefusalError` and Gemini `prompt_feedback` safety blocks as fallback triggers so another provider in the chain can answer legitimately encyclopedic queries, while logging the refusal for operator review.
-   - (b) No: fail the stage immediately on any refusal without trying another provider.
-   - **Recommendation: (a).** Wikipedia contains legitimate historical/medical/violent topics that occasionally trigger overly sensitive safety filters on one provider; falling back once while logging keeps reliability high without weakening prompt-injection defenses (SEC-3).
+2. **When a provider returns `ModelRefusalError` or a Gemini safety block on an encyclopedic Wikipedia topic, should `ModelGateway` fall back to the next provider in the chain?**
+   - **Resolved: (a), D-78.** Fall back once to the next provider in the stage chain while logging the refusal for operator review.
 
 3. **Should `ModelGateway` use LangChain's built-in `Runnable.with_fallbacks` or an explicit async fallback loop inside `ModelGateway`?**
-   - (a) Explicit async loop inside `ModelGateway` wrapping each provider's `init_chat_model(...).with_structured_output(..., include_raw=True)` runnable.
-   - (b) Built-in `Runnable.with_fallbacks`.
-   - **Recommendation: (a).** Gives exact per-fallback cost reservations at the fallback model's price, clean in-process circuit-breaker skipping, proper Anthropic-only `cache_control` formatting (`pitfalls.md` 5.10), and accurate `model.fallback` event emission—all in ~60 lines of clear Python while still using `init_chat_model` and `with_structured_output` built-ins (D-03).
+   - **Resolved: (a), D-78.** Explicit async loop inside `ModelGateway` wrapping per-provider `init_chat_model(...).with_structured_output(..., include_raw=True)` (enables per-fallback pricing reservations, circuit breaker, and Anthropic-only `cache_control`).

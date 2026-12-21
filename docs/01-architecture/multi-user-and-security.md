@@ -26,8 +26,8 @@ sequenceDiagram
   participant A as api
   participant DB as Postgres
   participant N as mailer (worker)
-  B->>A: POST /v1/auth/register {email, password}
-  A->>A: validate, per-IP and global register limits, password policy
+  B->>A: POST /v1/auth/register {email, password, turnstile_token}
+  A->>A: validate, per-IP and global register limits, verify Turnstile (D-76), password policy
   A->>DB: tx: INSERT user (unverified, argon2id hash) ON CONFLICT (email) DO NOTHING
   alt new user
     A->>DB: email_verifications row (sha256 of token, 24 h), outbound_emails verify_email
@@ -48,7 +48,7 @@ sequenceDiagram
 
 ### 2.2 Password reset
 
-`POST /v1/auth/password-reset/request {email}` always returns 202. If the user exists, a 1-hour single-use token is emailed. `POST /v1/auth/password-reset/confirm {token, new_password}` sets the new hash, sets `password_changed_at`, revokes all auth sessions (`revoke_reason = password_reset`) and leaves personal tokens untouched but emails the user a notice listing them (D-70).
+`POST /v1/auth/password-reset/request {email, turnstile_token}` verifies Cloudflare Turnstile server-side when `CAPTCHA_ENABLED=true` (D-76) and always returns 202 for valid requests. If the user exists, a 1-hour single-use token is emailed. `POST /v1/auth/password-reset/confirm {token, new_password}` sets the new hash, sets `password_changed_at`, revokes all auth sessions (`revoke_reason = password_reset`) and leaves personal tokens untouched but emails the user a notice listing them (D-70).
 
 ### 2.3 Sign in, refresh, sign out
 
@@ -137,7 +137,7 @@ Native `EventSource` accepts only a URL and `withCredentials`; it cannot send an
 | SSE | Subscription checks ownership at connect; the hub routes `LISTEN` payloads (`run_id:seq:user_id`) only to that user's subscribers |
 | Notifications | ACK accepted only from a session of the run's owner; email to the owner's verified address only |
 | Research map (FR-16) | Built only from the caller's own runs, topics and citations; topics are per user |
-| Traces (OBS-3, D-37) | Langfuse is operator-only, reachable through the reverse proxy on an operator-only host or via SSH tunnel (D-56); traces tagged `user_id`, `run_id`, `chat_id` |
+| Traces (OBS-3, D-72) | Langfuse Cloud (free tier, operator account only; overrides D-37 self-hosting); traces tagged with opaque `user_id`, `run_id`, `chat_id` — user emails, bearer/refresh/personal tokens, and secrets redacted before export (SEC-4, D-72) |
 | Logs (OBS-1) | `user_id` and `run_id` on every line; no question text, passwords, tokens or email bodies in logs |
 | Isolation tests | Automated suite: user B tries every endpoint with user A's ids and gets 404; B's streams never receive A's events (`06-evals-tests/`) |
 
@@ -168,7 +168,7 @@ Fixed-window counters in `rate_counters` for low-rate security-relevant limits (
 
 Client IP comes from the reverse proxy's `X-Forwarded-For`, trusted only from the proxy's address (configured `FORWARDED_ALLOW_IPS`), and stored hashed with a rotating salt.
 
-**Open registration without CAPTCHA (D-55): residual risk.** Email verification and per-account quotas stop casual abuse, but one person can create many verified accounts with many addresses. The real backstop is the global daily spend cap: abuse can exhaust the day's budget and pause the service for everyone until midnight UTC. Detection: alert when registrations or spend per hour exceed thresholds; response: operator disables accounts via CLI, tightens `REGISTER_*`, or enables an allowlist of email domains or invite codes, then CAPTCHA (abuse playbook, D-70). Verification emails to addresses the requester does not own can hurt the SMTP sender's reputation; limits above and emails that contain no user-supplied text reduce that.
+**Open registration with Cloudflare Turnstile (D-75, D-76; overrides D-55 "no CAPTCHA at launch").** Registration (`POST /v1/auth/register`) and password-reset request (`POST /v1/auth/password-reset/request`) require a Cloudflare Turnstile token verified server-side (`CAPTCHA_ENABLED=true` at launch, with a kill-switch flag if Turnstile is degraded, D-76). Combined with email verification and per-account quotas, this blocks automated mass-signup abuse. Residual risk: determined human-assisted abuse can still create multiple accounts, so the global daily spend cap remains the hard financial backstop (`concurrency-and-budgets.md` 6.2). Detection: alert when registrations or spend per hour exceed thresholds; response: operator disables accounts via CLI, tightens `REGISTER_*`, or switches `REGISTRATION_MODE` to `domain_allowlist`, `invite_only`, or `closed` (D-70). Verification emails to addresses the requester does not own can hurt the SMTP sender's reputation; Turnstile, the rate limits above, and emails containing no user-supplied text reduce that.
 
 ## 7. Input validation (SEC-2)
 
@@ -214,22 +214,23 @@ Residual risk: the shared collection persists ingested text for up to 7 days (D-
 
 | Secret | Store | Notes |
 |---|---|---|
-| Postgres URLs (app, migrate, Langfuse) | Docker Compose secrets / env file outside the repo, mode 600 (`07-deployment/`) | Separate DB roles: `app` (DML), `migrate` (DDL), Langfuse role on its own DB |
+| Postgres URLs (app, migrate) | Docker Compose secrets (`0400`, uid `10001`, `07-deployment/compose-and-config.md`, D-78) | Separate DB roles: `app` (DML), `migrate` (DDL); no local Langfuse DB (D-72) |
 | LLM and embedding API keys | Same | Never sent to the browser; per-provider keys only for enabled providers |
 | SMTP credentials | Same | |
 | Tavily API key (D-63) | Same | Used only by the search fallback; Tavily credit usage logged per run |
+| Cloudflare Turnstile secret key (D-76) | Same | Verified server-side on registration and password-reset request; only public site key is exposed to the SPA |
 | JWT signing key | Same; rotatable with `kid` header, two active keys during rotation | |
 | Token pepper (personal tokens) | Same | Rotation invalidates personal tokens; documented procedure |
-| Langfuse keys and its own secrets | Langfuse containers only | |
+| Langfuse Cloud API keys (D-72) | Same (`api` / `worker`) | Public + secret keys for Langfuse Cloud; pre-export masking strips emails and tokens (SEC-4) |
 
-Rules: secrets are loaded once at startup into a settings object that redacts itself in `repr`; logs pass through a redaction filter for `Authorization`, cookies, `password`, `token` fields; Langfuse SDK configured with a masking function for the same fields; the SPA bundle contains no secrets; error responses never include exception text. Checkpoint encryption is not relied on (`pitfalls.md` 4.3); disk and backup encryption are `07-deployment/` items.
+Rules: secrets are loaded once at startup into a settings object that redacts itself in `repr`; logs pass through a redaction filter for `Authorization`, cookies, `password`, `token` fields; Langfuse SDK configured with a mandatory pre-export masking function that strips user emails, `Authorization`, cookies, `password`, bearer/refresh/personal tokens, and secrets before traces leave the VPS to Langfuse Cloud (D-72, SEC-4); the SPA bundle contains no secrets (only the public Turnstile site key); error responses never include exception text. Checkpoint encryption is not relied on (`pitfalls.md` 4.3); disk and backup encryption are `07-deployment/` items.
 
 ## 10. Threat model
 
 | # | Threat | Asset | Likelihood | Impact | Mitigation | Residual |
 |---|---|---|---|---|---|---|
 | T1 | Credential stuffing / brute force on login | Accounts | High (public site) | Account takeover | argon2id, per-email and per-IP limits, generic errors, breached-password list | Medium-low; MFA not in v1 |
-| T2 | Mass registration to burn LLM budget (no CAPTCHA, D-55) | Money, availability | Medium | Service paused for the day | Verification, per-IP and global registration limits, per-user quota, global spend cap + alert | Medium (abuse playbook ready, D-70) |
+| T2 | Mass registration to burn LLM budget | Money, availability | Medium | Service paused for the day | Cloudflare Turnstile on registration & password reset (`CAPTCHA_ENABLED=true`, D-76), email verification, per-IP and global registration limits, per-user quota, global spend cap + alert | Low-medium (abuse playbook ready, D-70) |
 | T3 | Stolen refresh token (XSS, device theft) | Session | Low-medium | Account access up to 30 days | HttpOnly cookie, rotation with reuse detection, logout everywhere on password reset | Low |
 | T4 | Stolen personal token (leaked in a script repo) | Runs, quota | Medium | Runs submitted as the user | Prefix makes tokens greppable by secret scanners; scopes; expiry; revocation; `last_used_at` visible | Low-medium |
 | T5 | IDOR: guessing another user's run or chat id | Private data (MU-1) | Medium | Data leak | UUIDs, owner filter everywhere, 404s, isolation tests | Low |
@@ -243,12 +244,12 @@ Rules: secrets are loaded once at startup into a settings object that redacts it
 | T13 | Email spam via verification or reset to third parties | SMTP reputation | Medium | Mail blocked | Limits; no user text in emails | Low-medium |
 | T14 | Duplicate submissions / race (NFR-2) | Quota, budget | High (retries are normal) | Double spend | Unique `(user_id, request_id)` | Very low |
 | T15 | Budget exhaustion loops (agent or injected) | Money | Medium | Overspend | Ledger, step cap, per-run and daily caps | Very low |
-| T16 | Secrets in logs or traces | Keys | Medium | Key theft | Redaction, masking, operator-only Langfuse | Low |
+| T16 | Secrets or user PII in logs or Langfuse Cloud traces | Keys, privacy | Medium | Key theft, PII leak | Redaction filter on logs; mandatory pre-export redaction of user emails, tokens, and secrets in Langfuse SDK (D-72, SEC-4) | Low |
 | T17 | Wikimedia blocks the service (bad User-Agent, overuse) | Availability | Low-medium | All runs degrade | Compliant UA, shared limiter, global backoff on 429, alert on 403 | Low |
 | T18 | Malicious checkpoint deserialization | Worker | Very low (DB is ours) | Code execution | Strict msgpack, primitive state | Very low |
 | T19 | Operator CLI misuse (reset) | Collection | Low | Collection loss (recoverable from Wikipedia) | Refuse while active, `--force`, audit log | Low |
 | T21 | Search queries sent to Tavily under load (D-63) | Privacy | Medium (at peak) | Third party sees the search query (not the user's identity or full question text) | Only the agent's short search query is sent; no user id; documented in the privacy note | Low-medium, accepted by D-63 |
-| T20 | Langfuse exposure (holds all questions and passages) | Private data | Low-medium | Data leak | Not on the public subdomain; operator auth; SSH tunnel or IP allowlist | Low |
+| T20 | Langfuse Cloud exposure (holds questions and Wikipedia passages, D-72) | Private data | Low-medium | Data leak | Pre-export redaction strips user emails, tokens, and secrets (D-72, SEC-4); opaque `user_id` UUID only; operator Langfuse Cloud account with MFA | Low-medium (accepted by D-72) |
 
 ## Open questions
 
@@ -267,6 +268,6 @@ No open decisions in this doc.
 |---|---|---|
 | 1 | Browser SSE authentication | Fetch-based streaming with `Authorization: Bearer` (D-69) |
 | 2 | Postgres row-level security | Later; cross-user isolation tests now (D-70) |
-| 3 | Extra registration abuse control | Playbook ready: email-domain allowlist or invite codes, then CAPTCHA (D-70) |
+| 3 | Extra registration abuse control | Cloudflare Turnstile fully implemented and enabled at launch on registration and password reset with kill-switch flag (D-76, overriding D-55/D-70 deferral); domain allowlist / invite codes remain in the abuse playbook |
 | 4 | Personal tokens on password reset | Kept; user emailed a list (D-70) |
 | 5 | Access-token lifetime | 10 minutes with silent refresh (D-69) |

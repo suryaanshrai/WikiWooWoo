@@ -17,7 +17,7 @@ WikiWooWoo/
 │   ├── model-presets.yaml           # Operator presets per mode & stage (D-61, D-68)
 │   └── pricing.yaml                 # Versioned model token rates with effective_from (cost-guardrails 5.3)
 ├── compose.yaml                     # Production Compose (07-deployment/compose-and-config.md)
-├── compose.dev.yaml                 # Local dev override: Postgres+pgvector, Mailpit, optional Langfuse (D-05)
+├── compose.dev.yaml                 # Local dev override: Postgres+pgvector, Mailpit (D-05, D-12)
 ├── Dockerfile                       # Multi-stage: Node SPA build -> uv Python deps -> python:3.12-slim runtime
 ├── frontend/                        # React + Vite SPA (owned by 03-frontend/)
 ├── evals/                           # /eval harness, cases, cassettes, reports (owned by 06-evals-tests/)
@@ -137,7 +137,7 @@ Pin major versions in `pyproject.toml`, commit exact versions in `uv.lock`, and 
 | `pyjwt[crypto]` | `>=2.10,<3` | EdDSA / HS256 access JWT signing with `kid` | D-69 (`re-check at implementation`) |
 | `aiosmtplib` | `>=3.0,<5` | Async SMTP client (STARTTLS/SMTPS, timeouts) | FR-10 (`re-check at implementation`) |
 | `jinja2` | `>=3.1,<4` | Autoescaped email templates | `re-check at implementation` |
-| `langfuse` | `>=3.0,<4` | Self-hosted Langfuse callback tracing | D-37 (`re-check at implementation`) |
+| `langfuse` | `>=3.0,<4` | Langfuse Cloud callback tracing with PII/token redaction | D-72 (`re-check at implementation`) |
 | `structlog` | `>=25.1,<26` | Structured JSON logs (`run_id`, `user_id`) | OBS-1 (`re-check at implementation`) |
 | `prometheus-client` | `>=0.21,<1` | `/metrics` exposition on internal port | OBS-2 (`re-check at implementation`) |
 | `typer` | `>=0.15,<1` | `wikiwoowoo` CLI entrypoint | `re-check at implementation` |
@@ -174,14 +174,15 @@ Non-secret configuration is loaded from environment variables (`config/app.env`)
 | `anthropic_api_key`, `openai_api_key`, `gemini_api_key` | secrets | Required for every provider referenced in `active_presets` or `EMBEDDING_MODEL` |
 | `smtp_password` | secret | Required when `SMTP_USERNAME` is set |
 | `tavily_api_key` | secret | Required when `TAVILY_FALLBACK_ENABLED=true` (D-63) |
-| `langfuse_public_key`, `langfuse_secret_key` | secrets | Required when `LANGFUSE_ENABLED=true` (D-37) |
+| `langfuse_public_key`, `langfuse_secret_key` | secrets | Required when `LANGFUSE_ENABLED=true` (Langfuse Cloud, D-72) |
+| `turnstile_secret_key` | secret | Required when `CAPTCHA_ENABLED=true` (Cloudflare Turnstile server-side verify, D-76) |
 
 ### 3.2 Optional settings and defaults
 
 | Key | Default | Ref |
 |---|---|---|
 | `LANGGRAPH_STRICT_MSGPACK` | `"true"` (set in container env before Python imports!) | D-45, `pitfalls.md` 4.2 |
-| `GLOBAL_MAX_ACTIVE_RUNS` | `10` (target `50`) | D-40 |
+| `GLOBAL_MAX_ACTIVE_RUNS` | `10` (launch default; raise only after M6 load test) | D-40, D-74 |
 | `PER_USER_MAX_ACTIVE_RUNS` | `2` | NFR-1, D-07 |
 | `WORKER_MAX_RUNS` | `25` | `overview.md` 5.1 |
 | `RUN_LEASE_SECONDS` / `RUN_HEARTBEAT_SECONDS` | `60` / `15` | REL-2 |
@@ -200,17 +201,18 @@ Non-secret configuration is loaded from environment variables (`config/app.env`)
 | `TAVILY_FALLBACK_ENABLED` / `TAVILY_FALLBACK_WAIT_SECONDS` / `TAVILY_DAILY_CREDIT_CAP` | `true` / `5` / `500` | D-63, `cost-guardrails.md` 4.2 |
 | `LLM_MAX_CONCURRENCY_ANTHROPIC` / `_OPENAI` / `_GOOGLE` | `15` / `20` / `15` | `concurrency-and-budgets.md` 8 |
 | `DB_API_POOL_MAX` / `DB_WORKER_APP_POOL_MAX` / `DB_WORKER_CP_POOL_MAX` | `10` / `15` / `15` | `concurrency-and-budgets.md` 9 |
-| `REGISTRATION_MODE` | `open` (`open\|allowlist\|invite_only\|closed`) | D-55, D-70 abuse playbook |
+| `REGISTRATION_MODE` | `open` (`open\|domain_allowlist\|invite_only\|closed`) | D-55, D-70, D-75 |
+| `CAPTCHA_ENABLED` / `TURNSTILE_SITE_KEY` | `true` / operator site key (kill switch `false`) | D-76 |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` (proxy IP in prod) | SEC-5, `reverse-proxy.md` 5 |
 | `SMTP_TLS_MODE` | `starttls` (`starttls\|smtps\|none`) | FR-10 |
-| `EMAIL_INCLUDE_ANSWER_SUMMARY` | `true` | `notifications.md` |
-| `LANGFUSE_ENABLED` / `LANGFUSE_HOST` | `true` / `http://langfuse-web:3000` | D-37 |
-| `OPS_ALERT_EMAIL`, `OPS_WEBHOOK_URL`, `HEARTBEAT_URL` | `""` | OPS-3 |
+| `EMAIL_INCLUDE_ANSWER_SUMMARY` | `true` | `notifications.md`, D-78 |
+| `LANGFUSE_ENABLED` / `LANGFUSE_HOST` | `true` / `https://cloud.langfuse.com` (Langfuse Cloud free tier; PII/tokens redacted) | D-72, SEC-4 |
+| `OPS_ALERT_EMAIL`, `OPS_WEBHOOK_URL`, `HEARTBEAT_URL` | `""` (leader Postgres alert delivery; no local Prom/Grafana) | OPS-3, D-73 |
 | `RESEARCH_MAP_ENABLED` / `RESEARCH_MAP_INSIGHTS_ENABLED` | `false` / `false` (until FR-16 phases ship) | D-25 |
 
 ## 4. Local development Docker Compose (`compose.dev.yaml`, D-05, D-12)
 
-Provides a self-contained local stack matching production Postgres+pgvector major version and Mailpit for SMTP verification, with optional Langfuse behind `--profile langfuse`:
+Provides a self-contained local stack matching production Postgres+pgvector major version and Mailpit for SMTP verification (tracing uses Langfuse Cloud when `LANGFUSE_ENABLED=true`, D-72; off by default in tests):
 
 ```yaml
 # Illustrative compose.dev.yaml
@@ -236,9 +238,6 @@ services:
     ports:
       - "127.0.0.1:1025:1025"
       - "127.0.0.1:8025:8025"
-
-  # Optional local Langfuse (start with: docker compose -f compose.dev.yaml --profile langfuse up -d)
-  # Pulls upstream langfuse-web + langfuse-worker + clickhouse + redis + minio for trace testing (D-37)
 
 volumes:
   pg_dev_data:
@@ -283,16 +282,10 @@ Every mutating operator command writes an entry to `operator_audit` (actor = OS 
 ## Decisions needed
 
 1. **How should Prometheus `/metrics` be exposed by `api` and `worker`?**
-   - (a) Dedicated internal-only HTTP metrics server per container (`METRICS_PORT=9090` on `wk_app` Docker network only, never proxied publicly).
-   - (b) Route `/metrics` on the main FastAPI port `8080` blocked in reverse proxy config (requires a separate server for `worker` anyway).
-   - **Recommendation: (a).** Works identically for both `api` and `worker`, eliminates any risk of accidentally exposing metrics through the user's existing reverse proxy, and takes ~10 lines with `prometheus_client.start_http_server`.
+   - **Resolved: (a), D-78 (with D-73).** Dedicated internal-only HTTP metrics server per container (`METRICS_PORT=9090` on `wk_app` Docker network only, never proxied publicly). Prometheus and Grafana do not run on the launch VPS (D-73); the endpoint remains ready for an optional remote scraper later.
 
 2. **Database query layer inside `backend/src/wikiwoowoo/db/repos/`:**
-   - (a) Pure `psycopg` v3 async SQL with typed dataclasses/Pydantic row mappers (no ORM).
-   - (b) SQLAlchemy 2.0 Core/ORM over `psycopg`.
-   - **Recommendation: (a).** Matches our hand-written Alembic SQL migrations (`persistence-and-recovery.md` 4), shares the exact same `psycopg_pool.AsyncConnectionPool` driver as `AsyncPostgresSaver` and `pgvector`, and makes lock clauses (`FOR UPDATE SKIP LOCKED`, `FOR SHARE`, `pg_advisory_xact_lock`, `SET LOCAL hnsw.*`) explicit and reviewable.
+   - **Resolved: (a), D-78.** Pure `psycopg` v3 async SQL with typed dataclasses/Pydantic row mappers (no ORM).
 
 3. **Should `backend/` use `uv` exclusively for dependency management and Docker builds?**
-   - (a) Yes: `uv` + `pyproject.toml` + committed `uv.lock` (`uv sync --frozen --no-dev` in Dockerfile, aligned with `07-deployment/compose-and-config.md` 4 and `08-langgraph/adoption-plan.md` 12).
-   - (b) `pip` + `pip-tools` (`requirements.txt`).
-   - **Recommendation: (a).** Already assumed by `07-deployment/` and `08-langgraph/`, deterministic cross-platform lockfile, and fast container layer builds.
+   - **Resolved: (a), D-78.** `uv` + `pyproject.toml` + committed `uv.lock` (`uv sync --frozen --no-dev`).

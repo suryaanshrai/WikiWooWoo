@@ -225,15 +225,7 @@ When `forced-colors: active` is detected, browsers replace background fills with
 ## Decisions needed
 
 1. **Non-colour cue for the evidence-trace claim highlight (`direction.md` 4, SC 1.4.1).**
-   - (a) Pair the marker-yellow `cite-highlight` background with a subtle `1 px` underline (`2 px` when pinned) in both normal and `forced-colors` modes.
-   - (b) Marker-yellow background only in normal themes; add underline only under `@media (forced-colors: active)`.
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | Works immediately for users with low vision or achromatopsia without requiring Windows High Contrast; makes pinned vs hovered state doubly clear | Adds a faint underline beneath highlighted claims while hovering/pinning |
-   | (b) | Cleanest visual look during hover on standard displays | Relies on yellow hue/luminance shift alone for users not in `forced-colors` mode |
-   - **Recommendation: (a)** — the underline only appears while a citation is actively hovered, focused, or pinned, so resting prose remains completely clean while interactive verification strictly passes SC 1.4.1.
+   - **Resolved: (a), D-78.** Pair the marker-yellow `cite-highlight` background with a subtle `1 px` underline (`2 px` when pinned) in both normal and `forced-colors` modes.
 
 2. **Live-region throttling window for streaming stage headlines.**
-   - (a) `2,000 ms` debounce/coalesce (announces the latest stage headline if stages flip faster than every 2 s; urgent events bypass immediately).
-   - (b) Announce every `visibility = 'headline'` event without throttling.
-   - **Recommendation: (a)** — Fast mode runs can step through `analyzing -> searching -> reading -> retrieving -> writing` in under 3 seconds; unthrottled announcements queue up behind the finished answer and read stale stages after the user already has the result.
+   - **Resolved: (a), D-78.** `2,000 ms` debounce/coalesce on polite stage headlines (latest wins; urgent events bypass immediately).

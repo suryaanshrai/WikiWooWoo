@@ -136,12 +136,4 @@ Playwright runs against the full local Docker Compose stack (`api`, `worker`, Po
 ## Decisions needed
 
 1. **Browser matrix for Playwright E2E in CI?**
-   - (a) Chromium on every PR; Chromium + Firefox + WebKit nightly.
-   - (b) Chromium + Firefox + WebKit on every PR.
-   - (c) Chromium only for v1.
-   | Option | Pro | Con |
-   |---|---|---|
-   | (a) | Fast PR feedback (<5 min) while still catching Safari/Firefox `light-dark()`, SSE, and WebGL quirks nightly | Cross-browser regressions spotted a few hours later |
-   | (b) | Immediate cross-browser coverage | 3x CI time and higher WebKit flakiness on PRs |
-   | (c) | Simplest CI | Misses Safari `light-dark()` / WebGL / `Notification` edge cases |
-   - **Recommendation: (a).** Best balance of PR speed and real cross-browser safety.
+   - **Resolved: (a), D-78.** Chromium on every PR; Chromium + Firefox + WebKit nightly.
