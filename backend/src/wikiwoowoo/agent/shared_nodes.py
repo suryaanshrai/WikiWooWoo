@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from decimal import Decimal
 from typing import Any, Literal
 
+from langchain_core.messages import BaseMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import RetryPolicy, interrupt
 from pydantic import BaseModel
@@ -56,6 +57,7 @@ from wikiwoowoo.llm.errors import (
     InvalidModelOutputError,
     ProviderUnavailableError,
 )
+from wikiwoowoo.llm.gateway import GatewayResult
 
 logger = get_logger(__name__)
 
@@ -87,8 +89,29 @@ def is_llm_node_retryable(exc: BaseException) -> bool:
 LLM_RETRY_POLICY = RetryPolicy(max_attempts=2, retry_on=is_llm_node_retryable)
 
 
-def cost_cap_decimal(deps: AgentDeps) -> Decimal:
-    return Decimal(str(deps.settings.RUN_COST_CAP_USD))
+async def call_model[T: BaseModel](
+    deps: AgentDeps,
+    state: ResearchState,
+    *,
+    stage: str,
+    schema: type[T],
+    messages: Sequence[BaseMessage],
+    call_key: str,
+    answering: bool = False,
+) -> GatewayResult[T]:
+    """Call one model stage; research calls leave enough of the cost cap for the answer."""
+    return await deps.gateway.invoke_structured(
+        stage=stage,
+        schema=schema,
+        messages=messages,
+        mode=state["mode"],
+        run_id=uuid.UUID(state["run_id"]),
+        call_key=call_key,
+        preset_id=state["preset_id"],
+        is_pre_write=not answering,
+        cost_cap_usd=Decimal(str(deps.settings.RUN_COST_CAP_USD)),
+        trace_id=state["run_id"],
+    )
 
 
 def retrieval_query(state: ResearchState) -> str:
@@ -113,6 +136,40 @@ def support_by_claim_text(draft: Mapping[str, Any], verdict: JudgeVerdict) -> di
     }
 
 
+def _claim_rows(
+    draft: AnswerDraft, label_to_no: Mapping[str, int], support: Mapping[str, str]
+) -> list[dict[str, Any]]:
+    claims = [claim for section in draft.sections for claim in section.claims]
+    return [
+        {
+            "claim_no": claim_no,
+            "sub_question_id": claim.sub_question_id or None,
+            "text": claim.text,
+            "is_key": claim.is_key,
+            "support": support.get(claim.text),
+            "citation_nos": [label_to_no[x] for x in claim.evidence_labels if x in label_to_no],
+        }
+        for claim_no, claim in enumerate(claims, 1)
+    ]
+
+
+def _cited_articles(citations: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """One entry per article, linking to the page instead of a section."""
+    articles: dict[int, dict[str, Any]] = {}
+    for cit in citations:
+        page_id = int(cit["page_id"])
+        articles.setdefault(
+            page_id,
+            {
+                "page_id": page_id,
+                "title": cit["title"],
+                "url": str(cit["url"]).split("#", 1)[0],
+                "rev_id": cit["rev_id"],
+            },
+        )
+    return list(articles.values())
+
+
 def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> dict[str, Any]:
     evidence_limit = FAST_EVIDENCE_LIMIT if mode == "fast" else DETAILED_EVIDENCE_LIMIT
 
@@ -134,11 +191,50 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
             "judge_notes": state.get("judge_notes", []),
         }
 
+    async def choose_meaning(
+        state: ResearchState,
+        *,
+        subject_term: str,
+        entries: list[dict[str, Any]],
+        subjects: list[int] | None,
+    ) -> dict[str, Any]:
+        """Ask the user, assume a meaning, or do nothing if the name is clear.
+
+        ``subjects`` are the pages of a question about several things, otherwise None.
+        """
+        res = await call_model(
+            deps,
+            state,
+            stage="analyze",
+            schema=AmbiguityScoreOutput,
+            messages=build_score_ambiguity_messages(
+                question=state["question"], subject_term=subject_term, lookup_entries=entries
+            ),
+            call_key="analyze:score",
+        )
+        resolved = res.parsed.context_resolves_it
+        is_ambiguous, options = evaluate_ambiguity(
+            resolved,
+            [i.model_dump() for i in res.parsed.interpretations],
+            entries,
+            several_subjects=subjects is not None,
+        )
+        may_ask = state["interactive"] and (
+            mode == "detailed" or deps.settings.FAST_CLARIFY_POSITION != "off"
+        )
+        updates: dict[str, Any] = {"ambiguity_options": options} if is_ambiguous else {}
+        if len(options) >= 2 and not resolved and not (is_ambiguous and may_ask):
+            updates |= assume_meaning(options)
+            updates["pinned_page_ids"] += other_subjects(subjects or [], options)
+        return updates
+
     async def analyze(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
         await set_run_phase(deps, run_id, "analyzing")
         try:
-            init_res = await deps.gateway.invoke_structured(
+            init_res = await call_model(
+                deps,
+                state,
                 stage="analyze",
                 schema=AnalyzeInitialOutput,
                 messages=build_analyze_messages(
@@ -146,13 +242,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
                     interactive=state["interactive"],
                     mode=mode,
                 ),
-                mode=mode,
-                run_id=run_id,
                 call_key="analyze:init",
-                preset_id=state["preset_id"],
-                is_pre_write=True,
-                cost_cap_usd=cost_cap_decimal(deps),
-                trace_id=state["run_id"],
             )
         except CostReserveReachedError:
             await emit_run_event(
@@ -199,7 +289,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
             # The bare term is itself a meaning ("Apple" is the fruit), so always look it up.
             titles = [str(updates["subject_term"]), *titles]
 
-        # Free title lookup before any search (D-35, D-50).
+        # Free title lookup before any search.
         entries: list[dict[str, Any]] = []
         if titles and (suspected or several_subjects):
             lookup_status, found = await exec_lookup_titles(deps, run_id=run_id, titles=titles)
@@ -214,38 +304,12 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
 
         if suspected and entries:
             try:
-                score_res = await deps.gateway.invoke_structured(
-                    stage="analyze",
-                    schema=AmbiguityScoreOutput,
-                    messages=build_score_ambiguity_messages(
-                        question=state["question"],
-                        subject_term=str(updates["subject_term"]),
-                        lookup_entries=entries,
-                    ),
-                    mode=mode,
-                    run_id=run_id,
-                    call_key="analyze:score",
-                    preset_id=state["preset_id"],
-                    is_pre_write=True,
-                    cost_cap_usd=cost_cap_decimal(deps),
-                    trace_id=state["run_id"],
+                updates |= await choose_meaning(
+                    state,
+                    subject_term=str(updates["subject_term"]),
+                    entries=entries,
+                    subjects=updates.get("pinned_page_ids"),
                 )
-                resolved = score_res.parsed.context_resolves_it
-                is_ambiguous, options = evaluate_ambiguity(
-                    resolved,
-                    [i.model_dump() for i in score_res.parsed.interpretations],
-                    entries,
-                    several_subjects=several_subjects,
-                )
-                may_ask = state["interactive"] and (
-                    mode == "detailed" or deps.settings.FAST_CLARIFY_POSITION != "off"
-                )
-                if is_ambiguous:
-                    updates["ambiguity_options"] = options
-                if len(options) >= 2 and not resolved and not (is_ambiguous and may_ask):
-                    subjects = updates.get("pinned_page_ids") or []
-                    updates |= assume_meaning(options)
-                    updates["pinned_page_ids"] += other_subjects(subjects, options)
             except CostReserveReachedError:
                 updates["cost_cap_hit"] = True
 
@@ -268,7 +332,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
         return updates
 
     async def clarify(state: ResearchState) -> dict[str, Any]:
-        # MUST be the first statement (pitfalls.md 6.3); never wrap in try/except (6.4).
+        # Must come first: the node runs again from the top on resume. Never wrap it in try/except.
         reply = interrupt(
             {
                 "prompt": f"Which {state.get('subject_term') or 'meaning'} did you mean?",
@@ -326,7 +390,9 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
             else []
         )
         try:
-            res = await deps.gateway.invoke_structured(
+            res = await call_model(
+                deps,
+                state,
                 stage="write",
                 schema=AnswerDraft,
                 messages=build_write_messages(
@@ -344,13 +410,8 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
                     retry_violations=retry_violations,
                     max_claims=FAST_MAX_CLAIMS if mode == "fast" else DETAILED_MAX_CLAIMS,
                 ),
-                mode=mode,
-                run_id=run_id,
                 call_key=f"write:{attempt}",
-                preset_id=state["preset_id"],
-                is_pre_write=False,
-                cost_cap_usd=cost_cap_decimal(deps),
-                trace_id=state["run_id"],
+                answering=True,
             )
         except CostReserveReachedError:
             # Without an earlier draft, finalize reports the cost cap as the reason for no answer.
@@ -440,7 +501,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
                 topics=[],
             )
 
-        # Always resolve evidence labels to immutable citations snapshots (D-52).
+        # Always resolve evidence labels to immutable citations snapshots.
         existing_cits = list(state.get("citations") or [])
         final_val = validate_citations(
             draft,
@@ -451,7 +512,6 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
         )
         draft = final_val.validated_draft
         citations_dicts = [c.to_dict() for c in final_val.citations] if ev_map else existing_cits
-        label_to_no = final_val.label_to_no
 
         cited_page_ids = {int(c["page_id"]) for c in citations_dicts}
         all_gaps = append_systemic_gaps(
@@ -477,46 +537,12 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
         )
 
         verdict_dict = state.get("judge_verdict")
-        claim_support = state.get("claim_support") or {}
         sq_coverage: dict[str, str] = {}
         if isinstance(verdict_dict, dict):
             for sqc in verdict_dict.get("sub_question_coverage") or []:
                 sq_coverage[str(sqc["sq_id"])] = str(sqc["status"])
 
-        claims_rows: list[dict[str, Any]] = []
-        claim_no = 0
-        for sec in draft.sections:
-            for cl in sec.claims:
-                claim_no += 1
-                nos = [label_to_no[lbl] for lbl in cl.evidence_labels if lbl in label_to_no]
-                claims_rows.append(
-                    {
-                        "claim_no": claim_no,
-                        "sub_question_id": cl.sub_question_id or None,
-                        "text": cl.text,
-                        "is_key": cl.is_key,
-                        "support": claim_support.get(cl.text),
-                        "citation_nos": nos,
-                    }
-                )
-
-        cited_articles: list[dict[str, Any]] = []
-        seen_cited: set[int] = set()
-        for cit in citations_dicts:
-            pid = int(cit["page_id"])
-            if pid in seen_cited:
-                continue
-            seen_cited.add(pid)
-            cited_articles.append(
-                {
-                    "page_id": pid,
-                    "title": cit["title"],
-                    "url": str(cit["url"]).split("#", 1)[0],
-                    "rev_id": cit["rev_id"],
-                }
-            )
-
-        # The meaning, assumption and alternatives decided in code win over the writer's (FR-8).
+        # The meaning, assumption and alternatives decided in code win over the writer's.
         answer_payload = {
             "interpretation": state.get("interpretation") or draft.interpretation or None,
             "assumptions": list(state.get("assumptions") or []) or draft.assumptions,
@@ -539,7 +565,9 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
                     answer_payload=answer_payload,
                     validation_report=val_report,
                     judge_verdict=verdict_dict if isinstance(verdict_dict, dict) else None,
-                    claims=claims_rows,
+                    claims=_claim_rows(
+                        draft, final_val.label_to_no, state.get("claim_support") or {}
+                    ),
                     citations=citations_dicts,
                     worker_id=str(worker_id) if worker_id else None,
                     browser_ack_seconds=deps.settings.BROWSER_ACK_SECONDS,
@@ -551,11 +579,11 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
                         user_id=user_id,
                         sub_questions=list(state.get("sub_questions") or []),
                         sq_coverage=sq_coverage,
-                        cited_articles=cited_articles,
+                        cited_articles=_cited_articles(citations_dicts),
                         topics=draft.topics,
                     )
 
-        # Prune intermediate checkpoints after terminal commit (pitfalls.md 3.9/3.10).
+        # Prune intermediate checkpoints after terminal commit.
         if deps.checkpointer is not None and hasattr(deps.checkpointer, "aprune"):
             with suppress(Exception):
                 await deps.checkpointer.aprune([state["run_id"]], strategy="keep_latest")

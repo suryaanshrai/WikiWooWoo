@@ -32,7 +32,7 @@ def evaluate_ambiguity(
     *,
     several_subjects: bool = False,
 ) -> tuple[bool, list[dict[str, Any]]]:
-    """Trigger ambiguity iff !context_resolves_it and >=2 distinct options >=0.20 (D-35).
+    """Whether the name is ambiguous (two likely meanings), and its distinct meanings.
 
     One article is one meaning, however many options the model made of it, and every article
     found by the title lookup is offered even if the model left it out. With several subjects
@@ -86,7 +86,7 @@ def evaluate_ambiguity(
 
 
 def assume_meaning(options: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """State updates for an ambiguous question nobody is asked about (FR-8, D-46)."""
+    """State updates for an ambiguous question nobody is asked about."""
     top, second = options[0], options[1]
     lead = float(top["likelihood"]) - float(second["likelihood"])
     if float(second["likelihood"]) < AMBIGUITY_LIKELIHOOD_THRESHOLD or (

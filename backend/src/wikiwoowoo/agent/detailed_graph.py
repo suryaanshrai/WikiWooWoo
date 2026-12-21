@@ -31,7 +31,7 @@ from wikiwoowoo.agent.schemas import (
 from wikiwoowoo.agent.shared_nodes import (
     DETAILED_EVIDENCE_LIMIT,
     LLM_RETRY_POLICY,
-    cost_cap_decimal,
+    call_model,
     make_shared_nodes,
     retrieval_query,
     support_by_claim_text,
@@ -74,7 +74,7 @@ def _unsupported_texts(state: ResearchState) -> set[str]:
 
 
 def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
-    """Compile the detailed-mode LangGraph pipeline (D-27, D-31, D-35, D-48)."""
+    """Compile the detailed-mode LangGraph pipeline."""
     shared = make_shared_nodes(deps, mode="detailed")
 
     async def decompose(state: ResearchState) -> dict[str, Any]:
@@ -83,7 +83,9 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         dual = bool(state.get("non_interactive_dual", False))
         opts = list(state.get("ambiguity_options") or [])
         try:
-            res = await deps.gateway.invoke_structured(
+            res = await call_model(
+                deps,
+                state,
                 stage="decompose",
                 schema=DecomposeOutput,
                 messages=build_decompose_messages(
@@ -92,13 +94,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                     non_interactive_dual=dual,
                     dual_options=opts[:2] if dual else (),
                 ),
-                mode="detailed",
-                run_id=run_id,
                 call_key="decompose",
-                preset_id=state["preset_id"],
-                is_pre_write=True,
-                cost_cap_usd=cost_cap_decimal(deps),
-                trace_id=state["run_id"],
             )
             # Ids are minted here: a repeated id would overwrite another sub-question.
             sqs = [
@@ -141,7 +137,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         retrieves_left = max(0, MAX_RETRIEVE_CALLS_PER_RUN - retrieves)
         rem_steps = int(state.get("remaining_steps") or 60)
 
-        # Hard runtime guards (agent-and-tools.md §2).
+        # Hard runtime guards.
         if (
             state.get("cost_cap_hit")
             or rem_steps <= MIN_REMAINING_STEPS_TO_CONTINUE
@@ -166,7 +162,9 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         outcomes = list(state.get("article_outcomes") or [])
         evidence = await load_evidence_for_write(deps, run_id=run_id, limit=DETAILED_EVIDENCE_LIMIT)
         try:
-            res = await deps.gateway.invoke_structured(
+            res = await call_model(
+                deps,
+                state,
                 stage="decide",
                 schema=DecideActionOutput,
                 messages=build_decide_messages(
@@ -184,13 +182,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                     search_log=list(state.get("search_log") or []),
                     judge_notes=list(state.get("judge_notes") or []),
                 ),
-                mode="detailed",
-                run_id=run_id,
                 call_key=f"decide:{turns}",
-                preset_id=state["preset_id"],
-                is_pre_write=True,
-                cost_cap_usd=cost_cap_decimal(deps),
-                trace_id=state["run_id"],
             )
         except CostReserveReachedError:
             return {
@@ -314,7 +306,9 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         rev_round = int(state.get("revision_round") or 0)
         val_report = state.get("validation_report") or {}
         try:
-            res = await deps.gateway.invoke_structured(
+            res = await call_model(
+                deps,
+                state,
                 stage="judge",
                 schema=JudgeVerdict,
                 messages=build_judge_messages(
@@ -328,13 +322,8 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                     revision_round=rev_round,
                     light=False,
                 ),
-                mode="detailed",
-                run_id=run_id,
                 call_key=f"judge:{rev_round}",
-                preset_id=state["preset_id"],
-                is_pre_write=False,
-                cost_cap_usd=cost_cap_decimal(deps),
-                trace_id=state["run_id"],
+                answering=True,
             )
             verdict = res.parsed
             updates: dict[str, Any] = {
@@ -392,7 +381,9 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         previous = AnswerDraft.model_validate(state.get("draft"))
         draft = previous.model_copy(deep=True)
         try:
-            res = await deps.gateway.invoke_structured(
+            res = await call_model(
+                deps,
+                state,
                 stage="rewrite",
                 schema=AnswerDraft,
                 messages=build_rewrite_messages(
@@ -401,13 +392,8 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                     judge_verdict=dict(state.get("judge_verdict") or {}),
                     evidence_by_label=ev_map,
                 ),
-                mode="detailed",
-                run_id=run_id,
                 call_key="rewrite:0",
-                preset_id=state["preset_id"],
-                is_pre_write=False,
-                cost_cap_usd=cost_cap_decimal(deps),
-                trace_id=state["run_id"],
+                answering=True,
             )
             draft = res.parsed
         except CostReserveReachedError:
@@ -470,11 +456,11 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
     builder = StateGraph(ResearchState)
     builder.add_node("intake", shared["intake"])
     builder.add_node("analyze", shared["analyze"], retry_policy=LLM_RETRY_POLICY)
-    builder.add_node("clarify", shared["clarify"])  # NO RetryPolicy
+    builder.add_node("clarify", shared["clarify"])
     builder.add_node("decompose", decompose, retry_policy=LLM_RETRY_POLICY)
     builder.add_node("decide", decide, retry_policy=LLM_RETRY_POLICY)
-    builder.add_node("search_node", search_node)  # NO RetryPolicy
-    builder.add_node("fetch_article", shared["fetch_article"])  # NO RetryPolicy
+    builder.add_node("search_node", search_node)
+    builder.add_node("fetch_article", shared["fetch_article"])
     builder.add_node("collect", shared["collect"], defer=True)
     builder.add_node("retrieve_node", retrieve_node)
     builder.add_node("collect_evidence", collect_evidence)
@@ -483,7 +469,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
     builder.add_node("judge", judge, retry_policy=LLM_RETRY_POLICY)
     builder.add_node("rewrite", rewrite, retry_policy=LLM_RETRY_POLICY)
     builder.add_node("validate_post_rewrite", shared["validate_citations"])
-    builder.add_node("finalize", shared["finalize"])  # NO RetryPolicy
+    builder.add_node("finalize", shared["finalize"])
 
     builder.add_edge(START, "intake")
     builder.add_edge("intake", "analyze")

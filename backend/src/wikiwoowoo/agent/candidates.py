@@ -13,7 +13,7 @@ from wikiwoowoo.agent.state import ResearchState
 def addressable(candidates: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Readable candidates, each with an id a model can pick.
 
-    Backup search hits have no page id until they are fetched (D-79 C-7), so they get a
+    Backup search hits have no page id until they are fetched, so they get a
     negative stand-in that ``fetch_action`` maps back to the title.
     """
     return [

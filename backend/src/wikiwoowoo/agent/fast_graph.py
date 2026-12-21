@@ -15,7 +15,7 @@ from wikiwoowoo.agent.shared_nodes import (
     FAST_EVIDENCE_LIMIT,
     FAST_EXTRA_EVIDENCE,
     LLM_RETRY_POLICY,
-    cost_cap_decimal,
+    call_model,
     make_shared_nodes,
     retrieval_query,
     support_by_claim_text,
@@ -75,7 +75,7 @@ def _query_for(missing: str) -> str:
 
 
 def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
-    """Compile the fast-mode LangGraph pipeline (D-27, D-30, D-65)."""
+    """Compile the fast-mode LangGraph pipeline."""
     shared = make_shared_nodes(deps, mode="fast")
 
     async def search(state: ResearchState) -> dict[str, Any]:
@@ -100,7 +100,6 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         return updates
 
     async def pick_articles(state: ResearchState) -> dict[str, Any]:
-        run_id = uuid.UUID(state["run_id"])
         eligible = unread(state.get("candidates") or [], state.get("article_outcomes") or [])
         by_id = {int(c["page_id"]): c for c in eligible}
         extra_round = int(state.get("revision_round") or 0)
@@ -113,7 +112,9 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
             return {"next_action": fetch_action(list(by_id), eligible)}
         if len(picked) < max_picks:
             try:
-                res = await deps.gateway.invoke_structured(
+                res = await call_model(
+                    deps,
+                    state,
                     stage="pick_articles",
                     schema=PickArticlesOutput,
                     messages=build_pick_articles_messages(
@@ -123,13 +124,7 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                         max_picks=max_picks,
                         missing=" ".join(_missing_parts(state)) if extra_round else "",
                     ),
-                    mode="fast",
-                    run_id=run_id,
                     call_key="pick_articles:r1" if extra_round else "pick_articles",
-                    preset_id=state["preset_id"],
-                    is_pre_write=True,
-                    cost_cap_usd=cost_cap_decimal(deps),
-                    trace_id=state["run_id"],
                 )
                 picked += [pid for pid in res.parsed.page_ids if pid in by_id]
             except CostReserveReachedError:
@@ -175,7 +170,9 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         ev_map = await load_all_run_evidence_map(deps, run_id=run_id)
         val_report = state.get("validation_report") or {}
         try:
-            res = await deps.gateway.invoke_structured(
+            res = await call_model(
+                deps,
+                state,
                 stage="judge",
                 schema=JudgeVerdict,
                 messages=build_judge_messages(
@@ -189,13 +186,8 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                     revision_round=0,
                     light=True,
                 ),
-                mode="fast",
-                run_id=run_id,
                 call_key="light_judge",
-                preset_id=state["preset_id"],
-                is_pre_write=False,
-                cost_cap_usd=cost_cap_decimal(deps),
-                trace_id=state["run_id"],
+                answering=True,
             )
             return {
                 "judge_verdict": res.parsed.model_dump(),
@@ -264,16 +256,16 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
     builder = StateGraph(ResearchState)
     builder.add_node("intake", shared["intake"])
     builder.add_node("analyze", shared["analyze"], retry_policy=LLM_RETRY_POLICY)
-    builder.add_node("clarify", shared["clarify"])  # NO RetryPolicy (pitfalls 6.7)
-    builder.add_node("search", search)  # NO RetryPolicy
+    builder.add_node("clarify", shared["clarify"])
+    builder.add_node("search", search)
     builder.add_node("pick_articles", pick_articles, retry_policy=LLM_RETRY_POLICY)
-    builder.add_node("fetch_article", shared["fetch_article"])  # NO RetryPolicy
+    builder.add_node("fetch_article", shared["fetch_article"])
     builder.add_node("collect", shared["collect"], defer=True)
     builder.add_node("retrieve", retrieve)
     builder.add_node("write", shared["write"], retry_policy=LLM_RETRY_POLICY)
     builder.add_node("validate_citations", shared["validate_citations"])
     builder.add_node("light_judge", light_judge, retry_policy=LLM_RETRY_POLICY)
-    builder.add_node("finalize", shared["finalize"])  # NO RetryPolicy
+    builder.add_node("finalize", shared["finalize"])
 
     builder.add_edge(START, "intake")
     builder.add_edge("intake", "analyze")
