@@ -1,0 +1,1 @@
+"""WikiWooWoo test suite."""

@@ -17,3 +17,6 @@ dist/
 
 # Eval outputs
 evals/reports/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/

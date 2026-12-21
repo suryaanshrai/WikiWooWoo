@@ -1,0 +1,27 @@
+name: wikiwoowoo-dev
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: wk_dev
+      POSTGRES_PASSWORD: wk_dev_password
+      POSTGRES_DB: wikiwoowoo
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wk_dev -d wikiwoowoo"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - pg_dev_data:/var/lib/postgresql/data
+
+  mailpit:
+    image: axllent/mailpit:v1.22
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+
+volumes:
+  pg_dev_data:
