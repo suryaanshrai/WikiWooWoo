@@ -102,7 +102,7 @@ function CitationChip({ c, claim, onActive, onPinned }: ChipProps) {
   )
 }
 
-export function SourcesRail({ citations, hot }: { citations: Citation[]; hot: number | null }) {
+function SourcesRail({ citations, hot }: { citations: Citation[]; hot: number | null }) {
   if (!citations.length) return null
   return (
     <aside className="rail" aria-label="Sources">

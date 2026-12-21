@@ -1,7 +1,7 @@
 import { useAuth, ensureFreshToken } from '../auth/authStore'
 import { SseParser, type SseMessage } from './parser'
 
-export interface StreamOptions {
+interface StreamOptions {
   url: string
   lastEventId?: string
   onMessage: (m: SseMessage) => void
