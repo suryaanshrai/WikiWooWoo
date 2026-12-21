@@ -27,14 +27,14 @@ Multi-user web service: user asks a question, agent searches English Wikipedia (
 
 | Model | Use for |
 |---|---|
-| `gemini-4-hydrogen-high` | Mechanical work from the spec: scaffolding, config, Dockerfiles, migrations from the DDL, Pydantic schemas, repos/CRUD, design tokens, unit tests for a given contract, lint/type fixes, doc reindex |
-| `gemini-helium-high` | Normal feature modules with a clear spec: API endpoints, Wikipedia client, extraction/chunking, retrieval, notifications, frontend screens and components, eval harness |
-| `gemini-4-neon-high` | Hard or cross-cutting work: LangGraph graph with checkpoint/resume/interrupts, queue admission + advisory locks + budget ledger, event replay hub, auth/security, milestone code review, debugging after a cheaper model failed |
+| `gemini-helium-high` | Default for everything with a clear spec: scaffolding, config, migrations, schemas, CRUD, API endpoints, Wikipedia client, ingestion, retrieval, notifications, frontend, evals, ops, tests, lint/type fixes |
+| `gemini-4-neon-high` | Escalation only: a task Helium failed twice (tests still red), or a final review of the hard modules (LangGraph graph with checkpoint/resume/interrupts, queue admission + advisory locks + budget ledger, event replay hub) |
+| `gemini-4-hydrogen-high` | Not used by default (measured: M0 on Hydrogen cost 5% of the 5-hour quota, M1 on Helium 3%) |
 
-- Escalate one tier after 2 failed attempts on the same task (tests still red). Never start at Neon for mechanical work.
+- Escalate Helium to Neon after 2 failed attempts on the same task (tests still red). Never start at Neon for mechanical work.
 - Always `-high` effort: small models gain most from extra effort, and it is cheaper than moving up a tier. Avoid `xhigh`. Carbon and Orchestrator are unused.
 - One milestone (or smaller) per run. Prompt = `docs/spec/README.md` milestone row + its spec files + its "Read:" pointers + "tests must pass" + "write only in <dirs>". Main session commits after checking the diff and tests.
-- Tier order (Hydrogen < Helium < Neon) is assumed from naming, not measured; confirm with `agy usage` deltas on the first milestones and fix this table if wrong.
+- Helium is Google's default model; keep checking `agy usage` deltas per milestone and update this table if costs change.
 
 ## Decided stack
 
