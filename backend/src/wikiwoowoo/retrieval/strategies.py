@@ -1,9 +1,8 @@
-"""Pluggable Retriever strategies R1..R5 (D-33, D-38, indexing-and-retrieval.md §6)."""
+"""Pluggable Retriever strategies R1..R4 (D-33, D-38, indexing-and-retrieval.md §6)."""
 
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -17,7 +16,6 @@ RRF_K = 60.0
 DEFAULT_CANDIDATE_LIMIT = 40
 DEFAULT_HNSW_EF_SEARCH = 64
 R4_EXPAND_TOP_HITS = 4
-R5_RERANK_CANDIDATES = 25
 
 # Any query word may match and ts_rank puts passages with more of them first. The agent sends whole
 # questions; requiring every word (websearch_to_tsquery) found nothing for most of them.
@@ -49,18 +47,18 @@ class RetrievedChunk:
 
 
 class Retriever(Protocol):
-    """Protocol implemented by retrieval strategies R1..R5."""
+    """Protocol implemented by retrieval strategies R1..R4.
+
+    Pass ``query_vector`` to embed before a connection is taken from the pool.
+    """
 
     async def retrieve(
         self,
         conn: AsyncConnection[Any],
         query: str,
         k: int,
-        boost_page_ids: list[int] | None = None,
+        query_vector: list[float] | None = None,
     ) -> list[RetrievedChunk]: ...
-
-
-RerankFn = Callable[[str, list[RetrievedChunk], int], Awaitable[list[RetrievedChunk]]]
 
 
 def _row_to_chunk(row: dict[str, Any], *, score: float) -> RetrievedChunk:
@@ -105,13 +103,12 @@ class VectorRetriever:
         conn: AsyncConnection[Any],
         query: str,
         k: int,
-        boost_page_ids: list[int] | None = None,
+        query_vector: list[float] | None = None,
     ) -> list[RetrievedChunk]:
-        del boost_page_ids
         if k <= 0 or not query.strip():
             return []
         start = time.monotonic()
-        qvec = HalfVector(await self._embeddings.embed_query(query))
+        qvec = HalfVector(query_vector or await self._embeddings.embed_query(query))
         async with conn.transaction():
             await _prepare_vector_tx(conn, ef_search=self._ef_search)
             cur = await conn.execute(
@@ -143,9 +140,8 @@ class FtsRetriever:
         conn: AsyncConnection[Any],
         query: str,
         k: int,
-        boost_page_ids: list[int] | None = None,
+        query_vector: list[float] | None = None,
     ) -> list[RetrievedChunk]:
-        del boost_page_ids
         if k <= 0 or not query.strip():
             return []
         start = time.monotonic()
@@ -194,13 +190,12 @@ class HybridRrfRetriever:
         conn: AsyncConnection[Any],
         query: str,
         k: int,
-        boost_page_ids: list[int] | None = None,
+        query_vector: list[float] | None = None,
     ) -> list[RetrievedChunk]:
-        del boost_page_ids
         if k <= 0 or not query.strip():
             return []
         start = time.monotonic()
-        qvec = HalfVector(await self._embeddings.embed_query(query))
+        qvec = HalfVector(query_vector or await self._embeddings.embed_query(query))
         async with conn.transaction():
             await _prepare_vector_tx(conn, ef_search=self._ef_search)
             cur = await conn.execute(
@@ -272,10 +267,10 @@ class HybridNeighborRetriever:
         conn: AsyncConnection[Any],
         query: str,
         k: int,
-        boost_page_ids: list[int] | None = None,
+        query_vector: list[float] | None = None,
     ) -> list[RetrievedChunk]:
         start = time.monotonic()
-        hits = await self._base.retrieve(conn, query, k, boost_page_ids=boost_page_ids)
+        hits = await self._base.retrieve(conn, query, k, query_vector)
         if not hits:
             return []
 
@@ -313,48 +308,8 @@ class HybridNeighborRetriever:
         return expanded
 
 
-class HybridRerankRetriever:
-    """R5: Hybrid RRF top-25 candidates reranked via an injected reranker callback."""
-
-    def __init__(
-        self,
-        base: HybridRrfRetriever,
-        *,
-        rerank_fn: RerankFn | None = None,
-        candidate_k: int = R5_RERANK_CANDIDATES,
-    ) -> None:
-        self._base = base
-        self._rerank_fn = rerank_fn
-        self._candidate_k = candidate_k
-
-    async def retrieve(
-        self,
-        conn: AsyncConnection[Any],
-        query: str,
-        k: int,
-        boost_page_ids: list[int] | None = None,
-    ) -> list[RetrievedChunk]:
-        start = time.monotonic()
-        candidates = await self._base.retrieve(
-            conn, query, max(k, self._candidate_k), boost_page_ids=boost_page_ids
-        )
-        if not candidates:
-            return []
-        if self._rerank_fn is None:
-            out = candidates[:k]
-        else:
-            out = (await self._rerank_fn(query, candidates, k))[:k]
-        wk_retrieval_duration_seconds.labels(strategy="R5").observe(time.monotonic() - start)
-        return out
-
-
-def build_retriever(
-    strategy: str,
-    embeddings: EmbeddingClient,
-    *,
-    rerank_fn: RerankFn | None = None,
-) -> Retriever:
-    """Instantiate a ``Retriever`` for strategy code ``R1``..``R5``."""
+def build_retriever(strategy: str, embeddings: EmbeddingClient) -> Retriever:
+    """Instantiate a ``Retriever`` for strategy code ``R1``..``R4``."""
     code = strategy.strip().upper()
     if code == "R1":
         return VectorRetriever(embeddings)
@@ -364,6 +319,4 @@ def build_retriever(
         return HybridRrfRetriever(embeddings)
     if code == "R4":
         return HybridNeighborRetriever(HybridRrfRetriever(embeddings))
-    if code == "R5":
-        return HybridRerankRetriever(HybridRrfRetriever(embeddings), rerank_fn=rerank_fn)
-    raise ValueError(f"Unknown retrieval strategy: {strategy!r} (expected R1..R5)")
+    raise ValueError(f"Unknown retrieval strategy: {strategy!r} (expected R1..R4)")

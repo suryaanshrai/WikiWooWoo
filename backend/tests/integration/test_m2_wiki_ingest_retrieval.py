@@ -479,7 +479,7 @@ async def test_ttl_filter_purge_active_run_survival_and_run_evidence(
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_r4_neighbors_and_r5_rerank_and_verified_anchor_url(
+async def test_r4_neighbors_and_verified_anchor_url(
     test_db_url: str,
     db_conn: psycopg.Connection[dict[str, object]],
 ) -> None:
@@ -526,14 +526,6 @@ async def test_r4_neighbors_and_r5_rerank_and_verified_anchor_url(
         async with pool.connection() as conn:
             r4_hits = await build_retriever("R4", emb).retrieve(conn, "solar", k=1)
             assert len(r4_hits) >= 2  # Expanded neighbour in same section
-
-            async def reverse_rerank(q: str, cands: list[Any], k: int) -> list[Any]:
-                return list(reversed(cands))[:k]
-
-            r5_hits = await build_retriever("R5", emb, rerank_fn=reverse_rerank).retrieve(
-                conn, "solar", k=1
-            )
-            assert len(r5_hits) == 1
 
             ev = await EvidenceSnapshotter().snapshot(
                 conn, run_id=run_id, chunks=r4_hits, query="solar"
