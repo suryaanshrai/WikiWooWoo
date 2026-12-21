@@ -186,7 +186,7 @@ def test_parsoid_infobox_excludes_stylesheet_and_script_text() -> None:
     assert article.hatnotes == ("About the company.",)
     assert [(s.path, s.text) for s in article.sections] == [
         (("Apple Inc.",), "Lead text."),
-        (("Apple Inc.", "Infobox"), "Apple Inc.\nFounders: Steve Jobs Steve Wozniak"),
+        (("Apple Inc.", "Infobox"), "Apple Inc.\nFounders: Steve Jobs, Steve Wozniak"),
     ]
 
 
