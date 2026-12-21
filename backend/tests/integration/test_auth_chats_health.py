@@ -462,7 +462,9 @@ async def test_rate_limits_429_and_password_reset_keeps_tokens(
     )
     assert req.status_code == 202
     assert await _flush_emails(app, settings) >= 1
-    reset_tok = _extract_token_param(await _latest_mailpit_text("reset@example.com"))
+    reset_mail = await _latest_mailpit_text("reset@example.com")
+    assert f"{settings.PUBLIC_BASE_URL}/reset-password?token=" in reset_mail
+    reset_tok = _extract_token_param(reset_mail)
 
     conf = await client.post(
         "/v1/auth/password-reset/confirm",

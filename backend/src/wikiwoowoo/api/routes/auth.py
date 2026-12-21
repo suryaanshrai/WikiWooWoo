@@ -549,7 +549,7 @@ async def password_reset_request(
                 token_hash=sha256_bytes(raw_token),
                 ttl_hours=1,
             )
-            reset_link = f"{state.settings.PUBLIC_BASE_URL}/reset?token={raw_token}"
+            reset_link = f"{state.settings.PUBLIC_BASE_URL}/reset-password?token={raw_token}"
             await outbox_repo.enqueue_email(
                 conn,
                 user_id=user["id"],
