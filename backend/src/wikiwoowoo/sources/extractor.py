@@ -162,11 +162,6 @@ def build_anchor_url(
     return canonical_url
 
 
-def build_permalink(rev_id: int) -> str:
-    """Build Wikipedia permanent revision URL."""
-    return f"https://en.wikipedia.org/w/index.php?oldid={rev_id}"
-
-
 def _infobox_text(table: LexborNode) -> str:
     """Linearize an infobox as ``Label: value`` lines."""
     lines = [_node_text(caption) for caption in table.css("caption")]

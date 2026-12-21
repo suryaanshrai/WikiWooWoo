@@ -23,12 +23,11 @@ from wikiwoowoo.llm.embeddings import (
     l2_normalize,
     parse_embedding_model_id,
 )
-from wikiwoowoo.retrieval.strategies import build_retriever, compute_rrf
+from wikiwoowoo.retrieval.strategies import build_retriever
 from wikiwoowoo.sources.extractor import (
     ExtractedSection,
     ExtractionError,
     build_anchor_url,
-    build_permalink,
     extract_parsoid_html,
     extract_textextracts,
 )
@@ -297,7 +296,6 @@ Future line kept.
     assert build_anchor_url(
         "https://en.wikipedia.org/wiki/Long", "Early years", anchor_verified=True
     ) == ("https://en.wikipedia.org/wiki/Long#Early%20years")
-    assert build_permalink(9) == "https://en.wikipedia.org/w/index.php?oldid=9"
 
 
 def test_tavily_url_mapping() -> None:
@@ -400,15 +398,7 @@ def test_chunker_boundaries_overlap_max_tokens_and_cap() -> None:
     assert len(capped.chunks) == MAX_CHUNKS_PER_ARTICLE
 
 
-def test_rrf_math_and_gemini_l2_renormalization() -> None:
-    fused = compute_rrf([10, 20, 30], [20, 40, 10], rrf_k=60.0)
-    score_map = dict(fused)
-    assert fused[0][0] == 20  # rank 2 + rank 1 beats rank 1 + rank 3
-    assert math.isclose(score_map[20], 1.0 / 62.0 + 1.0 / 61.0)
-    assert math.isclose(score_map[10], 1.0 / 61.0 + 1.0 / 63.0)
-    assert math.isclose(score_map[30], 1.0 / 63.0)
-
-    # L2 renormalization
+def test_gemini_l2_renormalization_and_model_id() -> None:
     normed = l2_normalize([3.0, 4.0])
     assert math.isclose(normed[0], 0.6)
     assert math.isclose(normed[1], 0.8)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
 
@@ -124,11 +124,19 @@ class EvidenceSnapshotter:
         result: list[EvidenceItem] = []
 
         for ch in chunks:
-            if ch.chunk_id in by_chunk:
-                result.append(by_chunk[ch.chunk_id])
+            known = by_chunk.get(ch.chunk_id)
+            if known is not None:
+                if ch.score > (known.score or 0.0):
+                    # Keep the best score: the writer only reads the top passages.
+                    await conn.execute(
+                        "UPDATE run_evidence SET score = %s WHERE run_id = %s AND chunk_id = %s",
+                        (ch.score, run_id, ch.chunk_id),
+                    )
+                    known = replace(known, score=ch.score)
+                result.append(known)
                 continue
             if next_num > self._max_evidence:
-                break
+                continue
             label = f"E{next_num}"
             next_num += 1
             deep_url = build_anchor_url(
