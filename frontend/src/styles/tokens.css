@@ -1,0 +1,28 @@
+@font-face { font-family: 'Geist'; src: url('./Geist-Variable.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: 'Geist Mono'; src: url('./GeistMono-Regular.woff2') format('woff2'); font-weight: 400; font-display: swap; }
+
+:root {
+  color-scheme: light dark;
+  --font-sans: 'Geist', system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, monospace;
+  --bg: light-dark(#f9fafb, #141518);
+  --surface-1: light-dark(#f4f5f7, #18191d);
+  --surface-2: light-dark(#ffffff, #202226);
+  --sunken: light-dark(#eef0f3, #0f1013);
+  --fg: light-dark(#14161a, #e8eaee);
+  --muted: light-dark(#575e6b, #a0a7b4);
+  --border: light-dark(#d5d9e0, #2e3138);
+  --accent: light-dark(#2e62c9, #81aaf7); /* OKLCH hue 262 */
+  --on-accent: light-dark(#ffffff, #0b1220);
+  --accent-soft: light-dark(#e6edfb, #1c2740);
+  --danger: light-dark(#b42318, #fda29b);
+  --ok: light-dark(#067647, #75e0a7);
+  --cite-highlight: light-dark(#faedbc, #3a2f0a); /* marker yellow: evidence-trace signature */
+  --cite-highlight-strong: light-dark(#f6dd90, #4e3e01);
+  --radius: 10px;
+  --shadow: 0 1px 2px light-dark(rgb(16 24 40 / 0.06), rgb(0 0 0 / 0.4)), 0 8px 24px light-dark(rgb(16 24 40 / 0.08), rgb(0 0 0 / 0.35));
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+:root[data-theme='light'] { color-scheme: light; }
+:root[data-theme='dark'] { color-scheme: dark; }

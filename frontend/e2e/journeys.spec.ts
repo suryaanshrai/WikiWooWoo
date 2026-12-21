@@ -1,0 +1,91 @@
+import AxeBuilder from '@axe-core/playwright'
+import { expect, test, type Page } from '@playwright/test'
+import { PASSWORD, ask, registerAndVerify } from './helpers'
+
+async function axe(page: Page) {
+  const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze()
+  expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ')}`)).toEqual([])
+}
+
+test.use({ reducedMotion: 'reduce' }) // also exercises the reduced-motion path; avoids axe sampling mid-animation
+
+test('register, verify, ask, live timeline, answer with citations and gaps', async ({ page }) => {
+  await page.goto('/login')
+  await axe(page)
+  await page.goto('/register')
+  await axe(page)
+  const email = await registerAndVerify(page)
+  await axe(page)
+
+  await ask(page, 'Who was Alan Turing?')
+  await expect(page).toHaveURL(/\/chats\/.+\?run=/)
+  await expect(page.getByLabel('Research progress').getByText('Searching Wikipedia')).toBeVisible()
+  await expect(page.getByText('Alan Turing was an English mathematician.')).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByText('Gaps and limitations')).toBeVisible()
+
+  // Evidence trace: hover chip highlights claim (marker yellow) and source; click opens popover.
+  const chip = page.getByRole('button', { name: /Source 1: Alan Turing/ }).first()
+  await chip.hover()
+  await expect(page.locator('.claim.trace').first()).toContainText('Alan Turing was an English mathematician.')
+  await chip.click()
+  const pop = page.getByRole('dialog', { name: 'Source 1' })
+  await expect(pop).toContainText('Maida Vale')
+  await expect(pop.getByRole('link', { name: 'Open passage' })).toHaveAttribute('href', /^https:\/\/en\.wikipedia\.org\//)
+  await axe(page)
+  await page.keyboard.press('Escape')
+
+  // Sidebar lists the chat; the desktop-notification toast arrives and the run was ACKed.
+  await expect(page.getByRole('navigation', { name: 'Chat list' }).getByRole('link')).toHaveCount(1)
+  await expect(page.getByText(/Research finished/).first()).toBeVisible()
+
+  // Sign out then log back in.
+  await page.keyboard.press('Control+k')
+  await page.getByRole('combobox', { name: 'Type a command' }).fill('sign')
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/login/)
+  await page.getByLabel('Email').fill(email)
+  await page.getByLabel('Password').fill(PASSWORD)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('heading', { name: 'What do you want to research?' })).toBeVisible()
+})
+
+test('reload mid-run resumes the stream without duplicate events', async ({ page }) => {
+  await registerAndVerify(page)
+  await ask(page, 'slow question about Turing')
+  const steps = page.getByLabel('Research progress').getByRole('listitem')
+  await expect(steps.first()).toBeVisible()
+  await page.reload()
+  await expect(page.getByLabel('Research progress').getByText('Searching Wikipedia')).toBeVisible()
+  await expect(page.getByText('Alan Turing was an English mathematician.')).toBeVisible({ timeout: 40_000 })
+  const texts = await page.getByLabel('Research progress').getByRole('listitem').allTextContents().catch(() => [])
+  expect(new Set(texts).size).toBe(texts.length)
+})
+
+test('failed run offers Try again that prefills the composer', async ({ page }) => {
+  await registerAndVerify(page)
+  await ask(page, 'please fail this run')
+  await page.getByRole('button', { name: 'Try again' }).click({ timeout: 30_000 })
+  await expect(page.getByLabel('Your question')).toHaveValue('please fail this run')
+  await expect(page.getByRole('button', { name: 'Fast', exact: true })).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('dark mode via OS preference and settings, settings page is accessible', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await registerAndVerify(page)
+  const bg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor)
+  expect(await bg()).toBe('rgb(20, 21, 24)')
+  await axe(page)
+  await page.goto('/settings')
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
+  await axe(page)
+  await page.getByLabel('Theme').selectOption('light')
+  await expect.poll(bg).toBe('rgb(249, 250, 251)')
+  await page.reload()
+  await expect.poll(bg).toBe('rgb(249, 250, 251)') // persisted before first paint via theme-init.js
+  // API token create + revoke.
+  await page.getByLabel('Token name').fill('ci')
+  await page.getByRole('button', { name: 'Create token' }).click()
+  await expect(page.getByText('shown only once')).toBeVisible()
+  await page.getByRole('button', { name: 'Revoke ci' }).click()
+  await expect(page.getByRole('button', { name: 'Revoke ci' })).toHaveCount(0)
+})
