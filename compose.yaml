@@ -1,0 +1,81 @@
+# Production stack (D-71/72/73): api + worker + one-shot migrate. Postgres is EXTERNAL (existing host DB).
+# Usage: see deploy/README.md. Secrets live as 0400 files owned by uid 10001 in ./secrets (WK_SECRETS_DIR).
+name: wikiwoowoo
+
+x-app: &app
+  image: ${WK_IMAGE:-wikiwoowoo:latest}
+  build: .
+  env_file: ./config/app.env
+  environment:
+    WK_SECRETS_DIR: /run/secrets
+  volumes:
+    - ./secrets:/run/secrets:ro
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  init: true
+  restart: unless-stopped
+  extra_hosts:
+    - "host.docker.internal:host-gateway"   # reach host Postgres at host.docker.internal in db_*_url
+  logging:
+    driver: local
+    options: { max-size: "50m", max-file: "5" }
+  networks: [wk]
+
+services:
+  migrate:
+    <<: *app
+    profiles: ["ops"]
+    restart: "no"
+    command: ["migrate"]
+    tmpfs: [/tmp]
+
+  api:
+    <<: *app
+    command: ["api", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "127.0.0.1:8080:8080"          # reverse proxy upstream; metrics (9090) stays internal
+    environment:
+      WK_SECRETS_DIR: /run/secrets
+      FORWARDED_ALLOW_IPS: "172.30.0.1" # proxy hop as seen from the compose bridge
+    tmpfs: [/tmp]
+    stop_grace_period: 45s
+    deploy:
+      resources:
+        limits: { cpus: "0.75", memory: 512M }
+    healthcheck:
+      test: ["CMD", "wikiwoowoo", "health", "api"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    tmpfs: [/tmp]
+    stop_grace_period: 60s             # > 30s SIGTERM drain + requeue
+    deploy:
+      resources:
+        limits: { cpus: "1.25", memory: 1536M }
+    healthcheck:
+      test: ["CMD", "wikiwoowoo", "health", "worker"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  cli:                                  # docker compose run --rm cli <command>
+    <<: *app
+    profiles: ["ops"]
+    restart: "no"
+    entrypoint: ["wikiwoowoo"]
+    tmpfs: [/tmp]
+
+networks:
+  wk:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+          gateway: 172.30.0.1

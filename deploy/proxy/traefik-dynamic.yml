@@ -1,0 +1,15 @@
+# Traefik file-provider snippet. Do NOT attach a compress middleware to SSE paths.
+http:
+  routers:
+    wikiwoowoo:
+      rule: Host(`research.example.com`)
+      entryPoints: [websecure]
+      tls: { certResolver: letsencrypt }
+      service: wikiwoowoo
+  services:
+    wikiwoowoo:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:8080
+        responseForwarding:
+          flushInterval: "1ms"

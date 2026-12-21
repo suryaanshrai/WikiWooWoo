@@ -357,3 +357,26 @@
 - Turnstile site key not exposed by any endpoint; SPA uses build-time `VITE_TURNSTILE_SITE_KEY`.
 - `RunDetail.answer` and `clarification` are untyped dicts in OpenAPI; claims carry `evidence_labels` (E1..) not citation numbers, SPA maps via `citations[].evidence_label`.
 - `/v1/stream` `hello.pending_notifications` uses `id`, while `notification.due` uses `notification_id`.
+
+
+## M8
+
+### What was built
+- Backend gaps (M6): `api/app.py` serves the SPA from `WK_STATIC_DIR` (default `/app/static`) with `index.html` fallback for non-API paths (404 for `/v1/*`, no path traversal); new public `GET /v1/config` (`api/routes/config.py`: `turnstile_site_key` empty when captcha disabled, `registration_mode`); SPA `Turnstile.tsx` reads it via `useSiteKey()` (fallback `VITE_TURNSTILE_SITE_KEY`); hello `pending_notifications[].id` renamed `notification_id` (repo + `UserStream.tsx`); OpenAPI + `generated.ts` regenerated.
+- Deploy: `compose.yaml` (api 0.75 CPU/512M grace 45s, worker 1.25 CPU/1.5G grace 60s, `ops` profile `migrate`+`cli`, external Postgres via `host.docker.internal` in secret URLs, read-only rootfs, bridge 172.30.0.0/24), `deploy/proxy/{nginx.conf,Caddyfile,traefik-dynamic.yml}` (buffering/gzip off), `deploy/README.md` runbook, `.env.prod.example`, prod template stays `config/app.env.example`.
+- Ops: `worker/alerts.py` (leader 60s PG evaluator: WorkerHeartbeatMissed, GlobalSpendCapHit/Approaching, HighRunFailureRate, RegistrationSurge; per-name cooldown 15m crit / 2h warn; `HEARTBEAT_URL` ping) wired into `MaintenanceLeader.run_60s_jobs`; `alert test` now sends via webhook AND `OPS_ALERT_EMAIL` and exits 1 if a configured channel fails; `deploy/scripts/{wk-host-check.sh,wk-backup.sh,wk-restore-drill.sh}` (pg_dump -Fc with D-70 exclusions piped to `age`, optional restic, restore drill into ephemeral pgvector container).
+- Tests: `backend/tests/integration/test_m8_ops_faults.py` (SPA fallback + config, alert evaluator/cooldown, SMTP down -> retry_wait -> recovered, cross-process `kill -9` of a real worker subprocess (`tests/fixtures/crash_worker.py`, real `AsyncPostgresSaver` graph) -> lease sweep -> second process resumes from checkpoint, ledger row settled once, `attempts=2`). Fetch-failure, provider fallback, disconnect/`Last-Event-ID`, in-process crash resume are covered by M3/M4/M5/M7 tests.
+- Load: `loadtest/locustfile.py` (S1-S7 classes) + `loadtest/seed_users.py`.
+
+### Commands and results
+- `cd backend; uv run ruff check src tests ..\evals ..\loadtest; uv run mypy src tests; uv run pytest` -> ruff clean, mypy 113 files clean, `89 passed`. Frontend: `npm test` 15 passed, `npm run build` ok.
+- Locust smoke (fake backend): `uv run python ../frontend/e2e/backend/serve.py` (port 18080), `uv run python ../loadtest/seed_users.py 10`, `WK_LOAD_USERS=10 uv run locust -f ../loadtest/locustfile.py -H http://127.0.0.1:18080 --headless -u 5 -r 5 -t 15s S1Steady` (also S2/S3/S5): 0 failures on S1/S2/S5 (S2: never more than one 201 per request_id). S4/S6/S7 reuse S1 traffic. `compose.yaml` validated with `docker compose config`.
+
+### Deviations
+- SPA is a catch-all GET route registered last; `/metrics` stays on its own port. `RunDetail.answer`/`clarification` left untyped dicts (not cheap).
+- Locust S3/S4/S6/S7 only produce the HTTP side; stub toggles, kill/drain, purge, SMTP drop are marked OPERATOR in the docstrings. Per-IP login rate limit (SEC-5) throttles a single load generator: locust honours Retry-After.
+- Alerts not implemented in the evaluator (need Prometheus-only signals or are not yet instrumented): InvariantViolation, SseLagOrListenDown, DbPoolNearSaturation, MaintenanceJobMissed, WikimediaBlockedOr403, ProviderFallbackSustained, TavilyFallbackHigh, RunCostCapSpike, ServiceDown/DiskSpaceLow (host script + external monitor).
+- First-deploy smoke gating uses a proxy allowlist because `REGISTRATION_MODE` only has effective open/closed behaviour.
+
+### Operator TODOs
+- Real-VPS load gate (Locust M4 at cap 10 on 2 vCPU/8 GB, plus S7 2h soak) NOT run. `config check`, `selftest stream --long`, `alert test` must be run behind the real proxy. Restore drill and offsite restic bucket not exercised. Docker image build and compose boot were not run here. Provide secrets, Turnstile keys, SMTP, `OPS_WEBHOOK_URL`, host Postgres roles/`pg_hba` for 172.30.0.0/24.

@@ -1,6 +1,28 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
-const SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY as string | undefined
+const ENV_KEY = (import.meta.env.VITE_TURNSTILE_SITE_KEY as string | undefined) ?? ''
+let keyPromise: Promise<string> | undefined
+
+/** Site key from GET /v1/config, falling back to the build-time VITE_TURNSTILE_SITE_KEY. */
+function loadSiteKey(): Promise<string> {
+  keyPromise ??= fetch('/v1/config')
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error('config'))))
+    .then((c: { turnstile_site_key?: string }) => c.turnstile_site_key ?? '')
+    .catch(() => ENV_KEY)
+  return keyPromise
+}
+
+export function useSiteKey(): string {
+  const [key, setKey] = useState(ENV_KEY)
+  useEffect(() => {
+    let live = true
+    void loadSiteKey().then((k) => live && setKey(k))
+    return () => {
+      live = false
+    }
+  }, [])
+  return key
+}
 
 declare global {
   interface Window {
@@ -20,9 +42,10 @@ function loadScript(): Promise<void> {
   })
 }
 
-/** Cloudflare Turnstile widget. Renders nothing when VITE_TURNSTILE_SITE_KEY is unset (backend captcha kill switch). */
+/** Cloudflare Turnstile widget. Renders nothing when no site key is configured (backend captcha kill switch). */
 export function Turnstile({ onToken }: { onToken: (t: string | undefined) => void }) {
   const ref = useRef<HTMLDivElement>(null)
+  const SITE_KEY = useSiteKey()
   useEffect(() => {
     if (!SITE_KEY || !ref.current) return
     let id: string | undefined
@@ -40,7 +63,6 @@ export function Turnstile({ onToken }: { onToken: (t: string | undefined) => voi
       dead = true
       if (id) window.turnstile?.remove(id)
     }
-  }, [onToken])
+  }, [onToken, SITE_KEY])
   return SITE_KEY ? <div ref={ref} aria-label="Human verification" /> : null
 }
-export const turnstileRequired = !!SITE_KEY

@@ -1173,6 +1173,28 @@
      }
     }
    }
+  },
+  "/v1/config": {
+   "get": {
+    "tags": [
+     "config"
+    ],
+    "summary": "Public Config",
+    "description": "Turnstile site key (empty when captcha is disabled) and registration mode.",
+    "operationId": "public_config_v1_config_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PublicConfig"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -2046,6 +2068,24 @@
      "items"
     ],
     "title": "PersonalTokenListResponse"
+   },
+   "PublicConfig": {
+    "properties": {
+     "turnstile_site_key": {
+      "type": "string",
+      "title": "Turnstile Site Key"
+     },
+     "registration_mode": {
+      "type": "string",
+      "title": "Registration Mode"
+     }
+    },
+    "type": "object",
+    "required": [
+     "turnstile_site_key",
+     "registration_mode"
+    ],
+    "title": "PublicConfig"
    },
    "QuotaInfo": {
     "properties": {

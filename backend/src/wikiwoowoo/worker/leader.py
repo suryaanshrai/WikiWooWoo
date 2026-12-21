@@ -28,6 +28,7 @@ from wikiwoowoo.db.repos import notifications as notif_repo
 from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.db.repos import users as users_repo
 from wikiwoowoo.indexing.purge import purge_expired_articles
+from wikiwoowoo.worker.alerts import AlertNotifier, evaluate_alerts, ping_heartbeat
 from wikiwoowoo.worker.emails import (
     SendEmailFn,
     send_direct_operator_alert,
@@ -63,6 +64,7 @@ class MaintenanceLeader:
         self._last_rollover_day: date | None = None
         self._last_daily_purge_day: date | None = None
         self._last_outbox_alert_ts: float = 0.0
+        self._notifier = AlertNotifier(settings, send_alert_fn)
 
     @property
     def is_leader(self) -> bool:
@@ -195,6 +197,11 @@ class MaintenanceLeader:
             browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS,
         )
         stalled = await self._check_outbox_stalled(conn)
+        try:
+            await self._notifier.notify(await evaluate_alerts(conn, self._settings))
+        except Exception as exc:  # alerting must never break maintenance
+            logger.warning("alert_evaluator_failed", error=type(exc).__name__)
+        await ping_heartbeat(self._settings.HEARTBEAT_URL)
         wk_maintenance_job_last_success_timestamp.labels(job="clarify_sweep").set(time.time())
         return {"reminded": reminded, "expired": expired, "outbox_stalled": int(stalled)}
 

@@ -1,0 +1,17 @@
+# Caddy flushes streamed responses immediately with flush_interval -1.
+research.example.com {
+    encode {
+        match {
+            header Content-Type text/html*
+            header Content-Type application/javascript*
+            header Content-Type text/css*
+            header Content-Type application/json*
+        }
+    }
+    reverse_proxy 127.0.0.1:8080 {
+        flush_interval -1
+        transport http {
+            read_timeout 1h
+        }
+    }
+}

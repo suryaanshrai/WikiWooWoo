@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { api, post, ApiError } from '../../lib/api/client'
 import { setSession } from '../../lib/auth/authStore'
-import { Turnstile, turnstileRequired } from './Turnstile'
+import { Turnstile, useSiteKey } from './Turnstile'
 
 function Card({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -76,6 +76,7 @@ export function Register() {
   const [token, setToken] = useState<string>()
   const [sent, setSent] = useState(false)
   const onToken = useCallback((t: string | undefined) => setToken(t), [])
+  const siteKey = useSiteKey()
   const { error, busy, submit } = useSubmit(async () => {
     await post('/v1/auth/register', { email, password, display_name: name || undefined, turnstile_token: token })
     setSent(true)
@@ -94,7 +95,7 @@ export function Register() {
         <Field label="Password (10+ characters)" type="password" autoComplete="new-password" minLength={10} required value={password} onChange={(e) => setPassword(e.target.value)} />
         <Turnstile onToken={onToken} />
         <Err text={error} />
-        <button className="btn primary" disabled={busy || (turnstileRequired && !token)}>Create account</button>
+        <button className="btn primary" disabled={busy || (!!siteKey && !token)}>Create account</button>
       </form>
       <p>Already registered? <Link to="/login">Sign in</Link></p>
     </Card>
@@ -144,6 +145,7 @@ export function Forgot() {
   const [token, setToken] = useState<string>()
   const [sent, setSent] = useState(false)
   const onToken = useCallback((t: string | undefined) => setToken(t), [])
+  const siteKey = useSiteKey()
   const { error, busy, submit } = useSubmit(async () => {
     await post('/v1/auth/password-reset/request', { email, turnstile_token: token })
     setSent(true)
@@ -157,7 +159,7 @@ export function Forgot() {
           <Field label="Email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
           <Turnstile onToken={onToken} />
           <Err text={error} />
-          <button className="btn primary" disabled={busy || (turnstileRequired && !token)}>Send reset link</button>
+          <button className="btn primary" disabled={busy || (!!siteKey && !token)}>Send reset link</button>
         </form>
       )}
       <p><Link to="/login">Back to sign in</Link></p>

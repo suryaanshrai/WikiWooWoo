@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -9,13 +10,23 @@ from pathlib import Path
 import httpx
 from alembic.config import Config as AlembicConfig
 from alembic.script import ScriptDirectory
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 
 from wikiwoowoo.api import selftest
 from wikiwoowoo.api.deps import AppState
 from wikiwoowoo.api.errors import register_exception_handlers
 from wikiwoowoo.api.middleware import SecurityAndObservabilityMiddleware
-from wikiwoowoo.api.routes import auth, chats, health, me, notifications, runs, streams
+from wikiwoowoo.api.routes import (
+    auth,
+    chats,
+    health,
+    me,
+    notifications,
+    runs,
+    streams,
+)
+from wikiwoowoo.api.routes import config as config_routes
 from wikiwoowoo.api.sse import EventHub
 from wikiwoowoo.auth.tokens import JWTManager, RevocationCache
 from wikiwoowoo.auth.turnstile import TurnstileVerifier
@@ -35,6 +46,24 @@ def _resolve_alembic_head() -> str | None:
     cfg.set_main_option("script_location", str(backend_dir / "migrations"))
     script = ScriptDirectory.from_config(cfg)
     return script.get_current_head()
+
+
+def _mount_spa(app: FastAPI) -> None:
+    """Serve the built SPA from STATIC_DIR (default /app/static) with index.html fallback."""
+    static = Path(os.environ.get("WK_STATIC_DIR", "/app/static"))
+    index = static / "index.html"
+    if not index.is_file():
+        return
+    root = static.resolve()
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def spa(path: str) -> FileResponse:
+        if path.startswith(("v1/", "metrics")) or path in ("v1", "openapi.json"):
+            raise HTTPException(status_code=404)
+        candidate = (root / path).resolve()
+        if path and candidate.is_file() and candidate.is_relative_to(root):
+            return FileResponse(candidate)
+        return FileResponse(index)
 
 
 def create_app(
@@ -117,4 +146,6 @@ def create_app(
     app.include_router(notifications.router)
     app.include_router(streams.router)
     app.include_router(selftest.router)
+    app.include_router(config_routes.router)
+    _mount_spa(app)
     return app

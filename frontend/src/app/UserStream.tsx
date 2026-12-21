@@ -24,7 +24,7 @@ export function UserStream() {
             invalidate('chats', 'chat', 'run', 'me')
             for (const n of d.pending_notifications ?? [])
               void handleNotification({
-                id: n.id,
+                id: n.notification_id,
                 title: 'Research finished',
                 body: n.question_preview ?? '',
                 targetPath: `/chats/${n.chat_id}?run=${n.run_id}`,

@@ -8,7 +8,6 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Annotated
 
-import httpx
 import typer
 
 from wikiwoowoo.cli.common import (
@@ -377,16 +376,19 @@ def alert_test(
     db_url: Annotated[str | None, typer.Option("--db-url")] = None,
 ) -> None:
     """Send a synthetic operator alert to configured webhook/outbox and audit it (C-6)."""
+    import asyncio
+
+    from wikiwoowoo.worker.emails import send_direct_operator_alert
+
     settings = try_load_settings()
-    webhook_sent = False
-    if settings.OPS_WEBHOOK_URL:
-        resp = httpx.post(
-            settings.OPS_WEBHOOK_URL,
-            json={"event": "wikiwoowoo.alert.test", "actor": current_actor()},
-            timeout=10.0,
+    sent = asyncio.run(
+        send_direct_operator_alert(
+            settings,
+            alert_name="TestAlert",
+            summary=f"Synthetic alert from `wikiwoowoo alert test` by {current_actor()}.",
         )
-        resp.raise_for_status()
-        webhook_sent = True
+    )
+    webhook_sent = sent["webhook_ok"]
 
     url = get_migrate_db_url(db_url)
     with connect_sync(url) as conn:
@@ -397,13 +399,18 @@ def alert_test(
                 args={},
                 result={
                     "webhook_sent": webhook_sent,
+                    "email_sent": sent["smtp_ok"],
                     "ops_alert_email_configured": bool(settings.OPS_ALERT_EMAIL),
                 },
             )
     typer.echo(
-        f"Alert test complete (webhook_sent={webhook_sent}, "
+        f"Alert test complete (webhook_sent={webhook_sent}, email_sent={sent['smtp_ok']}, "
         f"ops_alert_email_configured={bool(settings.OPS_ALERT_EMAIL)})."
     )
+    if (settings.OPS_WEBHOOK_URL and not webhook_sent) or (
+        settings.OPS_ALERT_EMAIL and not sent["smtp_ok"]
+    ):
+        raise typer.Exit(code=1)
 
 
 @audit_app.command("note")

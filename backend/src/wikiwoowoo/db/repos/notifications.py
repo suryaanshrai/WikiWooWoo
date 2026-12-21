@@ -213,7 +213,7 @@ async def list_pending_notifications(
     rows = await cur.fetchall()
     return [
         {
-            "id": str(r["id"]),
+            "notification_id": str(r["id"]),
             "run_id": str(r["run_id"]),
             "chat_id": str(r["chat_id"]),
             "status": str(r["status"]),
