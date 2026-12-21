@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -133,7 +134,8 @@ async def register(
 
     async with state.pools.app_pool.connection() as conn:
         flags = await users_repo.get_service_flags(conn)
-        if flags.registration_mode == "closed" or state.settings.REGISTRATION_MODE == "closed":
+        # Invites and domain lists are not enforced yet: every mode but "open" is closed.
+        if flags.registration_mode != "open" or state.settings.REGISTRATION_MODE != "open":
             await conn.commit()
             raise ForbiddenError("Registration is currently closed.", code="registration_closed")
 
@@ -153,28 +155,30 @@ async def register(
         )
         await conn.commit()
 
-        request.state.rate_limit_headers = ip_limit.headers()
-        if not ip_limit.allowed:
-            wk_auth_events_total.labels(action="register_rate_limited_ip").inc()
-            ip_limit.raise_if_limited("Too many registration attempts. Please try again later.")
-        if not global_limit.allowed:
-            request.state.rate_limit_headers = global_limit.headers()
-            wk_auth_events_total.labels(action="register_rate_limited_global").inc()
-            global_limit.raise_if_limited(
-                "Registration capacity reached temporarily. Please try again later."
-            )
-        global_used = global_limit.limit - global_limit.remaining
-        if global_used == _GLOBAL_REGISTER_ALERT_THRESHOLD:
-            logger.warning("register_global_threshold_reached", count=global_used)
-
-        await state.turnstile.verify(
-            body.turnstile_token,
-            remote_ip=client_ip,
-            db_flag_enabled=flags.captcha_enabled,
+    request.state.rate_limit_headers = ip_limit.headers()
+    if not ip_limit.allowed:
+        wk_auth_events_total.labels(action="register_rate_limited_ip").inc()
+        ip_limit.raise_if_limited("Too many registration attempts. Please try again later.")
+    if not global_limit.allowed:
+        request.state.rate_limit_headers = global_limit.headers()
+        wk_auth_events_total.labels(action="register_rate_limited_global").inc()
+        global_limit.raise_if_limited(
+            "Registration capacity reached temporarily. Please try again later."
         )
+    global_used = global_limit.limit - global_limit.remaining
+    if global_used == _GLOBAL_REGISTER_ALERT_THRESHOLD:
+        logger.warning("register_global_threshold_reached", count=global_used)
 
-        verify = state.settings.EMAIL_VERIFICATION_ENABLED
-        pw_hash = hash_password(body.password)
+    # Slow work without a pool connection: a few slow captcha calls would block the whole API.
+    await state.turnstile.verify(
+        body.turnstile_token,
+        remote_ip=client_ip,
+        db_flag_enabled=flags.captcha_enabled,
+    )
+    verify = state.settings.EMAIL_VERIFICATION_ENABLED
+    pw_hash = await asyncio.to_thread(hash_password, body.password)
+
+    async with state.pools.app_pool.connection() as conn:
         created = await users_repo.create_user_if_absent(
             conn,
             email=email,
@@ -347,33 +351,34 @@ async def login(
             limit=30,
             window_seconds=900,
         )
+        user = await users_repo.get_user_by_email(conn, email)
         await conn.commit()
 
-        request.state.rate_limit_headers = email_rl.headers()
-        if not email_rl.allowed:
-            wk_auth_events_total.labels(action="login_rate_limited").inc()
-            email_rl.raise_if_limited("Too many login attempts. Please try again later.")
-        if not ip_rl.allowed:
-            request.state.rate_limit_headers = ip_rl.headers()
-            wk_auth_events_total.labels(action="login_rate_limited").inc()
-            ip_rl.raise_if_limited("Too many login attempts. Please try again later.")
+    request.state.rate_limit_headers = email_rl.headers()
+    if not email_rl.allowed:
+        wk_auth_events_total.labels(action="login_rate_limited").inc()
+        email_rl.raise_if_limited("Too many login attempts. Please try again later.")
+    if not ip_rl.allowed:
+        request.state.rate_limit_headers = ip_rl.headers()
+        wk_auth_events_total.labels(action="login_rate_limited").inc()
+        ip_rl.raise_if_limited("Too many login attempts. Please try again later.")
 
-        user = await users_repo.get_user_by_email(conn, email)
-        pw_ok = verify_password_constant_time(
-            body.password, user["password_hash"] if user is not None else None
-        )
-        if user is None or not pw_ok:
-            await conn.commit()
-            wk_auth_events_total.labels(action="login_failed").inc()
-            raise UnauthorizedError("Invalid email or password.", code="invalid_credentials")
-        if user["status"] == "disabled":
-            state.revocation_cache.mark_user_disabled(user["id"])
-            await conn.commit()
-            wk_auth_events_total.labels(action="login_disabled").inc()
-            raise ForbiddenError("This account has been disabled.", code="account_disabled")
+    pw_ok = await asyncio.to_thread(
+        verify_password_constant_time,
+        body.password,
+        user["password_hash"] if user is not None else None,
+    )
+    if user is None or not pw_ok:
+        wk_auth_events_total.labels(action="login_failed").inc()
+        raise UnauthorizedError("Invalid email or password.", code="invalid_credentials")
+    if user["status"] == "disabled":
+        state.revocation_cache.mark_user_disabled(user["id"])
+        wk_auth_events_total.labels(action="login_disabled").inc()
+        raise ForbiddenError("This account has been disabled.", code="account_disabled")
 
-        raw_refresh = generate_url_token(32)
-        user_agent = request.headers.get("user-agent", "")[:512] or None
+    raw_refresh = generate_url_token(32)
+    user_agent = request.headers.get("user-agent", "")[:512] or None
+    async with state.pools.app_pool.connection() as conn:
         session = await users_repo.create_auth_session(
             conn,
             user_id=user["id"],
@@ -506,12 +511,14 @@ async def password_reset_request(
 
     async with state.pools.app_pool.connection() as conn:
         flags = await users_repo.get_service_flags(conn)
-        await state.turnstile.verify(
-            body.turnstile_token,
-            remote_ip=client_ip,
-            db_flag_enabled=flags.captcha_enabled,
-        )
+        await conn.commit()
+    await state.turnstile.verify(
+        body.turnstile_token,
+        remote_ip=client_ip,
+        db_flag_enabled=flags.captcha_enabled,
+    )
 
+    async with state.pools.app_pool.connection() as conn:
         email_rl = await limits_repo.check_fixed_window(
             conn,
             subject=f"email:{email_hash.hex()}",
@@ -568,12 +575,12 @@ async def password_reset_confirm(
     state: StateDep,
 ) -> MessageResponse:
     validate_password_policy(body.new_password, field_name="new_password")
-    new_hash = hash_password(body.new_password)
 
     async with state.pools.app_pool.connection() as conn:
         user_id = await users_repo.consume_password_reset(
             conn, token_hash=sha256_bytes(body.token)
         )
+        new_hash = await asyncio.to_thread(hash_password, body.new_password)
         await users_repo.update_password(conn, user_id, new_hash)
         revoked_families = await users_repo.revoke_all_user_sessions(
             conn, user_id, reason="password_reset"

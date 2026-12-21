@@ -92,8 +92,8 @@ async def run_worker_service(
     finally:
         logger.info("worker_draining", worker_id=worker.worker_id)
         await leader.stop()
-        await emails.stop()
-        requeued = await worker.drain(timeout_seconds=30.0)
+        # Together, not one after the other: both may take 30 s and we are killed after 60 s.
+        _, requeued = await asyncio.gather(emails.stop(), worker.drain(timeout_seconds=30.0))
         if wikimedia_client is not None:
             await wikimedia_client.aclose()
         logger.info("worker_stopped", worker_id=worker.worker_id, requeued=requeued)

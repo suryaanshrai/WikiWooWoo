@@ -183,7 +183,7 @@ def spend_cap_set(
     cap_usd: Annotated[str, typer.Argument(help="New daily cap override in USD.")],
     db_url: Annotated[str | None, typer.Option("--db-url")] = None,
 ) -> None:
-    """Record a raised spend cap override and clear service_flags.spend_capped (D-67)."""
+    """Set the spend cap for the rest of this UTC day and clear spend_capped (D-67)."""
     amount = Decimal(cap_usd)
     if amount <= 0:
         typer.echo("cap_usd must be > 0", err=True)
@@ -215,7 +215,7 @@ def spend_cap_set(
                 args={"cap_usd": str(amount)},
                 result={"spend_capped": False, "override_usd": str(amount)},
             )
-    typer.echo(f"Cleared spend_capped and recorded override={amount} USD.")
+    typer.echo(f"Cleared spend_capped. Spend cap is {amount} USD until 00:00 UTC.")
 
 
 @report_app.command("spend")
@@ -355,6 +355,7 @@ def outbox_retry_failed(
                 """
                 UPDATE outbound_emails
                 SET status = 'queued',
+                    attempts = 0,
                     next_attempt_at = now(),
                     lease_owner = NULL,
                     lease_expires_at = NULL
@@ -362,6 +363,11 @@ def outbox_retry_failed(
                 RETURNING id
                 """
             ).fetchall()
+            conn.execute(
+                "UPDATE notifications SET status = 'pending_retry'"
+                " WHERE status = 'failed' AND email_id = ANY(%s)",
+                ([r["id"] for r in rows],),
+            )
             record_audit(
                 conn,
                 command="outbox retry-failed",
