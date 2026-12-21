@@ -7,7 +7,7 @@ from uuid import UUID
 
 import pytest
 
-from wikiwoowoo.agent.graphs import _evaluate_ambiguity
+from wikiwoowoo.agent.ambiguity import evaluate_ambiguity
 from wikiwoowoo.agent.prompts import build_decide_messages, build_pick_articles_messages
 from wikiwoowoo.agent.schemas import AnswerDraft, ClaimDraft, GapItem, GapKind, SectionDraft
 from wikiwoowoo.agent.tools import validate_search_query
@@ -30,7 +30,7 @@ def _option(label: str, page_id: int, likelihood: float) -> dict[str, Any]:
 
 
 def test_one_article_is_one_option_and_a_forgotten_article_is_added() -> None:
-    ambiguous, options = _evaluate_ambiguity(
+    ambiguous, options = evaluate_ambiguity(
         False,
         [
             _option("Apple the company", 1, 0.5),
@@ -45,7 +45,7 @@ def test_one_article_is_one_option_and_a_forgotten_article_is_added() -> None:
 
 
 def test_option_ids_are_unique_and_invented_page_ids_are_dropped() -> None:
-    ambiguous, options = _evaluate_ambiguity(
+    ambiguous, options = evaluate_ambiguity(
         False,
         [_option("Company", 1, 0.5), _option("Record label", 777, 0.4)],
         [_COMPANY],
