@@ -540,6 +540,7 @@ async def _run_case(
     art_dir = run_artifact_dir(report_dir, case_id, mode, preset, repeat_idx)
     write_jsonl(art_dir / "events.jsonl", events)
     write_json(art_dir / "answer.json", final_detail.get("answer") or {})
+    write_json(art_dir / "evidence.json", evidence_rows)
     write_json(
         art_dir / "usage.json",
         {"total_cost_usd": llm_cost_usd, "rows": usage_rows},
