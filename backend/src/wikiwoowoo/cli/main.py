@@ -85,6 +85,8 @@ def run_api(
         loop="none" if sys.platform == "win32" else "auto",
         proxy_headers=True,
         forwarded_allow_ips=settings.FORWARDED_ALLOW_IPS,
+        # Open event streams never end on their own, so uvicorn would wait until it is killed.
+        timeout_graceful_shutdown=20,
     )
 
 

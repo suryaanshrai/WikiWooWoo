@@ -164,7 +164,11 @@ async def update_password(
     user_id: uuid.UUID,
     password_hash: str,
 ) -> None:
-    """Update a user's password hash and password_changed_at."""
+    """Update a user's password hash and end every reset link still out there."""
+    await conn.execute(
+        "UPDATE password_resets SET used_at = now() WHERE user_id = %s AND used_at IS NULL",
+        (user_id,),
+    )
     await conn.execute(
         """
         UPDATE users
@@ -387,7 +391,13 @@ async def rotate_auth_session(
         )
 
     now = datetime.now(UTC)
-    if row["revoked_at"] is not None:
+    # Any revoked row ends the family: a revoke cannot see a row that a refresh running at the
+    # same moment has not committed yet.
+    fam_cur = await conn.execute(
+        "SELECT 1 FROM auth_sessions WHERE family_id = %s AND revoked_at IS NOT NULL LIMIT 1",
+        (family_id,),
+    )
+    if await fam_cur.fetchone() is not None:
         return RotationResult(error_code="token_revoked", error_message="Session has been revoked.")
     if row["idle_expires_at"] <= now or row["expires_at"] <= now:
         return RotationResult(error_code="token_expired", error_message="Session expired.")
@@ -569,6 +579,17 @@ async def get_personal_token_by_prefix(
     return await cur.fetchone()
 
 
+async def is_personal_token_active(conn: AsyncConnection[Any], token_id: uuid.UUID) -> bool:
+    cur = await conn.execute(
+        """
+        SELECT 1 FROM personal_tokens
+        WHERE id = %s AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+        """,
+        (token_id,),
+    )
+    return await cur.fetchone() is not None
+
+
 async def touch_personal_token_last_used(
     conn: AsyncConnection[Any],
     token_id: uuid.UUID,
@@ -609,9 +630,12 @@ async def revoke_personal_token(
 async def load_revocation_state(
     conn: AsyncConnection[Any],
 ) -> tuple[set[uuid.UUID], set[uuid.UUID], set[str]]:
-    """Fetch revoked session families, disabled users, and revoked personal token prefixes."""
+    """Fetch revoked session families, disabled users, and revoked personal token prefixes.
+
+    Families only from the last hour: access tokens issued before a revoke live ten minutes.
+    """
     fam_cur = await conn.execute(
-        "SELECT DISTINCT family_id FROM auth_sessions WHERE revoked_at IS NOT NULL"
+        "SELECT DISTINCT family_id FROM auth_sessions WHERE revoked_at > now() - interval '1 hour'"
     )
     revoked_families = {r["family_id"] for r in await fam_cur.fetchall()}
 

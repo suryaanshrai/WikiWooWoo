@@ -15,10 +15,10 @@ import psycopg
 import pytest
 
 from wikiwoowoo.api.app import create_app
-from wikiwoowoo.auth.email_sender import flush_outbound_emails
 from wikiwoowoo.core.config import SecretsBundle, Settings
 from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.repos import chats as chats_repo
+from wikiwoowoo.worker.emails import dispatch_email_batch
 
 MAILPIT_API = os.environ.get("WK_TEST_MAILPIT_URL", "http://127.0.0.1:8025")
 MAILPIT_SMTP_HOST = os.environ.get("WK_TEST_SMTP_HOST", "127.0.0.1")
@@ -66,7 +66,7 @@ def _mock_turnstile_client() -> httpx.AsyncClient:
 
 async def _flush_emails(app: Any, settings: Settings) -> int:
     async with app.state.wk.pools.app_pool.connection() as conn:
-        return await flush_outbound_emails(conn, settings)
+        return (await dispatch_email_batch(conn, settings, worker_id="test"))["sent"]
 
 
 async def _latest_mailpit_text(to_email: str) -> str:

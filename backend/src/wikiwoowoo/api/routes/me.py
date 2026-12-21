@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -138,10 +139,12 @@ async def change_password(
     validate_password_policy(body.new_password, field_name="new_password")
     async with state.pools.app_pool.connection() as conn:
         user = await users_repo.get_me(conn, ctx)
-        if not verify_password(body.current_password, user["password_hash"]):
+        if not await asyncio.to_thread(
+            verify_password, body.current_password, user["password_hash"]
+        ):
             await conn.commit()
             raise UnauthorizedError("Current password is incorrect.", code="invalid_credentials")
-        new_hash = hash_password(body.new_password)
+        new_hash = await asyncio.to_thread(hash_password, body.new_password)
         await users_repo.update_password(conn, ctx.user_id, new_hash)
         revoked = await users_repo.revoke_all_user_sessions(
             conn,

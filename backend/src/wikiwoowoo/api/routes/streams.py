@@ -75,25 +75,26 @@ def _stream_deadline_monotonic(request: Request, ctx: UserContext, state: AppSta
     return now_mono + 585.0
 
 
-def _is_context_revoked(ctx: UserContext, state: AppState) -> bool:
+async def _is_context_revoked(ctx: UserContext, state: AppState) -> bool:
+    """Whether the session, personal token or account behind this stream has ended since."""
+    if ctx.token_id is not None or state.revocation_cache.is_stale():
+        async with state.pools.app_pool.connection() as conn:
+            token_ok = ctx.token_id is None or await users_repo.is_personal_token_active(
+                conn, ctx.token_id
+            )
+            if state.revocation_cache.is_stale():
+                families, disabled, prefixes = await users_repo.load_revocation_state(conn)
+                state.revocation_cache.replace(
+                    revoked_families=families,
+                    disabled_users=disabled,
+                    revoked_token_prefixes=prefixes,
+                )
+            await conn.commit()
+        if not token_ok:
+            return True
     if state.revocation_cache.is_user_disabled(ctx.user_id):
         return True
-    if ctx.session_id is not None and state.revocation_cache.is_family_revoked(ctx.session_id):
-        return True
-    return False
-
-
-async def _refresh_revocation_if_needed(state: AppState) -> None:
-    if not state.revocation_cache.is_stale():
-        return
-    async with state.pools.app_pool.connection() as conn:
-        families, disabled, prefixes = await users_repo.load_revocation_state(conn)
-        await conn.commit()
-    state.revocation_cache.replace(
-        revoked_families=families,
-        disabled_users=disabled,
-        revoked_token_prefixes=prefixes,
-    )
+    return ctx.session_id is not None and state.revocation_cache.is_family_revoked(ctx.session_id)
 
 
 @router.get("/runs/{run_id}/events")
@@ -169,9 +170,8 @@ async def stream_run_events(
                     return
 
                 if now_mono - last_revoc_check >= REVOCATION_RECHECK_SECONDS:
-                    await _refresh_revocation_if_needed(state)
                     last_revoc_check = now_mono
-                    if _is_context_revoked(ctx, state):
+                    if await _is_context_revoked(ctx, state):
                         yield format_sse_frame(
                             event="reauth",
                             data={"reason": "session_revoked"},
@@ -268,9 +268,8 @@ async def stream_user_signals(
                     return
 
                 if now_mono - last_revoc_check >= REVOCATION_RECHECK_SECONDS:
-                    await _refresh_revocation_if_needed(state)
                     last_revoc_check = now_mono
-                    if _is_context_revoked(ctx, state):
+                    if await _is_context_revoked(ctx, state):
                         yield format_sse_frame(
                             event="reauth",
                             data={"reason": "session_revoked"},
