@@ -51,7 +51,9 @@ class AgentDeps:
 
 
 def _strip_ctrl(text: str) -> str:
-    return "".join(ch for ch in text if ch >= " " and ch != "\x7f").strip()
+    """One clean line: line breaks and tabs become spaces so that words do not join."""
+    spaced = " ".join(text.split())
+    return "".join(ch for ch in spaced if ch >= " " and ch != "\x7f").strip()
 
 
 def validate_search_query(query: str) -> str:
@@ -372,9 +374,9 @@ async def exec_search_wikipedia(
             run_id,
             event_key=f"search:{unit_key}:failed",
             event_type="search.failed",
-            visibility="detail",
+            visibility="headline",
             phase="searching",
-            headline=None,
+            headline=f"Wikipedia search failed for '{clean_query[:60]}'",
             payload={"unit_key": unit_key, "query": clean_query, "reason": exc.reason},
         )
         snap = await emit_budget_updated(deps, run_id, suffix=f"search:{unit_key}:fail")
@@ -442,6 +444,69 @@ async def exec_lookup_titles(
         return "failed", []
 
 
+async def lookup_candidates(
+    deps: AgentDeps, entries: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """Turn title lookup entries into candidates, so the run may read them (SEC-3 allowlist)."""
+    page_ids = [int(e["page_id"]) for e in entries if e.get("page_id")]
+    in_collection: dict[int, dict[str, Any]] = {}
+    if page_ids:
+        async with deps.pool.connection() as conn:
+            in_collection = await collection_repo.lookup_collection_status(conn, page_ids)
+            await conn.commit()
+    return [
+        _candidate_to_state_dict(
+            rank=rank,
+            page_id=int(e["page_id"]),
+            title=str(e["title"]),
+            description=str(e.get("description") or ""),
+            overview=str(e.get("overview") or ""),
+            is_disambiguation=bool(e.get("is_disambiguation")),
+            latest_rev_id=e.get("latest_rev_id"),
+            length_bytes=e.get("length_bytes"),
+            url=str(e.get("canonical_url") or ""),
+            in_collection=in_collection.get(int(e["page_id"])),
+            source="lookup",
+        )
+        for rank, e in enumerate(entries, 1)
+        if e.get("page_id")
+    ]
+
+
+async def _article_not_read(
+    deps: AgentDeps,
+    run_id: uuid.UUID,
+    *,
+    status: str,
+    page_id: int | None,
+    title: str,
+    reason: str | None,
+) -> dict[str, Any]:
+    """Show why an article was not read (NFR-4) and build its outcome."""
+    failed = status == "failed"
+    await emit_run_event(
+        deps,
+        run_id,
+        event_key=f"fetch:{status}:{page_id or title[:64]}",
+        event_type="fetch.failed" if failed else "fetch.skipped",
+        visibility="headline" if failed else "detail",
+        phase="reading",
+        headline=f"Could not read '{title[:60]}'" if failed else None,
+        payload={"page_id": page_id, "title": title, "reason": reason},
+    )
+    return {
+        "page_id": page_id or 0,
+        "rev_id": None,
+        "title": title,
+        "status": status,
+        "reason": reason,
+        "section_outline": [],
+        "chunk_count": 0,
+        "truncated": False,
+        "budget_consumed": False,
+    }
+
+
 async def _load_section_outline(deps: AgentDeps, page_id: int) -> list[str]:
     async with deps.pool.connection() as conn:
         cur = await conn.execute(
@@ -470,28 +535,14 @@ async def exec_fetch_article(
     try:
         matched = is_candidate_allowed(candidates, page_id=page_id, title=title)
         if matched is None:
-            key_str = str(page_id or title or "unknown")[:64]
-            await emit_run_event(
+            return await _article_not_read(
                 deps,
                 run_id,
-                event_key=f"fetch:skip:allow:{key_str}",
-                event_type="fetch.skipped",
-                visibility="detail",
-                phase="reading",
-                headline=None,
-                payload={"page_id": page_id, "title": title, "reason": "not_in_candidates"},
+                status="skipped",
+                page_id=page_id,
+                title=str(title or ""),
+                reason="not_in_candidates",
             )
-            return {
-                "page_id": page_id or 0,
-                "rev_id": None,
-                "title": str(title or ""),
-                "status": "skipped",
-                "reason": "not_in_candidates",
-                "section_outline": [],
-                "chunk_count": 0,
-                "truncated": False,
-                "budget_consumed": False,
-            }
 
         resolved_pid = matched.get("page_id")
         resolved_title = str(matched.get("title") or title or "")
@@ -505,29 +556,23 @@ async def exec_fetch_article(
             try:
                 entries = await deps.wikimedia.lookup_titles([resolved_title], run_id=run_id)
             except WikimediaError as exc:
-                return {
-                    "page_id": 0,
-                    "rev_id": None,
-                    "title": resolved_title,
-                    "status": "failed",
-                    "reason": exc.reason,
-                    "section_outline": [],
-                    "chunk_count": 0,
-                    "truncated": False,
-                    "budget_consumed": False,
-                }
+                return await _article_not_read(
+                    deps,
+                    run_id,
+                    status="failed",
+                    page_id=None,
+                    title=resolved_title,
+                    reason=exc.reason,
+                )
             if not entries or entries[0].missing or entries[0].page_id is None:
-                return {
-                    "page_id": 0,
-                    "rev_id": None,
-                    "title": resolved_title,
-                    "status": "skipped",
-                    "reason": "not_found",
-                    "section_outline": [],
-                    "chunk_count": 0,
-                    "truncated": False,
-                    "budget_consumed": False,
-                }
+                return await _article_not_read(
+                    deps,
+                    run_id,
+                    status="skipped",
+                    page_id=None,
+                    title=resolved_title,
+                    reason="not_found",
+                )
             entry = entries[0]
             resolved_pid = entry.page_id
             resolved_title = entry.title or resolved_title
@@ -563,27 +608,14 @@ async def exec_fetch_article(
                     reason=skip_reason,
                 )
                 await conn.commit()
-            await emit_run_event(
+            return await _article_not_read(
                 deps,
                 run_id,
-                event_key=f"fetch:skip:{pid}",
-                event_type="fetch.skipped",
-                visibility="detail",
-                phase="reading",
-                headline=None,
-                payload={"page_id": pid, "title": resolved_title, "reason": skip_reason},
+                status="skipped",
+                page_id=pid,
+                title=resolved_title,
+                reason=skip_reason,
             )
-            return {
-                "page_id": pid,
-                "rev_id": rev_id or None,
-                "title": resolved_title,
-                "status": "skipped",
-                "reason": skip_reason,
-                "section_outline": [],
-                "chunk_count": 0,
-                "truncated": False,
-                "budget_consumed": False,
-            }
 
         await set_run_phase(deps, run_id, "reading")
 
@@ -637,27 +669,14 @@ async def exec_fetch_article(
                     "truncated": outcome.truncated,
                 },
             )
-        elif outcome.status == "failed":
-            await emit_run_event(
-                deps,
-                run_id,
-                event_key=f"fetch:failed:{pid}",
-                event_type="fetch.failed",
-                visibility="detail",
-                phase="reading",
-                headline=None,
-                payload={"page_id": pid, "title": outcome.title, "reason": outcome.reason},
-            )
         else:
-            await emit_run_event(
+            await _article_not_read(
                 deps,
                 run_id,
-                event_key=f"fetch:skip:{pid}",
-                event_type="fetch.skipped",
-                visibility="detail",
-                phase="reading",
-                headline=None,
-                payload={"page_id": pid, "title": outcome.title, "reason": outcome.reason},
+                status=outcome.status,
+                page_id=pid,
+                title=outcome.title,
+                reason=outcome.reason,
             )
 
         await emit_budget_updated(deps, run_id, suffix=f"fetch:{pid}")
@@ -680,17 +699,15 @@ async def exec_fetch_article(
             title=title,
             error_type=type(exc).__name__,
         )
-        return {
-            "page_id": int(page_id or 0),
-            "rev_id": None,
-            "title": str(title or ""),
-            "status": "failed",
-            "reason": "upstream_error",
-            "section_outline": [],
-            "chunk_count": 0,
-            "truncated": False,
-            "budget_consumed": False,
-        }
+        known = is_candidate_allowed(candidates, page_id=page_id, title=title) or {}
+        return await _article_not_read(
+            deps,
+            run_id,
+            status="failed",
+            page_id=page_id,
+            title=str(known.get("title") or title or f"page {page_id}"),
+            reason="upstream_error",
+        )
 
 
 async def exec_retrieve_passages(
