@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from itertools import count
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -287,7 +287,7 @@ class ModelGateway:
         async with self._db_pool.connection() as conn:
             async with conn.transaction():
                 key = call_key
-                for attempt in count(1):
+                for attempt in itertools.count(1):
                     res = await reserve_llm_cost(
                         conn,
                         run_id=run_id,
