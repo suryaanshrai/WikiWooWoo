@@ -9,7 +9,7 @@ async function axe(page: Page) {
 
 test.use({ reducedMotion: 'reduce' }) // also exercises the reduced-motion path; avoids axe sampling mid-animation
 
-test('register, ask, live timeline, answer with citations and gaps', async ({ page }) => {
+test('register, verify, ask, live timeline, answer with citations and gaps', async ({ page }) => {
   const nesting: string[] = []
   page.on('console', (m) => m.type() === 'error' && /cannot be a descendant|cannot contain a nested|validateDOMNesting/.test(m.text()) && nesting.push(m.text()))
   await page.goto('/login')
@@ -39,6 +39,7 @@ test('register, ask, live timeline, answer with citations and gaps', async ({ pa
   // Sidebar lists the chat; the desktop-notification toast arrives and the run was ACKed.
   await expect(page.getByRole('navigation', { name: 'Chat list' }).getByRole('link')).toHaveCount(1)
   await expect(page.getByText(/Research finished/).first()).toBeVisible()
+  await expect(page.getByText('Notification delivered in the browser')).toBeVisible({ timeout: 15_000 })
   // The toast must not sit on the composer.
   const hit = await page.getByRole('button', { name: 'Ask', exact: true }).evaluate((b) => {
     const r = b.getBoundingClientRect()

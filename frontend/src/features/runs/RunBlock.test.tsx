@@ -20,7 +20,7 @@ const wrap = (ui: React.ReactNode) => (
 )
 
 describe('failed run', () => {
-  it('Try again prefills the composer and submits with a fresh request_id', async () => {
+  it('Try again prefills the composer; a resend after a server error reuses its request_id', async () => {
     clearSession(false)
     useAuth.setState({ status: 'authed', accessToken: 't', expiresAt: Date.now() + 600_000, user: { settings: { default_mode: 'detailed' } } as never })
     const ids: string[] = []
@@ -45,5 +45,52 @@ describe('failed run', () => {
     await vi.waitFor(() => expect(ids).toHaveLength(2))
     expect(ids).toHaveLength(2)
     expect(ids[0]).toBe(ids[1])
+  })
+})
+
+const authed = () => {
+  clearSession(false)
+  useAuth.setState({ status: 'authed', accessToken: 't', expiresAt: Date.now() + 600_000, user: null })
+}
+
+describe('finish notification', () => {
+  it.each([
+    ['delivered_browser', 0, 'Notification delivered in the browser'],
+    ['delivered_email', 1, 'Notification delivered by email'],
+    ['pending_email', 2, 'Notification not delivered yet, trying again'],
+    ['failed', 5, 'Notification could not be delivered'],
+  ])('shows %s after %i attempts', async (status, attempts, text) => {
+    authed()
+    server.use(http.get('/v1/runs/r1', () => HttpResponse.json({ ...detail, notification: { id: 'n', status, attempts } })))
+    render(wrap(<RunBlock runId="r1" />))
+    expect(await screen.findByText(text)).toBeInTheDocument()
+  })
+})
+
+describe('clarification', () => {
+  it('sends the chosen option and shows why a reply was refused', async () => {
+    authed()
+    const sent: unknown[] = []
+    server.use(
+      http.get('/v1/runs/r1', () =>
+        HttpResponse.json({
+          ...detail, status: 'awaiting_clarification', end_reason: null, error: null,
+          clarification: { prompt: 'Which Mercury?', status: 'open', options: { items: [{ option_id: 'o1', label: 'Planet' }, { option_id: 'o2', label: 'Element' }], allow_free_text: true } },
+        }),
+      ),
+      http.get('/v1/runs/r1/events', () => new HttpResponse(new ReadableStream(), { headers: { 'Content-Type': 'text/event-stream' } })),
+      http.post('/v1/runs/r1/clarification', async ({ request }) => {
+        sent.push(await request.json())
+        return HttpResponse.json({ error: { code: 'run_expired', message: 'Clarification window has expired.' } }, { status: 409 })
+      }),
+    )
+    const u = userEvent.setup()
+    const { unmount } = render(wrap(<RunBlock runId="r1" />))
+    await u.click(await screen.findByRole('button', { name: 'Element' }))
+    expect(await screen.findByText('Clarification window has expired.')).toBeInTheDocument()
+    await u.type(screen.getByLabelText('Your clarification'), 'the Roman god')
+    await u.click(screen.getByRole('button', { name: 'Send' }))
+    await vi.waitFor(() => expect(sent).toEqual([{ option_id: 'o2' }, { free_text: 'the Roman god' }]))
+    unmount()
   })
 })

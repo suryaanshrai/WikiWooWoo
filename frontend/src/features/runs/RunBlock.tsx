@@ -17,6 +17,23 @@ const DONE_LABEL: Record<string, string> = {
   expired: 'Expired',
 }
 
+/** FR-6: whether the finish notification arrived or is waiting for another attempt. */
+function notificationText(n: { status: string; attempts: number }): string | null {
+  switch (n.status) {
+    case 'delivered_browser':
+      return 'Notification delivered in the browser'
+    case 'delivered_email':
+      return 'Notification delivered by email'
+    case 'pending_browser':
+      return 'Notification waiting for an open tab'
+    case 'pending_email':
+      return n.attempts > 0 ? 'Notification not delivered yet, trying again' : 'Notification email on its way'
+    case 'failed':
+      return 'Notification could not be delivered'
+  }
+  return null
+}
+
 function stepIcon(type: string, text: string): IconName {
   const s = `${type} ${text}`
   if (/search|retrieval/i.test(s)) return 'search'
@@ -149,6 +166,7 @@ export function RunBlock({ runId, showNotifyPrompt, scrollTo }: { runId: string;
         <span>{detail.mode === 'fast' ? 'Fast mode' : 'Detailed mode'}</span>
         <Meter label="Searches" used={b.searches_used} max={b.searches_max} />
         <Meter label="Articles" used={b.fetches_used} max={b.fetches_max} />
+        {terminal && detail.notification && notificationText(detail.notification) && <span>{notificationText(detail.notification)}</span>}
         {queued && <span>Queued{detail.queue_position ? ` (position ${detail.queue_position})` : ''}</span>}
         {liveState === 'reconnecting' && <span>Reconnecting…</span>}
         {liveState === 'limited' && <span>Live stream limit reached across open tabs; updating every 5 seconds.</span>}

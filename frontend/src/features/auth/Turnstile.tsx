@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 const ENV_KEY = (import.meta.env.VITE_TURNSTILE_SITE_KEY as string | undefined) ?? ''
 interface PublicConfig { turnstile_site_key: string; email_verification: boolean }
-const FALLBACK: PublicConfig = { turnstile_site_key: ENV_KEY, email_verification: false }
+const FALLBACK: PublicConfig = { turnstile_site_key: ENV_KEY, email_verification: true }
 let configPromise: Promise<PublicConfig> | undefined
 
 /** GET /v1/config once, falling back to build-time defaults. */

@@ -16,8 +16,10 @@ export function useRun(runId: string) {
   const q = useQuery({
     queryKey: ['run', runId],
     queryFn: () => get<RunDetail>(`/v1/runs/${runId}?include_events=true`),
-    // 'limited' => 5s REST polling fallback (stream cap reached).
-    refetchInterval: () => (liveRef.current === 'limited' ? 5000 : false),
+    // 'limited' => 5s REST polling fallback (stream cap reached). After the run ends, follow the
+    // notification until it is delivered or given up.
+    refetchInterval: (s) =>
+      liveRef.current === 'limited' ? 5000 : s.state.data?.notification?.status.startsWith('pending') ? 10_000 : false,
   })
   const [live, setLive] = useState<RunEvent[]>([])
   const [liveState, setLiveStateRaw] = useState<LiveState>('idle')
