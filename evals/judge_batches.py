@@ -11,7 +11,7 @@ from typing import Any
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from evals.common import MAX_PASSAGE_CHARS, read_json, run_artifact_dir, write_json
+from evals.common import read_json, run_artifact_dir, write_json
 
 DEFAULT_BATCH_SIZE = 5
 FORBIDDEN_BLIND_KEYS = frozenset(
@@ -20,7 +20,7 @@ FORBIDDEN_BLIND_KEYS = frozenset(
 
 
 def sanitize_bundle_for_judge(bundle: dict[str, Any]) -> dict[str, Any]:
-    """Ensure no model/preset identifiers leak and passages stay <= 1,200 chars."""
+    """Ensure no model/preset identifiers leak to the judges."""
     clean = {k: v for k, v in bundle.items() if k not in FORBIDDEN_BLIND_KEYS}
     passages = []
     for p in clean.get("passages") or []:
@@ -31,7 +31,7 @@ def sanitize_bundle_for_judge(bundle: dict[str, Any]) -> dict[str, Any]:
                 "chunk_id": str(p.get("chunk_id") or ""),
                 "title": str(p.get("title") or ""),
                 "section": str(p.get("section") or ""),
-                "text": str(p.get("text") or "")[:MAX_PASSAGE_CHARS],
+                "text": str(p.get("text") or ""),
             }
         )
     clean["passages"] = passages
@@ -44,6 +44,7 @@ def validate_judge_item(item: Any) -> list[str]:
     if not isinstance(item, dict):
         return ["Item must be a JSON object"]
     required = {
+        "bundle_key",
         "case_id",
         "claims",
         "correctness",

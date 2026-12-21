@@ -58,7 +58,7 @@ Use a dedicated transactional SMTP provider (e.g., Postmark, Resend, AWS SES, Ma
 
 ### 2.5 Rate limits, quotas, and spend caps (SEC-5, MU-2, D-41, D-55, D-67)
 
-- [ ] **Concurrency & run limits:** `GLOBAL_MAX_ACTIVE_RUNS=10`, `PER_USER_MAX_ACTIVE_RUNS=2`, `RUN_COST_CAP_USD=0.50`, `USER_DAILY_RUN_QUOTA=20`, `RUN_MAX_ACTIVE_SECONDS_FAST=300`, `RUN_MAX_ACTIVE_SECONDS_DETAILED=900`, `CLARIFICATION_TTL=3h`, `INDEX_TTL=7d`.
+- [ ] **Concurrency & run limits:** `GLOBAL_MAX_ACTIVE_RUNS=2` (D-84), `PER_USER_MAX_ACTIVE_RUNS=2`, `RUN_COST_CAP_USD=0.50`, `USER_DAILY_RUN_QUOTA=20`, `RUN_MAX_ACTIVE_SECONDS_FAST=300`, `RUN_MAX_ACTIVE_SECONDS_DETAILED=900`, `CLARIFICATION_TTL=3h`, `INDEX_TTL=7d`.
 - [ ] **Global daily spend cap explicitly set:** `GLOBAL_DAILY_SPEND_CAP_USD` calculated with overshoot margin (`<= min(daily_budget, lowest_provider_monthly_cap / 31) - 10 * 0.50`, `cost-guardrails.md` 3.1). Verify app refuses to boot if unset.
 - [ ] **Spend-cap 503 verified:** In Phase 1, temporarily trigger `spend_capped` (or run a staging test) and confirm `POST /v1/runs` returns `503 service_capacity_reached` with `"Paused until 00:00 UTC"` and `Retry-After` header, operator alert fires, and clearing via CLI restores admission (D-67).
 - [ ] **Rate limits verified with real IP:** Trigger `REGISTER_PER_IP_HOUR` (5/h) or `SUBMIT_PER_MIN` (10/m) from a test client and verify `429` + `Retry-After` fires on the client's real IP (proving `X-Forwarded-For` is not collapsing all clients onto `172.30.0.1`).

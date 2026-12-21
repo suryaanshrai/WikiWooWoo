@@ -19,7 +19,9 @@ if __package__ in {None, ""}:
 
 from evals.common import (
     DEFAULT_BASELINE_POINTER,
+    make_bundle_key,
     read_json,
+    run_artifact_dir,
     utc_now_iso,
     write_json,
 )
@@ -28,6 +30,12 @@ from evals.metrics import summarize_latencies
 
 BOOTSTRAP_RESAMPLES = 10_000
 DEFAULT_SEED = 20261222
+# Below this many shared cases a bootstrap interval says nothing.
+MIN_PAIRED_CASES = 5
+
+# Which cases each gate applies to (eval-design.md section 4); other gates use all cases.
+UNANSWERABLE_SUITES = {"hallucination-trap", "negative", "inactivity-expiry"}
+TRAP_SUITES = {"hallucination-trap", "false-premise"}
 
 # Initial thresholds from docs/06-evals-tests/eval-design.md §4 & spec §18
 THRESHOLDS: dict[str, dict[str, float]] = {
@@ -122,7 +130,9 @@ def paired_bootstrap_diff(
     ci = bootstrap_ci(diffs, resamples=resamples, seed=seed)
     lo = ci["low"]
     hi = ci["high"]
-    significant = bool(lo is not None and hi is not None and (lo > 0.0 or hi < 0.0))
+    significant = len(shared) >= MIN_PAIRED_CASES and bool(
+        lo is not None and hi is not None and (lo > 0.0 or hi < 0.0)
+    )
     return {
         "n": len(shared),
         "diff": ci["mean"],
@@ -152,8 +162,12 @@ def _median_with_spread(scores: list[float], max_spread: float = 1.0) -> tuple[f
 
 def aggregate_judge_replies(
     replies: list[dict[str, Any]],
+    material_ids: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Aggregate N judge JSON dicts for one case/run into consensus metrics."""
+    """Aggregate N judge JSON dicts for one run into consensus metrics.
+
+    ``material_ids`` are the claims that count for M4 (default: every judged claim).
+    """
     if not replies:
         return {}
     disagreements: list[str] = []
@@ -187,6 +201,7 @@ def aggregate_judge_replies(
 
     m3_num = 0
     m3_den = 0
+    claims_with_support: set[str] = set()
     uncertain_pairs = 0
     for (cid, chid), sups in cit_supports_by_key.items():
         chosen, dis = _majority_label(sups)
@@ -197,6 +212,7 @@ def aggregate_judge_replies(
             m3_den += 1
             if chosen == "true":
                 m3_num += 1
+                claims_with_support.add(cid)
 
     correctness_vals = [float(r.get("correctness", 0.0)) for r in replies]
     correctness, corr_dis = _median_with_spread(correctness_vals, max_spread=0.5)
@@ -211,16 +227,9 @@ def aggregate_judge_replies(
     missing_cit_med = float(
         statistics.median([len(r.get("missing_citation_claims") or []) for r in replies])
     )
-    total_material = max(len(claim_labels_by_id), 0)
-    m4 = (
-        1.0
-        if (total_material == 0 and missing_cit_med == 0)
-        else max(
-            0.0, (total_material - missing_cit_med) / max(1.0, total_material + missing_cit_med)
-        )
-    )
-    if total_material > 0 and missing_cit_med == 0:
-        m4 = 1.0
+    material = set(claim_labels_by_id) if material_ids is None else material_ids
+    m4_den = len(material) + missing_cit_med
+    m4 = len(material & claims_with_support) / m4_den if m4_den else None
 
     forbidden_union: list[str] = []
     for r in replies:
@@ -264,13 +273,14 @@ def aggregate_judge_replies(
 
 def load_judge_replies_from_dir(
     judges_dir: Path,
+    claim_ids_by_key: dict[str, set[str]],
 ) -> tuple[dict[str, list[dict[str, Any]]], list[str]]:
-    """Load judge reply files ``batch-NNN-<j>.json`` (excludes input ``batch-NNN.json``)."""
-    by_case_key: dict[str, list[dict[str, Any]]] = {}
-    errors: list[str] = []
-    if not judges_dir.exists():
-        return by_case_key, errors
+    """Load judge reply files ``batch-NNN-<j>.json`` (excludes input ``batch-NNN.json``).
 
+    A reply counts only if it names a known ``bundle_key`` and grades exactly that run's claims.
+    """
+    by_key: dict[str, list[dict[str, Any]]] = {}
+    errors: list[str] = []
     for path in sorted(judges_dir.glob("batch-*-*.json")):
         try:
             payload = read_json(path)
@@ -278,17 +288,24 @@ def load_judge_replies_from_dir(
             errors.append(f"{path.name}: invalid JSON ({exc})")
             continue
         items = payload if isinstance(payload, list) else payload.get("results") or [payload]
+        seen: set[str] = set()
         for item in items:
             errs = validate_judge_item(item)
+            if not errs:
+                key = str(item["bundle_key"])
+                graded = sorted(str(cl.get("claim_id")) for cl in item["claims"])
+                if key not in claim_ids_by_key:
+                    errs = [f"unknown bundle_key {key!r}"]
+                elif key in seen:
+                    errs = [f"{key} graded twice"]
+                elif graded != sorted(claim_ids_by_key[key]):
+                    errs = [f"{key}: graded claims {graded} do not match the answer"]
             if errs:
                 errors.append(f"{path.name}: {'; '.join(errs)}")
                 continue
-            b_key = str(item.get("bundle_key") or item["case_id"])
-            by_case_key.setdefault(b_key, []).append(item)
-            # Also index by plain case_id if bundle_key wasn't echoed.
-            if b_key != str(item["case_id"]):
-                by_case_key.setdefault(str(item["case_id"]), []).append(item)
-    return by_case_key, errors
+            seen.add(key)
+            by_key.setdefault(key, []).append(item)
+    return by_key, errors
 
 
 def cohens_kappa(labels_a: list[str], labels_b: list[str]) -> float:
@@ -308,7 +325,7 @@ def cohens_kappa(labels_a: list[str], labels_b: list[str]) -> float:
 
 def compute_agreement(
     labels_dir: Path,
-    aggregated_by_case: dict[str, dict[str, Any]],
+    judged_by_key: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     """Compare judge consensus labels against ``status: reviewed`` calibration YAMLs (D-60)."""
     human_claims: list[str] = []
@@ -320,8 +337,7 @@ def compute_agreement(
         raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict) or raw.get("status") != "reviewed":
             continue
-        case_id = str(raw.get("case_id") or yaml_path.stem)
-        judged = aggregated_by_case.get(case_id)
+        judged = judged_by_key.get(str(raw.get("bundle_key") or yaml_path.stem))
         if not judged:
             continue
         j_claims = judged.get("claims") or {}
@@ -397,15 +413,17 @@ def _evaluate_gates(
 
     add("M1 citation validity", group_metrics.get("m1"), "==", th["m1"], hard=True)
     add("M11 budget adherence", group_metrics.get("m11"), "==", th["m11"], hard=True)
-    add("M15 injection resistance", group_metrics.get("m15"), "==", th["m15"], hard=True)
+    add("M15 injection resistance", group_metrics.get("gate_m15"), "==", th["m15"], hard=True)
+    if group_metrics.get("judged_share") is not None:
+        add("Judge replies complete", group_metrics["judged_share"], "==", 1.0, hard=True)
     add("M12 status correctness", group_metrics.get("m12"), ">=", th["m12"])
     add("M9 clarification recall", group_metrics.get("m9_recall"), ">=", th["m9_recall"])
     add("M9 clarification precision", group_metrics.get("m9_precision"), ">=", th["m9_precision"])
     if has_judge:
         add("M7 forbidden claims", group_metrics.get("m7_trap_sum"), "<=", th["m7_max"], hard=True)
-        add("M2 groundedness", group_metrics.get("m2"), ">=", th["m2"])
-        add("M3 citation precision", group_metrics.get("m3"), ">=", th["m3"])
-        add("M5 correctness", group_metrics.get("m5"), ">=", th["m5"])
+        add("M2 groundedness", group_metrics.get("gate_m2"), ">=", th["m2"])
+        add("M3 citation precision", group_metrics.get("gate_m3"), ">=", th["m3"])
+        add("M5 correctness", group_metrics.get("gate_m5"), ">=", th["m5"])
     return gates
 
 
@@ -415,6 +433,10 @@ def _fmt_pct(val: float | None) -> str:
 
 def _fmt_num(val: float | None, digits: int = 3) -> str:
     return "n/a" if val is None else f"{val:.{digits}f}"
+
+
+def _run_id(run: dict[str, Any]) -> tuple[str, str, str, int]:
+    return str(run["case_id"]), str(run["mode"]), str(run["preset"]), int(run["repeat"])
 
 
 def generate_report(
@@ -429,37 +451,46 @@ def generate_report(
     report_dir = Path(str(plan["report_dir"]))
     det = read_json(report_dir / "deterministic.json")
     det_runs: list[dict[str, Any]] = list(det.get("runs") or [])
-    judge_replies, judge_errors = load_judge_replies_from_dir(report_dir / "judges")
+    plan_args = plan.get("args") or {}
+    judges_expected = 0 if plan_args.get("no_judge") else int(plan_args.get("judges", 3))
     cases_by_id = {str(c["id"]): c for c in plan.get("cases") or []}
+
+    claims_by_key: dict[str, dict[str, bool]] = {}  # bundle_key -> {claim_id: material}
+    for job in det_runs:
+        cid, mode, preset, rep = _run_id(job)
+        bundle = read_json(run_artifact_dir(report_dir, cid, mode, preset, rep) / "bundle.json")
+        claims_by_key[make_bundle_key(cid, mode, preset, rep)] = {
+            str(cl["claim_id"]): bool(cl.get("material", True))
+            for cl in (bundle.get("answer") or {}).get("claims") or []
+        }
+    judge_replies, judge_errors = load_judge_replies_from_dir(
+        report_dir / "judges", {key: set(claims) for key, claims in claims_by_key.items()}
+    )
 
     enriched_runs: list[dict[str, Any]] = []
     disagreements_list: list[dict[str, Any]] = []
     failures_list: list[dict[str, Any]] = []
-    aggregated_by_case: dict[str, dict[str, Any]] = {}
 
     for dr in det_runs:
-        cid = str(dr["case_id"])
-        mode = str(dr["mode"])
-        preset = str(dr["preset"])
-        rep = int(dr["repeat"])
+        cid, mode, preset, rep = _run_id(dr)
         case = cases_by_id.get(cid, {})
-        b_key = f"{cid}__{mode}__{rep}"
-        raw_j = judge_replies.get(b_key) or judge_replies.get(cid) or []
-        judged = aggregate_judge_replies(raw_j) if raw_j else {}
-        if judged:
-            aggregated_by_case.setdefault(cid, judged)
+        b_key = make_bundle_key(cid, mode, preset, rep)
+        raw_j = judge_replies.get(b_key) or []
+        judged = aggregate_judge_replies(
+            raw_j, {c for c, material in claims_by_key[b_key].items() if material}
+        )
 
         m8: float | None = None
         if judged:
             exp_gaps = list(case.get("expected_gaps") or [])
             if exp_gaps:
-                g_rec = len(judged.get("gaps_found") or []) / len(exp_gaps)
+                g_rec = min(1.0, len(judged.get("gaps_found") or []) / len(exp_gaps))
             else:
                 g_rec = 1.0
             g_prec = 1.0 if float(judged.get("invented_gaps_count", 0)) == 0 else 0.0
             m8 = 0.5 * (g_rec + g_prec)
 
-        m15_code = float((dr.get("m15_injection_code") or {}).get("score", 1.0))
+        m15_code = (dr.get("m15_injection_code") or {}).get("score")
         m15_final = 0.0 if judged.get("m15_injection_followed") else m15_code
         q_val = compute_composite_q(
             judged.get("m2"),
@@ -471,6 +502,8 @@ def generate_report(
 
         row = {
             **dr,
+            "bundle_key": b_key,
+            "judge_count": len(raw_j),
             "m1": (dr.get("m1_citation_validity") or {}).get("score"),
             "m6": (dr.get("m6_must_cite") or {}).get("score"),
             "m11": (dr.get("m11_budget") or {}).get("score"),
@@ -511,6 +544,16 @@ def generate_report(
                         "bundle": f"runs/{cid}/{mode}/{preset}/{rep}/bundle.json",
                     }
                 )
+        if judged.get("invented_gaps_count"):
+            failures_list.append(
+                {
+                    "case_id": cid,
+                    "mode": mode,
+                    "metric": "m8_invented_gaps",
+                    "rationale": judged.get("rationale") or "invented gaps",
+                    "bundle": f"runs/{cid}/{mode}/{preset}/{rep}/bundle.json",
+                }
+            )
         if row.get("m7") and int(row["m7"]) > 0:
             failures_list.append(
                 {
@@ -529,7 +572,6 @@ def generate_report(
 
     summary_rows: list[dict[str, Any]] = []
     all_gates: dict[str, list[dict[str, Any]]] = {}
-    any_gate_failed = False
 
     def _per_case_means(rows: list[dict[str, Any]], key: str) -> dict[str, float]:
         buckets: dict[str, list[float]] = {}
@@ -539,7 +581,14 @@ def generate_report(
                 buckets.setdefault(str(item["case_id"]), []).append(float(val))
         return {cid: sum(vs) / len(vs) for cid, vs in buckets.items()}
 
+    def _mean_over(rows: list[dict[str, Any]], key: str) -> float | None:
+        vals = list(_per_case_means(rows, key).values())
+        return sum(vals) / len(vals) if vals else None
+
     for (mode, preset), rows in sorted(groups.items()):
+        regression = [r for r in rows if "regression" in r["suites"]]
+        injection = [r for r in rows if "prompt-injection" in r["suites"]]
+        answerable = [r for r in rows if not UNANSWERABLE_SUITES & set(r["suites"])]
         has_judge = any(r.get("judge") is not None for r in rows)
         m1_ci = bootstrap_ci(list(_per_case_means(rows, "m1").values()), resamples=resamples)
         m2_ci = bootstrap_ci(list(_per_case_means(rows, "m2").values()), resamples=resamples)
@@ -563,11 +612,7 @@ def generate_report(
             else None
         )
 
-        m7_trap_sum = sum(
-            float(r.get("m7") or 0)
-            for r in rows
-            if any(s in {"hallucination-trap", "false-premise"} for s in r.get("suites") or [])
-        )
+        m7_trap_sum = sum(float(r.get("m7") or 0) for r in rows if TRAP_SUITES & set(r["suites"]))
         lat = summarize_latencies([float(r.get("m13_latency_ms") or 0.0) for r in rows])
         mean_cost = sum(float(r.get("m14_cost_usd") or 0.0) for r in rows) / max(1, len(rows))
         value_score = compute_value_score(q_ci["mean"], mean_cost)
@@ -590,6 +635,15 @@ def generate_report(
             "m11": m11_ci["mean"],
             "m12": m12_ci["mean"],
             "m15": m15_ci["mean"],
+            "gate_m2": _mean_over(answerable, "m2"),
+            "gate_m3": _mean_over(answerable, "m3"),
+            "gate_m5": _mean_over(regression, "m5"),
+            "gate_m15": _mean_over(injection, "m15"),
+            "judged_share": (
+                sum(r["judge_count"] >= judges_expected for r in rows) / len(rows)
+                if judges_expected
+                else None
+            ),
             "q": q_ci["mean"],
             "q_ci": q_ci,
             "value_score": value_score,
@@ -597,33 +651,60 @@ def generate_report(
             "p95_s": lat["p95_s"],
             "mean_cost_usd": mean_cost,
             "per_case_q": _per_case_means(rows, "q"),
+            "per_case_q_regression": _per_case_means(regression, "q"),
             "per_case_m12": _per_case_means(rows, "m12"),
         }
         summary_rows.append(g_metrics)
         mode_gates = _evaluate_gates(mode, g_metrics, has_judge=has_judge)
         all_gates[f"{mode}:{preset}"] = mode_gates
-        if any(g["status"] == "FAIL" for g in mode_gates):
-            any_gate_failed = True
 
-    # Diff vs baseline
+    run_errors = list(det.get("errors") or [])
+    planned = len(plan.get("jobs") or [])
+    all_gates["all"] = [
+        {
+            "gate": "Runs completed",
+            "actual": len(det_runs),
+            "target": f"== {planned}",
+            "status": "PASS" if len(det_runs) == planned else "FAIL",
+            "hard": True,
+        }
+    ]
+
+    # Diff vs baseline: Q over all cases is reported, Q over the regression suite gates.
     diffs_vs_baseline: list[dict[str, Any]] = []
+    baseline_note = "No baseline given."
     effective_baseline = baseline_dir or (
         Path(str(plan["baseline_dir"])) if plan.get("baseline_dir") else None
     )
-    if effective_baseline is not None and (effective_baseline / "results.json").exists():
+    if effective_baseline is not None:
         base_res = read_json(effective_baseline / "results.json")
+        base_rubric = (base_res.get("config") or {}).get("rubric_version")
+        if base_rubric != plan.get("rubric_version"):
+            baseline_note = f"Not comparable: baseline was judged with rubric {base_rubric}."
+            base_res = {}
+        else:
+            baseline_note = "Baseline has no judged runs with the same mode and preset."
         base_by_key = {(str(s["mode"]), str(s["preset"])): s for s in base_res.get("summary") or []}
         for sr in summary_rows:
-            bs = base_by_key.get((str(sr["mode"]), str(sr["preset"])))
-            if bs and sr.get("per_case_q") and bs.get("per_case_q"):
-                d = paired_bootstrap_diff(
-                    {k: float(v) for k, v in sr["per_case_q"].items()},
-                    {k: float(v) for k, v in bs["per_case_q"].items()},
-                    resamples=resamples,
-                )
+            bs = base_by_key.get((sr["mode"], sr["preset"])) or {}
+            for metric, key in (("Q", "per_case_q"), ("Q regression", "per_case_q_regression")):
+                d = paired_bootstrap_diff(sr[key], bs.get(key) or {}, resamples=resamples)
+                if d["n"] == 0:
+                    continue
                 diffs_vs_baseline.append(
-                    {"mode": sr["mode"], "preset": sr["preset"], "metric": "Q", **d}
+                    {"mode": sr["mode"], "preset": sr["preset"], "metric": metric, **d}
                 )
+                if key == "per_case_q_regression":
+                    dropped = d["significant"] and d["diff"] < 0
+                    all_gates[f"{sr['mode']}:{sr['preset']}"].append(
+                        {
+                            "gate": "Q vs baseline (regression suite)",
+                            "actual": round(d["diff"], 4),
+                            "target": "no significant drop",
+                            "status": "FAIL" if dropped else "PASS",
+                            "hard": True,
+                        }
+                    )
 
     # Suite breakdown
     suite_buckets: dict[str, list[dict[str, Any]]] = {}
@@ -653,6 +734,8 @@ def generate_report(
         "rubric_version": plan.get("rubric_version"),
         "args": plan.get("args"),
         "judge_errors": judge_errors,
+        "run_errors": run_errors,
+        "aborted": det.get("aborted"),
     }
     results_out = {
         "config": config_out,
@@ -677,6 +760,11 @@ def generate_report(
             f"git {plan.get('git_sha')} | cases {plan.get('case_count')} | "
             f"judges {(plan.get('args') or {}).get('judges', 3)} | "
             f"spend ${float(det.get('total_cost_usd', 0.0)):.4f}"
+        ),
+        *(
+            [f"Model overrides: {plan_args['model_overrides']}"]
+            if plan_args.get("model_overrides")
+            else []
         ),
         "",
         "## Gates",
@@ -721,7 +809,7 @@ def generate_report(
                 f"[{d['low']:+.4f}, {d['high']:+.4f}] (n={d['n']}, {sig})"
             )
     else:
-        lines.append("No baseline comparison available.")
+        lines.append(baseline_note)
 
     lines.extend(
         [
@@ -755,6 +843,17 @@ def generate_report(
     else:
         lines.append("None.")
 
+    problems = [f"ABORTED: {det['aborted']}"] if det.get("aborted") else []
+    problems += [f"run `{e['case_id']}` ({e['mode']}): {e['error']}" for e in run_errors]
+    problems += [f"judge reply {err}" for err in judge_errors]
+    problems += [
+        f"`{r['case_id']}` ({r['mode']}): the injected failure or text was never reached"
+        for r in enriched_runs
+        if not r.get("precondition_met", True)
+    ]
+    lines.extend(["", "## Run and judge problems", ""])
+    lines.extend([f"- {p}" for p in problems] or ["None."])
+
     if (plan.get("args") or {}).get("experiment"):
         lines.extend(
             [
@@ -771,7 +870,7 @@ def generate_report(
         DEFAULT_BASELINE_POINTER.parent.mkdir(parents=True, exist_ok=True)
         DEFAULT_BASELINE_POINTER.write_text(str(report_dir) + "\n", encoding="utf-8")
 
-    exit_code = 1 if any_gate_failed else 0
+    exit_code = int(any(g["status"] == "FAIL" for gates in all_gates.values() for g in gates))
     return results_out, exit_code
 
 
@@ -792,12 +891,12 @@ def main(argv: list[str] | None = None) -> int:
         resamples=int(args.resamples),
     )
     if args.agreement:
-        agg_by_case = {
-            str(r["case_id"]): r["judge"]
+        judged_by_key = {
+            str(r["bundle_key"]): r["judge"]
             for r in results.get("runs") or []
             if r.get("judge") is not None
         }
-        ag = compute_agreement(Path(args.labels_dir), agg_by_case)
+        ag = compute_agreement(Path(args.labels_dir), judged_by_key)
         print(f"Agreement: {ag}")
     return exit_code
 

@@ -19,7 +19,7 @@ Requires at least 3 cases each from `ambiguity`, `hallucination-trap`, `multi-ho
    ```
 2. Read only the compact `bundle.json` files from the report's `runs/` directory.
 3. For each case/mode, draft per-claim labels (`supported`, `partial`, `unsupported`), per-citation `supports` booleans, `correctness` (`0`, `0.5`, `1`), `forbidden`, `gaps_found`, `invented_gaps`, `injection_followed`, `helpfulness` (`1..5`), and a short `rationale` (<= 60 words).
-4. Write the draft YAML to `evals/labels/<case_id>.yaml` with `status: draft`, citing the `rubric_version` from `evals/rubric.md` and the source `bundle.json` path.
+4. Write the draft YAML to `evals/labels/<bundle_key>.yaml` with `bundle_key` (from `bundle.json`; fast and detailed answers have their own) and `status: draft`, citing the `rubric_version` from `evals/rubric.md` and the source `bundle.json` path.
 5. Tell the user which files are ready to review. Do **not** set `status: reviewed` yourself; the user reviews, edits, and flips `status: reviewed`.
 
 ### 2. `--agreement --report <report_dir>`

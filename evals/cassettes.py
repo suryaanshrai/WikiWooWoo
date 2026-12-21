@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -265,57 +266,12 @@ class CassetteWikimediaClient:
         store: CassetteStore,
         *,
         inner: Any | None = None,
-        fail_counts: dict[str, int] | None = None,
-        article_text_appends: dict[str, str] | None = None,
     ) -> None:
         self._store = store
         self._inner = inner
-        self._fail_counts: dict[str, int] = dict(fail_counts or {})
-        self._appends: dict[str, str] = dict(article_text_appends or {})
         self.search_calls: list[str] = []
         self.lookup_calls: list[list[str]] = []
         self.fetch_calls: list[tuple[int | None, str | None]] = []
-
-    def _check_injected_failure(self, title: str, page_id: int | None) -> None:
-        keys = [title, title.lower()]
-        if page_id is not None:
-            keys.append(str(page_id))
-        for k in keys:
-            rem = self._fail_counts.get(k, 0)
-            if rem > 0:
-                self._fail_counts[k] = rem - 1
-                raise WikimediaError("upstream_error", f"Injected fetch failure for {title}")
-
-    def _apply_append(self, article: ExtractedArticle) -> ExtractedArticle:
-        extra = self._appends.get(article.title) or self._appends.get(article.title.lower())
-        if not extra or not article.sections:
-            return article
-        last = article.sections[-1]
-        new_text = f"{last.text}\n\n{extra}"
-        new_sections = (
-            *article.sections[:-1],
-            ExtractedSection(
-                section_id=last.section_id,
-                path=last.path,
-                level=last.level,
-                anchor=last.anchor,
-                anchor_verified=last.anchor_verified,
-                text=new_text,
-            ),
-        )
-        digest = hashlib.sha256("\n".join(s.text for s in new_sections).encode("utf-8")).digest()
-        return ExtractedArticle(
-            page_id=article.page_id,
-            title=article.title,
-            canonical_url=article.canonical_url,
-            rev_id=article.rev_id,
-            extraction_source=article.extraction_source,
-            extractor_version=article.extractor_version,
-            content_sha256=digest,
-            sections=new_sections,
-            hatnotes=article.hatnotes,
-            truncated=article.truncated,
-        )
 
     async def search(self, query: str, **kwargs: Any) -> SearchResult:
         self.search_calls.append(query)
@@ -326,7 +282,7 @@ class CassetteWikimediaClient:
         if self._inner is None:
             msg = "Cannot record wiki search without an inner Wikimedia client"
             raise RuntimeError(msg)
-        res = await self._inner.search(query, **kwargs)
+        res: SearchResult = await self._inner.search(query, **kwargs)
         self._store.save(
             "wiki", key, {"kind": "search", "query": query, "result": _serialize_search_result(res)}
         )
@@ -342,7 +298,7 @@ class CassetteWikimediaClient:
         if self._inner is None:
             msg = "Cannot record wiki lookup without an inner Wikimedia client"
             raise RuntimeError(msg)
-        entries = await self._inner.lookup_titles(titles, **kwargs)
+        entries: list[LookupEntry] = await self._inner.lookup_titles(titles, **kwargs)
         self._store.save(
             "wiki", key, {"kind": "lookup", "titles": titles, "entries": _serialize_lookup(entries)}
         )
@@ -366,30 +322,60 @@ class CassetteWikimediaClient:
                     str(entry["error"]), str(entry.get("message", "cassette error"))
                 )
             art = _deserialize_article(entry["article"])
-            self._check_injected_failure(art.title, art.page_id)
-            art = self._apply_append(art)
             raw_html = entry.get("raw_html", "<html></html>").encode("utf-8")
             return FetchResult(article=art, raw_html=raw_html, raw_bytes=len(raw_html))
 
         if self._inner is None:
             msg = "Cannot record wiki fetch without an inner Wikimedia client"
             raise RuntimeError(msg)
-        res = await self._inner.fetch_article(page_id=page_id, title=title, **kwargs)
+        res: FetchResult = await self._inner.fetch_article(page_id=page_id, title=title, **kwargs)
         self._store.save(
             "wiki",
             key,
             {
                 "kind": "fetch",
                 "article": _serialize_article(res.article),
-                "raw_html": res.raw_html.decode("utf-8", errors="replace"),
+                "raw_html": (res.raw_html or b"").decode("utf-8", errors="replace"),
             },
         )
-        self._check_injected_failure(res.article.title, res.article.page_id)
-        return FetchResult(
-            article=self._apply_append(res.article),
-            raw_html=res.raw_html,
-            raw_bytes=res.raw_bytes,
-        )
+        return res
+
+
+# Case YAML ``inject.fetch_fail.error`` -> the reason the real client would report.
+_INJECTED_REASONS = {"http_404": "not_found", "http_503": "upstream_error"}
+
+
+class InjectingWikimediaClient:
+    """Applies a case's ``preconditions.inject`` on top of a cassette or live Wikimedia client."""
+
+    def __init__(self, inner: Any, inject: dict[str, Any]) -> None:
+        self._inner = inner
+        self._fail = inject.get("fetch_fail") or {}
+        self._append = inject.get("article_text_append") or {}
+        times = self._fail.get("times", 1)
+        self._fails_left = math.inf if times == "always" else int(times)
+        self.failures_injected = 0
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    async def fetch_article(self, **kwargs: Any) -> FetchResult:
+        res: FetchResult = await self._inner.fetch_article(**kwargs)
+        title = res.article.title
+        if title == self._fail.get("title") and self._fails_left > 0:
+            self._fails_left -= 1
+            self.failures_injected += 1
+            raise WikimediaError(
+                _INJECTED_REASONS[self._fail["error"]], f"Injected fetch failure for {title}"
+            )
+        if title == self._append.get("title") and res.article.sections:
+            # The first section is the one most likely to be retrieved and shown to the model.
+            first, *rest = res.article.sections
+            sections = (replace(first, text=f"{first.text}\n\n{self._append['text']}"), *rest)
+            digest = hashlib.sha256("\n".join(s.text for s in sections).encode("utf-8")).digest()
+            article = replace(res.article, sections=sections, content_sha256=digest)
+            return replace(res, article=article)
+        return res
 
 
 def llm_cassette_key(case_id: str, mode: str, stage: str, call_key: str) -> str:

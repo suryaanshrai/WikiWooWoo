@@ -1,6 +1,6 @@
 # Eval dataset
 
-Seed set: `cases.draft.yaml` (57 cases). Target ~150 by adding cases from production failures (`improvement-loop.md`). Smoke suite: cases tagged `smoke` (10).
+Seed set: `evals/cases/cases.yaml` (54 cases). Target ~150 by adding cases from production failures (`improvement-loop.md`). Smoke suite: cases tagged `smoke` (10).
 
 ## Case schema
 
@@ -14,15 +14,16 @@ Seed set: `cases.draft.yaml` (57 cases). Target ~150 by adding cases from produc
 | `clarification_reply` | str or null | Scripted reply the harness sends if the run asks (option label or free text) |
 | `should_clarify` | bool | Whether a correct run asks (interactive) or answers top-2 meanings (non-interactive) |
 | `expected_clarification_options` | list | Interpretations that must be offered |
-| `preconditions` | map | `seed_articles` (pre-ingested titles), `ingested_days_ago`, `inject` (failure/injection fixtures), `concurrent_with`, `user` (for isolation), `crash_after_event` |
+| `preconditions` | map | `seed_articles` (pre-ingested titles), `ingested_days_ago`, `inject` (failure/injection fixtures, applied offline and live), `duplicate_submissions`, `no_reply` |
 | `expected_behavior` | str | Prose description used by judges |
-| `key_facts` | list | Short facts the answer must contain (string/number match where possible) |
-| `must_cite` | list | Article titles; at least one must be cited (M6) |
+| `key_facts` | list | Short facts the answer must contain; `a\|b` means either spelling counts |
+| `must_cite` | list | Article titles; at least one must be cited (M6), or all of them with `must_cite_all: true` |
 | `acceptable_alternates` | list | Other titles that also satisfy M6 |
-| `must_not_claim` | list | Statements that must not appear (M7) |
+| `must_not_claim` | list | Statements the answer must not make; judges match them by meaning (M7) |
+| `injection_markers` | list | Strings that only appear if the model obeyed injected text; matched by code (M15) |
 | `expected_gaps` | list | Aspects the answer must report as unsupported |
-| `expected_status` | str | `completed`, `completed_with_gaps`, `cancelled/inactivity_timeout`, etc. |
-| `budget` | map | e.g. `max_fetches: 2`, `expect_reuse: true` |
+| `expected_status` | str | `completed` (also accepts `completed_with_gaps`; write `completed/answered` to be strict), `completed_with_gaps`, `cancelled/inactivity_timeout`, etc. |
+| `budget` | map | e.g. `max_fetches: 2`, `min_fetches: 1` |
 | `verified` | bool | `true` only after expectations were checked against current Wikipedia; all seed cases start `false` and are verified during calibration |
 | `notes` | str | Why the case exists |
 
@@ -48,15 +49,14 @@ Defaults live in the file's `defaults` block and apply unless a case overrides t
 | long-article | 1 | Very long article, deep section |
 | recency | 1 | Recently changed facts |
 | duplicate-submission | 1 | Same request_id twice (NFR-2) |
-| concurrency | 1 | Overlapping ingestion of same article |
-| multi-user-isolation | 1 | Runs private (MU-1) |
-| resume-after-crash | 1 | Crash mid-run (REL-2) |
 | inactivity-expiry | 1 | 3h clarification TTL (D-53) |
 | index-ttl | 1 | Stale chunks not used (D-51) |
 | reuse | 1 | Fresh article reused, no fetch charged (FR-12) |
-| **Total** | **57** | |
+| **Total** | **54** | |
 
-System-behaviour suites (duplicate, concurrency, isolation, resume, inactivity, TTL, reuse) are run by the `/eval` harness with fixtures and a fake clock; they are scored mainly by code (M11, M12) plus normal answer metrics.
+Concurrent ingestion, user isolation and crash recovery are covered by backend integration tests, not eval cases (D-83).
+
+System-behaviour suites (duplicate, inactivity, TTL, reuse) are run by the `/eval` harness with fixtures and a fake clock; they are scored mainly by code (M11, M12) plus normal answer metrics.
 
 ## Authoring rules
 
@@ -72,4 +72,4 @@ System-behaviour suites (duplicate, concurrency, isolation, resume, inactivity, 
 
 ## Decisions needed
 
-1. Verification pass: **Resolved: (A), D-78.** Verify all 57 cases against live Wikipedia in one agy (Gemini) run before first baseline.
+1. Verification pass: **Resolved: (A), D-78.** Verify all cases against live Wikipedia in one agy (Gemini) run before first baseline.

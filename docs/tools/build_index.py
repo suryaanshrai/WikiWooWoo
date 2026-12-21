@@ -32,7 +32,7 @@ SCOPES = """\
 | Notifications | `02-backend/notifications.md`, `01-architecture/state-machine.md` section 5 | ADR-007 |
 | Frontend structure | `03-frontend/stack.md`, `03-frontend/screens.md` | `02-backend/api-contracts.md` (events section) |
 | Visual design | `10-ui-design/direction.md`, `10-ui-design/tokens.md`, `10-ui-design/components.md` | `10-ui-design/motion.md` |
-| Evals / tests | `06-evals-tests/eval-design.md`, `06-evals-tests/eval-skill-spec.md` | `06-evals-tests/test-strategy.md`, `cases.draft.yaml` (grep by id) |
+| Evals / tests | `06-evals-tests/eval-design.md`, `06-evals-tests/eval-skill-spec.md` | `06-evals-tests/test-strategy.md`, `evals/cases/cases.yaml` (grep by id) |
 | Deployment | `07-deployment/topology.md`, `07-deployment/compose-and-config.md` | `07-deployment/reverse-proxy.md`, `database-ops.md` |
 | Research map | `11-research-map/feature-spec.md`, `11-research-map/data-and-pipeline.md` | `11-research-map/visualization.md` |
 | A decision's rationale | `grep "D-xx" 00-frd/decisions-log.md` | `ID-MAP.md` |

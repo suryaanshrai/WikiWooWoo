@@ -42,14 +42,16 @@ def _split_csv(value: str | None) -> list[str]:
     return [part.strip() for part in value.split(",") if part.strip()]
 
 
-def resolve_network_mode(case: dict[str, Any], force_offline: bool, force_live: bool) -> str:
-    """Resolve offline vs live per D-59 (regression defaults to offline)."""
+def resolve_network_mode(
+    case: dict[str, Any], force_offline: bool, force_live: bool, cassettes_dir: Path
+) -> str:
+    """Offline vs live per D-59: regression cases replay offline, but only if recorded."""
     if force_offline:
         return "offline"
-    if force_live:
+    if force_live or "regression" not in (case.get("suites") or []):
         return "live"
-    suites = case.get("suites") or []
-    return "offline" if "regression" in suites else "live"
+    recorded = any((cassettes_dir / "llm").glob(f"{case['id']}__*.json"))
+    return "offline" if recorded else "live"
 
 
 def build_plan(argv: list[str] | None = None) -> dict[str, Any]:
@@ -69,9 +71,7 @@ def build_plan(argv: list[str] | None = None) -> dict[str, Any]:
     parser.add_argument("--judges", type=int, default=3, help="Judge subagents per batch.")
     parser.add_argument("--offline", action="store_true", help="Replay cassettes offline.")
     parser.add_argument("--live", action="store_true", help="Call live Wikipedia and LLMs.")
-    parser.add_argument("--record", action="store_true", help="Live run that writes cassettes.")
     parser.add_argument("--baseline", default=None, help="Baseline report directory path.")
-    parser.add_argument("--concurrency", type=int, default=2, help="Parallel pipeline runs.")
     parser.add_argument(
         "--max-cost", type=float, default=5.00, help="Abort if estimate exceeds USD."
     )
@@ -91,8 +91,6 @@ def build_plan(argv: list[str] | None = None) -> dict[str, Any]:
         parser.error("--repeat must be >= 1.")
     if args.judges < 1:
         parser.error("--judges must be >= 1.")
-    if args.concurrency < 1:
-        parser.error("--concurrency must be >= 1.")
 
     tags = _split_csv(args.tags)
     suites = _split_csv(args.suite)
@@ -109,6 +107,20 @@ def build_plan(argv: list[str] | None = None) -> dict[str, Any]:
         judges = 1
         if not force_live:
             force_offline = True
+
+    model_overrides: dict[str, str] = {}
+    for pair in _split_csv(args.models):
+        if "=" not in pair:
+            parser.error(f"Invalid --models entry (expected stage=model): {pair}")
+        stage, model = pair.split("=", 1)
+        model_overrides[stage.strip()] = model.strip()
+    if model_overrides:
+        if force_offline:
+            parser.error("--models needs live runs; offline replays recorded answers.")
+        force_live = True
+
+    default_cassette_root = CASSETTES_DIR / "smoke" if args.smoke else CASSETTES_DIR
+    cassettes_dir = Path(args.cassettes_dir) if args.cassettes_dir else default_cassette_root
 
     dataset = load_dataset(Path(args.cases_dir))
     selected: list[dict[str, Any]] = []
@@ -127,18 +139,11 @@ def build_plan(argv: list[str] | None = None) -> dict[str, Any]:
         msg = "No eval cases matched the requested filters."
         raise SystemExit(msg)
 
-    model_overrides: dict[str, str] = {}
-    for pair in _split_csv(args.models):
-        if "=" not in pair:
-            parser.error(f"Invalid --models entry (expected stage=model): {pair}")
-        stage, model = pair.split("=", 1)
-        model_overrides[stage.strip()] = model.strip()
-
     jobs: list[dict[str, Any]] = []
     est_cost = 0.0
     for case in selected:
         case_modes = [m for m in modes if m in (case.get("modes") or ["fast", "detailed"])]
-        net_mode = "live" if args.record else resolve_network_mode(case, force_offline, force_live)
+        net_mode = resolve_network_mode(case, force_offline, force_live, cassettes_dir)
         for mode in case_modes:
             mode_presets = presets_override or [DEFAULT_PRESETS.get(mode, f"{mode}-default")]
             for preset in mode_presets:
@@ -162,14 +167,13 @@ def build_plan(argv: list[str] | None = None) -> dict[str, Any]:
     report_dir = (
         Path(args.report_dir) if args.report_dir else (REPORTS_DIR / f"{timestamp}-{label}")
     )
-    default_cassette_root = CASSETTES_DIR / "smoke" if args.smoke else CASSETTES_DIR
-    cassettes_dir = Path(args.cassettes_dir) if args.cassettes_dir else default_cassette_root
-
     baseline_dir: str | None = args.baseline
     if baseline_dir is None and DEFAULT_BASELINE_POINTER.exists():
         candidate = DEFAULT_BASELINE_POINTER.read_text(encoding="utf-8").strip()
         if candidate:
             baseline_dir = candidate
+    if baseline_dir and not (Path(baseline_dir) / "results.json").exists():
+        parser.error(f"Baseline has no results.json: {baseline_dir}")
 
     plan: dict[str, Any] = {
         "created_at": utc_now_iso(),
@@ -193,8 +197,6 @@ def build_plan(argv: list[str] | None = None) -> dict[str, Any]:
             "judges": judges,
             "offline": force_offline,
             "live": force_live,
-            "record": bool(args.record),
-            "concurrency": int(args.concurrency),
             "max_cost": float(args.max_cost),
             "experiment": args.experiment,
             "no_judge": bool(args.no_judge),

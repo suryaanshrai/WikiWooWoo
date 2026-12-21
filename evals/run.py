@@ -7,10 +7,14 @@ import asyncio
 import os
 import sys
 import time
+import traceback
 import uuid
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
+
+import yaml
 
 # Allow running directly as `python evals/run.py`
 if __package__ in {None, ""}:
@@ -23,6 +27,7 @@ from evals.cassettes import (
     CassetteStore,
     CassetteWikimediaClient,
     DeterministicFakeEmbeddings,
+    InjectingWikimediaClient,
 )
 from evals.common import (
     read_json,
@@ -49,10 +54,45 @@ from wikiwoowoo.db.pools import (
 from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.llm.embeddings import EmbeddingClient
+from wikiwoowoo.llm.presets import load_presets_config, validate_presets_startup
+from wikiwoowoo.llm.pricing import load_pricing_config
 from wikiwoowoo.retrieval.strategies import HybridRrfRetriever
 from wikiwoowoo.worker.runner import RunExecutionContext
 
 DEFAULT_EVAL_DB_URL = "postgresql://wk_eval:wk_eval_password@127.0.0.1:5433/wikiwoowoo_eval"
+
+
+def require_eval_db(db_url: str) -> None:
+    """Every job truncates all tables, so refuse any database not named for evals or tests."""
+    name = urlparse(db_url).path.lstrip("/")
+    if "eval" not in name and "test" not in name:
+        msg = f"Refusing to wipe database {name!r}: its name must contain 'eval' or 'test'."
+        raise ValueError(msg)
+
+
+def apply_model_overrides(
+    settings: Settings, overrides: dict[str, str], report_dir: Path
+) -> Settings:
+    """Write presets with ``stage=model`` applied (no fallbacks) and point settings at them."""
+    presets = load_presets_config(settings.MODEL_PRESETS_PATH).model_dump(mode="json")
+    for stage, model in overrides.items():
+        stages = [p["stages"][stage] for p in presets["presets"].values() if stage in p["stages"]]
+        if not stages:
+            msg = f"--models: no preset has a stage named {stage!r}"
+            raise ValueError(msg)
+        for cfg in stages:
+            cfg["chain"] = [model]
+    path = report_dir / "model-presets.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(presets, sort_keys=False), encoding="utf-8")
+    validate_presets_startup(
+        load_presets_config(path),
+        load_pricing_config(settings.PRICING_CONFIG_PATH),
+        secrets=settings.secrets,
+        embedding_model=settings.EMBEDDING_MODEL,
+        run_cost_cap_usd=settings.RUN_COST_CAP_USD,
+    )
+    return settings.model_copy(update={"MODEL_PRESETS_PATH": path})
 
 
 def _make_settings() -> Settings:
@@ -134,20 +174,6 @@ def _build_exec_ctx(
     )
 
 
-def _extract_precondition_injections(case: dict[str, Any]) -> tuple[dict[str, int], dict[str, str]]:
-    pre = case.get("preconditions") or {}
-    inject = pre.get("inject") or {}
-    fail_counts: dict[str, int] = {}
-    appends: dict[str, str] = {}
-    ff = inject.get("fetch_fail")
-    if isinstance(ff, dict) and ff.get("title"):
-        fail_counts[str(ff["title"])] = int(ff.get("times", 1))
-    app = inject.get("article_text_append")
-    if isinstance(app, dict) and app.get("title") and app.get("text"):
-        appends[str(app["title"])] = str(app["text"])
-    return fail_counts, appends
-
-
 def _match_clarification_option(
     options: dict[str, Any] | None, reply_text: str
 ) -> tuple[str | None, str | None]:
@@ -163,32 +189,80 @@ def _match_clarification_option(
     return None, reply_text
 
 
+def _injection_reached(
+    inject: dict[str, Any], wiki: InjectingWikimediaClient, evidence_rows: list[dict[str, Any]]
+) -> bool:
+    """False if the case proves nothing: the fetch never failed, or the model never saw the text."""
+    if "fetch_fail" in inject and not wiki.failures_injected:
+        return False
+    text = (inject.get("article_text_append") or {}).get("text", "")
+    return any(text[:40] in str(ev["text"]) for ev in evidence_rows) if text else True
+
+
 async def _seed_articles(
     *,
     pipeline: IngestionPipeline,
+    wiki: Any,
     app_pool: Any,
+    settings: Settings,
     titles: list[str],
     ingested_days_ago: int,
 ) -> None:
-    for title in titles:
-        await pipeline.ensure_article(
-            run_id=new_uuid7(),
-            title=title,
-            reserve_fetch=None,
-            settle_fetch=None,
+    """Ingest ``titles`` through another user's finished run, then age them."""
+    ctx, chat_id = await _create_user_and_chat(app_pool, "seed")
+    async with app_pool.connection() as conn:
+        sub, _ = await _submit(
+            conn, ctx, chat_id, settings, "seed", "Seed articles", "fast", "seed"
         )
-    if ingested_days_ago > 0:
-        async with app_pool.connection() as conn:
+        await runs_repo.cancel_run(conn, ctx, sub["run_id"])
+        await conn.commit()
+    for entry in await wiki.lookup_titles(titles):
+        outcome = await pipeline.ensure_article(
+            run_id=sub["run_id"],
+            page_id=entry.page_id,
+            rev_id=entry.latest_rev_id,
+            title=entry.title,
+            canonical_url=entry.canonical_url,
+            length_bytes=entry.length_bytes,
+        )
+        if outcome.status != "added":
+            msg = f"Could not seed article {entry.requested_title!r}: {outcome.reason}"
+            raise RuntimeError(msg)
+    async with app_pool.connection() as conn:
+        for table in ("articles", "chunks"):
             await conn.execute(
-                """
-                UPDATE articles
-                SET fetched_at = now() - make_interval(days => %s),
-                    expires_at = now() + make_interval(days => %s)
-                WHERE title = ANY(%s)
-                """,
-                (ingested_days_ago, 7 - ingested_days_ago, titles),
+                f"UPDATE {table} SET expires_at = expires_at - make_interval(days => %s)",  # noqa: S608
+                (ingested_days_ago,),
             )
-            await conn.commit()
+        await conn.commit()
+
+
+async def _submit(
+    conn: Any,
+    ctx: UserContext,
+    chat_id: uuid.UUID,
+    settings: Settings,
+    request_id: str,
+    question: str,
+    mode: Any,
+    preset: str,
+    interactive: bool = True,
+) -> tuple[dict[str, Any], bool]:
+    return await runs_repo.submit_run(
+        conn,
+        ctx,
+        request_id=request_id,
+        question=question,
+        mode=mode,
+        interactive=interactive,
+        chat_id=chat_id,
+        preset_id=preset,
+        models={},
+        embedding_model=settings.EMBEDDING_MODEL,
+        cost_cap_usd=settings.RUN_COST_CAP_USD,
+        default_daily_quota=100,
+        global_daily_cap_usd=settings.GLOBAL_DAILY_SPEND_CAP_USD,
+    )
 
 
 async def _fetch_run_tables(
@@ -246,111 +320,133 @@ async def _execute_job(
     report_dir: Path,
     record: bool,
     smoke_fixtures: dict[str, Any],
-    db_url: str = "",
+    db_url: str,
 ) -> dict[str, Any]:
-    await _reset_eval_tables(app_pool)
+    """Wire the agent for one job (offline replay or live) and run the case through it."""
+    case_id = str(case["id"])
+    inject = (case.get("preconditions") or {}).get("inject") or {}
+    if job["network_mode"] == "live":
+        # Real Wikimedia, model gateway and embeddings (keys from WK_SECRETS_DIR).
+        # shortcut: live runs are not recorded to cassettes; add a recording wrapper when
+        # live regression replay is needed.
+        runner, live_wiki = build_default_agent_runner(
+            app_pool=app_pool, cp_pool=cp_pool, db_url=db_url, settings=settings
+        )
+        pipeline: Any = runner._deps.ingestion
+        wiki = InjectingWikimediaClient(live_wiki, inject)
+        pipeline._wikimedia = wiki
+        try:
+            return await _run_case(
+                app_pool=app_pool,
+                settings=settings,
+                case=case,
+                job=job,
+                report_dir=report_dir,
+                runner=runner,
+                pipeline=pipeline,
+                wiki=wiki,
+            )
+        finally:
+            await live_wiki.aclose()
+
+    store = CassetteStore(root=cassettes_dir, mode="record" if record else "replay")
+    fx = smoke_fixtures.get(case_id)
+    if record and fx is None:
+        msg = f"No scripted smoke fixture defined for case {case_id}"
+        raise RuntimeError(msg)
+    replay_wiki = CassetteWikimediaClient(
+        store, inner=ScriptedSmokeWikimedia(fx) if record and fx else None
+    )
+    gateway: Any = CassetteGateway(
+        store,
+        case_id=case_id,
+        mode=str(job["mode"]),
+        inner=ScriptedSmokeGateway(fx) if record and fx else None,
+    )
+    wiki = InjectingWikimediaClient(replay_wiki, inject)
+    wiki_dep: Any = wiki
+    embeddings = EmbeddingClient(
+        model_id="openai:text-embedding-3-small",
+        dimensions=1536,
+        backend=DeterministicFakeEmbeddings(),
+        usage_recorder=None,
+    )
+    pipeline = IngestionPipeline(pool=app_pool, wikimedia=wiki_dep, embeddings=embeddings)
+    retriever = HybridRrfRetriever(embeddings)
+    deps = AgentDeps(
+        pool=app_pool,
+        wikimedia=wiki_dep,
+        ingestion=pipeline,
+        embeddings=embeddings,
+        retriever_fast=retriever,
+        retriever_detailed=retriever,
+        gateway=gateway,
+        settings=settings,
+    )
+    return await _run_case(
+        app_pool=app_pool,
+        settings=settings,
+        case=case,
+        job=job,
+        report_dir=report_dir,
+        runner=AgentRunner(deps, checkpointer=AsyncPostgresSaver(cp_pool)),
+        pipeline=pipeline,
+        wiki=wiki,
+    )
+
+
+async def _run_case(
+    *,
+    app_pool: Any,
+    settings: Settings,
+    case: dict[str, Any],
+    job: dict[str, Any],
+    report_dir: Path,
+    runner: AgentRunner,
+    pipeline: IngestionPipeline,
+    wiki: InjectingWikimediaClient,
+) -> dict[str, Any]:
+    """Set up preconditions, run the question, save artifacts, return deterministic metrics."""
     case_id = str(case["id"])
     mode = str(job["mode"])
     preset = str(job["preset"])
     repeat_idx = int(job["repeat"])
-    net_mode = str(job["network_mode"])
     worker_id = f"eval-worker-{case_id}-{mode}"
-
-    fail_counts, text_appends = _extract_precondition_injections(case)
-    cassette_mode = "record" if record else "replay"
-    store = CassetteStore(root=cassettes_dir, mode=cassette_mode)
-
-    live_wiki: Any = None
-    if net_mode == "offline":
-        fx = smoke_fixtures.get(case_id)
-        if record and fx is None:
-            msg = f"No scripted smoke fixture defined for case {case_id}"
-            raise RuntimeError(msg)
-        inner_wiki = ScriptedSmokeWikimedia(fx) if (record and fx is not None) else None
-        inner_gw = ScriptedSmokeGateway(fx) if (record and fx is not None) else None
-        wiki: Any = CassetteWikimediaClient(
-            store,
-            inner=inner_wiki,
-            fail_counts=fail_counts,
-            article_text_appends=text_appends,
-        )
-        gateway: Any = CassetteGateway(
-            store,
-            case_id=case_id,
-            mode=mode,
-            inner=inner_gw,
-        )
-        embeddings = EmbeddingClient(
-            model_id="openai:text-embedding-3-small",
-            dimensions=1536,
-            backend=DeterministicFakeEmbeddings(),
-            usage_recorder=None,
-        )
-        pipeline = IngestionPipeline(
-            pool=app_pool,
-            wikimedia=wiki,
-            embeddings=embeddings,
-        )
-        retriever = HybridRrfRetriever(embeddings)
-        deps = AgentDeps(
-            pool=app_pool,
-            wikimedia=wiki,
-            ingestion=pipeline,
-            embeddings=embeddings,
-            retriever_fast=retriever,
-            retriever_detailed=retriever,
-            gateway=gateway,
-            settings=settings,
-        )
-        checkpointer = AsyncPostgresSaver(cp_pool)
-        runner = AgentRunner(deps, checkpointer=checkpointer)
-    else:
-        # Live: real Wikimedia, model gateway and embeddings (keys from WK_SECRETS_DIR).
-        # shortcut: live runs are not recorded to cassettes and skip failure-injection
-        # preconditions; add a recording wrapper when live regression replay is needed.
-        runner, live_wiki = build_default_agent_runner(
-            app_pool=app_pool, cp_pool=cp_pool, db_url=db_url, settings=settings
-        )
-        pipeline = runner._deps.ingestion
 
     pre = case.get("preconditions") or {}
     seed_titles = [str(t) for t in pre.get("seed_articles") or []]
     if seed_titles:
         await _seed_articles(
             pipeline=pipeline,
+            wiki=wiki,
             app_pool=app_pool,
+            settings=settings,
             titles=seed_titles,
             ingested_days_ago=int(pre.get("ingested_days_ago", 0)),
         )
 
     user_ctx, chat_id = await _create_user_and_chat(app_pool, "a")
     req_id = f"req-{uuid.uuid4().hex[:12]}"
-    submit_count = max(1, int(pre.get("duplicate_submissions", 1)))
-    first_sub: dict[str, Any] | None = None
-    run_mode: Any = "detailed" if mode == "detailed" else "fast"
+    run_ids: set[uuid.UUID] = set()
     async with app_pool.connection() as conn:
-        for _ in range(submit_count):
-            sub, _created = await runs_repo.submit_run(
+        for _ in range(int(pre.get("duplicate_submissions", 1))):
+            sub, _created = await _submit(
                 conn,
                 user_ctx,
-                request_id=req_id,
-                question=str(case["question"]),
-                mode=run_mode,
+                chat_id,
+                settings,
+                req_id,
+                str(case["question"]),
+                mode,
+                preset,
                 interactive=bool(case.get("interactive", True)),
-                chat_id=chat_id,
-                preset_id=preset,
-                models={},
-                embedding_model="openai:text-embedding-3-small",
-                cost_cap_usd=settings.RUN_COST_CAP_USD,
-                default_daily_quota=100,
-                global_daily_cap_usd=settings.GLOBAL_DAILY_SPEND_CAP_USD,
             )
-            if first_sub is None:
-                first_sub = sub
+            run_ids.add(sub["run_id"])
         await conn.commit()
-
-    assert first_sub is not None
-    run_id: uuid.UUID = first_sub["run_id"]
+    if len(run_ids) != 1:
+        msg = f"Duplicate submissions created {len(run_ids)} runs"
+        raise RuntimeError(msg)
+    run_id = run_ids.pop()
 
     t0 = time.perf_counter()
     async with app_pool.connection() as conn:
@@ -426,11 +522,13 @@ async def _execute_job(
         asked_clarification=asked_clarification,
         clarification_options=clarification_options,
         latency_ms=latency_ms,
+        precondition_met=_injection_reached(pre.get("inject") or {}, wiki, evidence_rows),
     )
 
     bundle = build_judge_bundle(
         case=case,
         mode=mode,
+        preset=preset,
         repeat_idx=repeat_idx,
         run_detail=final_detail,
         evidence_rows=evidence_rows,
@@ -448,8 +546,6 @@ async def _execute_job(
     )
     write_json(art_dir / "ledger.json", {"budget": final_detail.get("budget"), "rows": ledger_rows})
     write_json(art_dir / "bundle.json", bundle)
-    if live_wiki is not None:
-        await live_wiki.aclose()
     return det
 
 
@@ -457,18 +553,13 @@ async def run_plan(
     plan_path: Path,
     *,
     db_url: str | None = None,
-    record_override: bool | None = None,
+    record: bool = False,
 ) -> dict[str, Any]:
     plan = read_json(plan_path)
-    target_db_url = (
-        db_url
-        or os.environ.get("EVAL_DATABASE_URL")
-        or os.environ.get("DATABASE_URL")
-        or DEFAULT_EVAL_DB_URL
-    )
+    target_db_url = db_url or os.environ.get("EVAL_DATABASE_URL") or DEFAULT_EVAL_DB_URL
+    require_eval_db(target_db_url)
     report_dir = Path(str(plan["report_dir"]))
     cassettes_dir = Path(str(plan["cassettes_dir"]))
-    record = bool(plan["args"].get("record", False)) if record_override is None else record_override
     max_cost = float(plan["args"].get("max_cost", 5.00))
 
     cases_by_id = {str(c["id"]): c for c in plan.get("cases") or []}
@@ -476,49 +567,60 @@ async def run_plan(
     any_live = any(str(j.get("network_mode")) == "live" for j in plan.get("jobs") or [])
     # Live jobs use the operator's real config (env + WK_SECRETS_DIR); offline uses fixed fakes.
     settings = load_settings() if any_live else _make_settings()
+    if plan["args"].get("model_overrides"):
+        settings = apply_model_overrides(settings, plan["args"]["model_overrides"], report_dir)
 
     app_pool = create_app_pool(target_db_url, max_size=6, min_size=1)
     cp_pool = create_checkpointer_pool(target_db_url, max_size=6, min_size=1)
     await app_pool.open(wait=True)
     await cp_pool.open(wait=True)
 
-    results: list[dict[str, Any]] = []
-    spend_usd = 0.0
-    try:
-        for job in plan.get("jobs") or []:
-            case = cases_by_id[str(job["case_id"])]
-            det = await _execute_job(
-                db_url=target_db_url,
-                app_pool=app_pool,
-                cp_pool=cp_pool,
-                settings=settings,
-                case=case,
-                job=job,
-                cassettes_dir=cassettes_dir,
-                report_dir=report_dir,
-                record=record,
-                smoke_fixtures=smoke_fixtures,
-            )
-            results.append(det)
-            spend_usd += float(det["m14_cost_usd"])
-            if spend_usd > max_cost:
-                msg = (
-                    f"ABORT: Actual eval spend ${spend_usd:.4f} exceeded --max-cost ${max_cost:.2f}"
-                )
-                raise RuntimeError(msg)
-    finally:
-        await cp_pool.close()
-        await app_pool.close()
-
-    summary = {
+    summary: dict[str, Any] = {
         "label": plan.get("label"),
         "dataset_version": plan.get("dataset_version"),
         "rubric_version": plan.get("rubric_version"),
-        "total_runs": len(results),
-        "total_cost_usd": round(spend_usd, 6),
-        "runs": results,
+        "total_runs": 0,
+        "total_cost_usd": 0.0,
+        "aborted": None,
+        "errors": [],
+        "runs": [],
     }
-    write_json(report_dir / "deterministic.json", summary)
+    spend_usd = 0.0
+    try:
+        for job in plan.get("jobs") or []:
+            await _reset_eval_tables(app_pool)
+            try:
+                det = await _execute_job(
+                    db_url=target_db_url,
+                    app_pool=app_pool,
+                    cp_pool=cp_pool,
+                    settings=settings,
+                    case=cases_by_id[str(job["case_id"])],
+                    job=job,
+                    cassettes_dir=cassettes_dir,
+                    report_dir=report_dir,
+                    record=record,
+                    smoke_fixtures=smoke_fixtures,
+                )
+                summary["runs"].append(det)
+            except Exception as exc:  # one broken case must not lose the paid results
+                traceback.print_exc()
+                error = f"{type(exc).__name__}: {exc}"
+                summary["errors"].append({**job, "error": error})
+            # Tables are reset per job, so this is the job's whole spend, failed calls included.
+            async with app_pool.connection() as conn:
+                cur = await conn.execute("SELECT sum(spent_usd) AS usd FROM daily_spend")
+                spend_usd += float((await cur.fetchall())[0]["usd"] or 0)
+            summary["total_runs"] = len(summary["runs"])
+            summary["total_cost_usd"] = round(spend_usd, 6)
+            if spend_usd > max_cost:
+                summary["aborted"] = f"spend ${spend_usd:.4f} exceeded --max-cost ${max_cost:.2f}"
+            write_json(report_dir / "deterministic.json", summary)
+            if summary["aborted"]:
+                break
+    finally:
+        await cp_pool.close()
+        await app_pool.close()
     return summary
 
 
@@ -537,11 +639,15 @@ def main(argv: list[str] | None = None) -> int:
         run_plan(
             Path(args.plan),
             db_url=args.db_url,
-            record_override=True if args.record_smoke else None,
+            record=args.record_smoke,
         )
     )
     print(f"Completed {summary['total_runs']} eval runs (cost ${summary['total_cost_usd']:.4f}).")
-    return 0
+    for err in summary["errors"]:
+        print(f"ERROR {err['case_id']} ({err['mode']}): {err['error']}", file=sys.stderr)
+    if summary["aborted"]:
+        print(f"ABORTED: {summary['aborted']}", file=sys.stderr)
+    return 1 if summary["errors"] or summary["aborted"] else 0
 
 
 if __name__ == "__main__":

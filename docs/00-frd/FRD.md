@@ -58,7 +58,7 @@ A hosted, multi-user assistant that takes a research question, decides which Eng
 
 | ID | Requirement | Acceptance criteria |
 |---|---|---|
-| NFR-1 | Bounded active runs | At most 2 active runs per user, and at most `GLOBAL_MAX_ACTIVE_RUNS` (default 2) across the service. Extra runs queue in FIFO order with visible position. **Deviation:** the problem statement says 2 globally; per-user limit added for the live service, global default kept at 2. |
+| NFR-1 | Bounded active runs | At most 2 active runs per user, and at most 2 across the service (`GLOBAL_MAX_ACTIVE_RUNS`, hard ceiling 2, D-84). Extra runs queue in FIFO order with visible position. The per-user limit is an addition for the live service. |
 | NFR-2 | Concurrency and duplicates | Repeated submissions with the same `(user, request_id)` never create a second run (idempotent, also under races). Two runs needing the same article ingest it once; the other waits or reuses. |
 | NFR-3 | Bounded research | Per run: at most 3 searches and at most 3 article fetches, across all stages, loops, retries and resumes. Reused articles do not count as fetches. Budget visible in UI. |
 | NFR-4 | Source failures | A failed fetch is a visible event with a reason. The run continues with remaining evidence and reports the gap. Whether a failed fetch consumes budget is defined explicitly. |

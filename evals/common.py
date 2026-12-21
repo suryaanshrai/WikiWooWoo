@@ -21,8 +21,6 @@ LABELS_DIR = EVALS_DIR / "labels"
 RUBRIC_PATH = EVALS_DIR / "rubric.md"
 DEFAULT_BASELINE_POINTER = REPORTS_DIR / "latest_baseline.txt"
 
-MAX_PASSAGE_CHARS = 1200
-
 
 @dataclass(frozen=True)
 class EvalDataset:
@@ -164,6 +162,11 @@ def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
 def stable_hash(payload: Any) -> str:
     canonical = json.dumps(payload, sort_keys=True, ensure_ascii=True, default=json_default)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def make_bundle_key(case_id: str, mode: str, preset: str, repeat_idx: int) -> str:
+    """Unique per run. The preset is hashed so judges stay blind to it."""
+    return f"{case_id}__{mode}__{repeat_idx}__{stable_hash(preset)[:6]}"
 
 
 def run_artifact_dir(

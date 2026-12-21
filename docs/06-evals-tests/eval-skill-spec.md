@@ -22,13 +22,11 @@ The skill orchestrates; heavy lifting lives in scripts so the skill prompt stays
 | `--smoke` | off | Shortcut: `--tags smoke --judges 1 --offline` |
 | `--modes fast,detailed` | both | Modes to run |
 | `--presets <id,...>` | operator default per mode | Model presets (D-61) from `config/presets/*.yaml` |
-| `--models <stage=model,...>` | none | Ad-hoc override, creates a temporary preset |
+| `--models <stage=model,...>` | none | Runs live with this one model for the stage, no fallbacks; the presets used are saved in the report |
 | `--repeat <k>` | 1 | Repeats per case x mode x preset |
 | `--judges <n>` | 3 | Judge subagents per case (1 = no panel) |
-| `--offline` / `--live` | per case: regression `--offline`, else `--live` (D-59) | Cassette replay vs live Wikipedia + LLM |
-| `--record` | off | Live run that (re)writes cassettes |
+| `--offline` / `--live` | per case: recorded regression cases `--offline`, else `--live` (D-59) | Cassette replay vs live Wikipedia + LLM |
 | `--baseline <report dir>` | latest `baseline` tag | Compare and gate |
-| `--concurrency <n>` | 2 | Parallel pipeline runs (respects provider rate limits) |
 | `--max-cost <usd>` | 5.00 | Abort if estimated or actual pipeline spend exceeds |
 | `--experiment <E1..E7>` | none | Runs the arms defined in `eval-design.md` section 5 |
 | `--no-judge` | off | Deterministic metrics only |
@@ -36,16 +34,16 @@ The skill orchestrates; heavy lifting lives in scripts so the skill prompt stays
 
 ## 3. Workflow
 
-1. Parse args; resolve cases from `docs/06-evals-tests/cases.draft.yaml` (later `evals/cases/*.yaml`); print plan: cases x modes x presets x repeats, estimated cost; abort if over `--max-cost`.
+1. Parse args; resolve cases from `evals/cases/*.yaml`; print plan: cases x modes x presets x repeats, estimated cost; abort if over `--max-cost`.
 2. `docker compose -f evals/compose.yaml up -d` (Postgres + pgvector, Mailpit, fake clock); migrate; empty DB.
 3. `python evals/run.py --plan plan.json` runs each case through the real API (with test users), applying `preconditions` (seed articles, injected failures, crash, clock). Writes `runs/<case>/<mode>/<preset>/<n>/{events.jsonl, answer.json, usage.json, ledger.json, bundle.json}`.
 4. Deterministic metrics M1, M6, M9, M11-M14, M15 (code part) -> `deterministic.json`.
-5. Judging: group bundles in batches of 5; for each batch spawn `--judges` subagents (Agent tool, general-purpose, model inherits) with the rubric from `eval-design.md` 3.1 and the batch bundles; each returns JSON; validate JSON, retry once on invalid.
+5. Judging: group bundles in batches of 5; for each batch spawn `--judges` subagents (Agent tool, general-purpose, model inherits) with the rubric from `evals/rubric.md` and the batch bundles; each returns JSON; validate JSON, retry once on invalid.
 6. `python evals/report.py` aggregates (majority/median), bootstrap CIs, paired comparison vs baseline, gates.
 7. Write report; print one-paragraph summary + path; exit non-zero if gates fail (for CI wrapper).
 8. `docker compose down -v`.
 
-Bundle (what a judge sees, ~2-4 KB per case): question, expected fields, answer claims with ids, cited passage snapshots (truncated to 1,200 chars each), clarification asked/options, final status. No model names, no raw logs.
+Bundle (what a judge sees): question, expected fields, answer claims with ids, whole cited passages, clarification asked/options, final status. No model names, no raw logs.
 
 ## 4. Outputs
 
