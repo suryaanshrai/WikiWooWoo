@@ -1992,9 +1992,18 @@ async def test_fast_mode_searches_again_when_nothing_was_found(m5_env: dict[str,
 
 
 async def test_fast_mode_has_one_extra_round_at_most(m5_env: dict[str, Any]) -> None:
-    wiki = _heights_wiki()
-    script = _Script(analyze=_analysis(), write=_HALF_ANSWER)
+    others = [_page(13, "Lhotse", "Lhotse is tall."), _page(14, "Makalu", "Makalu is tall.")]
+    wiki = _heights_wiki(
+        results={"Mount Everest": [_EVEREST[0], *(p[0] for p in others)]},
+        articles={11: _K2[2], 12: _EVEREST[2], 13: others[0][2], 14: others[1][2]},
+    )
+    script = _Script(
+        analyze=_analysis(),
+        write=_HALF_ANSWER,
+        pick_articles=[{"page_ids": [12], "reason": ""}, {"page_ids": [13], "reason": ""}],
+    )
     detail = await _run(m5_env, wiki, script, question=_HEIGHTS, mode="fast")
+    assert wiki.fetch_calls == [11, 12]
     assert detail["budget"]["searches_used"] == 2
     assert len(script.prompts["write"]) == 2
     assert detail["status"] == "completed_with_gaps"
@@ -2013,10 +2022,11 @@ async def test_extra_round_never_picks_an_article_that_failed(m5_env: dict[str, 
     assert sorted(wiki.fetch_calls) == [11, 12, 13]
 
 
+@pytest.mark.parametrize("problem", [{"results": {}}, {"fail_page_ids": {12}}])
 async def test_first_draft_is_kept_when_the_extra_round_reads_nothing_new(
-    m5_env: dict[str, Any],
+    m5_env: dict[str, Any], problem: dict[str, Any]
 ) -> None:
-    wiki = _heights_wiki(results={}, fail_page_ids=set())
+    wiki = _heights_wiki(**problem)
     script = _Script(analyze=_analysis(), write=[_HALF_ANSWER, ValueError("must not write again")])
     detail = await _run(m5_env, wiki, script, question=_HEIGHTS, mode="fast")
     assert len(wiki.search_calls) == 2
