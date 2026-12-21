@@ -4,10 +4,13 @@
   "stage": "decide",
   "call_key": "decide:0",
   "parsed": {
-    "action": "search",
+    "action": "fetch",
     "unit_id": "sq1",
-    "query": "Apple Inc. and Apple fruit history",
-    "page_ids": [],
+    "query": "",
+    "page_ids": [
+      2001,
+      2002
+    ],
     "k": 0,
     "coverage": [
       {
@@ -15,8 +18,8 @@
         "status": "missing"
       }
     ],
-    "note": "Initial search.",
-    "reason": "Need candidate articles."
+    "note": "Fetch candidate articles.",
+    "reason": "Need article text."
   },
   "model_spec": "scripted:smoke-v1",
   "provider": "scripted",

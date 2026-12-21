@@ -38,6 +38,9 @@ from wikiwoowoo.llm.errors import (
 
 logger = get_logger(__name__)
 
+# One of the three fetches stays free for the extra round, unless three subjects are compared.
+FIRST_ROUND_READS = 2
+
 
 def _missing_parts(state: ResearchState) -> list[str]:
     """What the draft says the question asked for but no passage answers."""
@@ -103,11 +106,12 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         eligible = unread(state.get("candidates") or [], state.get("article_outcomes") or [])
         by_id = {int(c["page_id"]): c for c in eligible}
         extra_round = int(state.get("revision_round") or 0)
-        max_picks = 3 - max(
+        fetches_left = 3 - max(
             int(state.get("fetches_used") or 0), int(state.get("fetch_failures") or 0)
         )
         # Compared subjects and chosen meanings are always read; the model fills the rest.
-        picked = [pid for pid in state.get("pinned_page_ids") or [] if pid in by_id][:max_picks]
+        picked = [pid for pid in state.get("pinned_page_ids") or [] if pid in by_id][:fetches_left]
+        max_picks = fetches_left if extra_round else max(FIRST_ROUND_READS, len(picked))
         if len(eligible) <= max_picks:
             return {"next_action": fetch_action(list(by_id), eligible)}
         if len(picked) < max_picks:

@@ -198,6 +198,7 @@ class CassetteStore:
 
     root: Path
     mode: str = "replay"  # "replay" | "record"
+    missed: list[str] = field(default_factory=list)
     _data: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def _path(self, bucket: str, key: str) -> Path:
@@ -226,6 +227,7 @@ class CassetteStore:
         found = self.load(bucket, key)
         if found is None:
             msg = f"Missing cassette [{bucket}] key={key!r} under {self.root}"
+            self.missed.append(msg)
             raise CassetteMissError(msg)
         return found
 

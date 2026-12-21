@@ -4,22 +4,19 @@
   "stage": "decide",
   "call_key": "decide:1",
   "parsed": {
-    "action": "fetch",
+    "action": "finish",
     "unit_id": "sq1",
     "query": "",
-    "page_ids": [
-      2001,
-      2002
-    ],
+    "page_ids": [],
     "k": 0,
     "coverage": [
       {
         "sq_id": "sq1",
-        "status": "missing"
+        "status": "covered"
       }
     ],
-    "note": "Fetch candidate articles.",
-    "reason": "Need article text."
+    "note": "Ready to write.",
+    "reason": "Sufficient evidence collected or none available."
   },
   "model_spec": "scripted:smoke-v1",
   "provider": "scripted",

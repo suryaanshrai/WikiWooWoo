@@ -24,6 +24,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from evals.cassettes import (
     CassetteGateway,
+    CassetteMissError,
     CassetteStore,
     CassetteWikimediaClient,
     DeterministicFakeEmbeddings,
@@ -383,7 +384,7 @@ async def _execute_job(
         gateway=gateway,
         settings=settings,
     )
-    return await _run_case(
+    result = await _run_case(
         app_pool=app_pool,
         settings=settings,
         case=case,
@@ -393,6 +394,10 @@ async def _execute_job(
         pipeline=pipeline,
         wiki=wiki,
     )
+    if store.missed:
+        # The agent treats a failed search as a normal outcome, so the run itself does not fail.
+        raise CassetteMissError(store.missed[0])
+    return result
 
 
 async def _run_case(

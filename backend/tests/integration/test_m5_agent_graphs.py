@@ -1482,7 +1482,7 @@ async def test_fast_comparison_reads_and_retrieves_both_sides(m5_env: dict[str, 
         m5_env, wiki, script, question="How much taller is Mount Everest than K2?", mode="fast"
     )
     assert {11, 12} <= set(wiki.fetch_calls)
-    assert len(wiki.fetch_calls) == 3
+    assert len(wiki.fetch_calls) == 2
     assert "8,849 metres" in script.prompts["write"][0]
     assert "8,611 metres" in script.prompts["write"][0]
     assert detail["budget"]["searches_used"] == 1
@@ -2045,14 +2045,39 @@ async def test_extra_round_reads_nothing_when_no_candidate_fits(m5_env: dict[str
     assert "Mount Everest: the passages do not" in script.prompts["pick_articles"][0]
 
 
+async def test_first_round_leaves_a_fetch_for_the_extra_round(m5_env: dict[str, Any]) -> None:
+    pages = [_K2, _page(21, "K1", "K1 is a mountain."), _page(22, "K3", "K3 is a mountain.")]
+    wiki = _heights_wiki(
+        search_candidates=[p[0] for p in pages],
+        articles={12: _EVEREST[2], **{p[0].page_id: p[2] for p in pages}},
+        results={"Mount Everest": [_EVEREST[0]]},
+    )
+    script = _Script(
+        analyze=_analysis(),
+        write=[_HALF_ANSWER, _FULL_ANSWER],
+        pick_articles=[
+            {"page_ids": [11, 21, 22], "reason": "all of them"},
+            {"page_ids": [12], "reason": "the missing part"},
+        ],
+    )
+    await _run(m5_env, wiki, script, question=_HEIGHTS, mode="fast")
+    assert sorted(wiki.fetch_calls[:2]) == [11, 21]
+    assert wiki.fetch_calls[2:] == [12]
+
+
 async def test_no_extra_round_without_fetches_left(m5_env: dict[str, Any]) -> None:
     pages = [_K2, _page(21, "K1", "K1 is a mountain."), _page(22, "K3", "K3 is a mountain.")]
     wiki = _heights_wiki(
         search_candidates=[p[0] for p in pages],
+        lookup_entries=[p[1] for p in pages],
         articles={p[0].page_id: p[2] for p in pages},
     )
-    script = _Script(analyze=_analysis(), write=_HALF_ANSWER)
+    script = _Script(
+        analyze=_analysis(question_type="comparison", candidate_titles=["K2", "K1", "K3"]),
+        write=_HALF_ANSWER,
+    )
     await _run(m5_env, wiki, script, question=_HEIGHTS, mode="fast")
+    assert sorted(wiki.fetch_calls) == [11, 21, 22]
     assert wiki.search_calls == ["first query"]
 
 
