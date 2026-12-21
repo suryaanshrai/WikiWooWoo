@@ -11,13 +11,14 @@ Read slices with offset = L-number.
 - L339 11-research-map
 - L426 02-backend
 
-## `decisions-log.md` (103 lines)
+## `decisions-log.md` (116 lines)
 - L5 2026-12-21: planning session
 - L30 2026-12-21: FRD open questions
 - L41 2026-12-21: checkpoint 1 (wave 1: design review, LangGraph, sources)
 - L70 2026-12-21: index freshness and inactivity (user, mid-wave 2)
 - L78 2026-12-21: auth, deployment, research map (pre wave 3)
 - L90 2026-12-21: checkpoint 2 (architecture)
+- L105 2026-12-21: checkpoint 3 (wave 3: backend, frontend, UI, performance, evals, deployment, research map)
 
 ## `FRD.md` (128 lines)
 - L7 1. Purpose

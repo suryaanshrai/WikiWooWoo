@@ -1,6 +1,6 @@
 # Checkpoint 3: Decisions needed
 
-Consolidated open decisions from wave-3 documentation folders.
+Consolidated open decisions from wave-3 documentation folders. **Resolved at checkpoint 3: see decisions-log D-71..D-78.** Recommended options are accepted unless D-71..D-77 say otherwise.
 
 ## 03-frontend
 
