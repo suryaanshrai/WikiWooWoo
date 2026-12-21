@@ -142,3 +142,50 @@
 - M3: Wire `EmbeddingClient.usage_recorder` into `llm_usage` / `budget_ledger` and provide the LLM reranker callback for `R5`.
 - M4: Schedule `purge_expired_articles` on the maintenance leader (startup + 03:00 UTC) and emit `wikipedia.waiting` / Tavily fallback run events from runner callbacks.
 - M5: Wire `IngestionPipeline.ensure_article` into `fetch_article` tool with `budget_ledger` reserve/settle callbacks and `run_evidence` snapshot loading.
+
+
+## M3
+
+### What was built
+- Operator config YAMLs (`config/`):
+  - `config/model-presets.yaml` (`active_presets`: `fast-p6-v1`, `detailed-p6-v1`, `map-v1`; `prompt_cache: true` on detailed `decide`/`write` only; timeouts per D-78)
+  - `config/pricing.yaml` (effective-dated USD/1M token rates for Anthropic, OpenAI, Google Gemini models including scheduled rollovers for Gemini 3.8 Flash 2027-01-01 & Gemini 4 Hydrogen cache-write 2027-01-12, plus OpenAI/Gemini embedding models)
+- LLM gateway, providers & tracing (`backend/src/wikiwoowoo/llm/`):
+  - `errors.py` (typed LLM errors: `TransientProviderError`, `ProviderSafetyBlockError`, `ModelRefusalError`, `OutputParseError`, `InvalidModelOutputError`, `ProviderUnavailableError`, `CostReserveReachedError`, `PromptTooLargeError`)
+  - `usage.py` (`TokenUsage` 5 mutually exclusive buckets & `normalize_usage_metadata` for Anthropic, OpenAI, Google Gemini)
+  - `pricing.py` (`PricingConfig`, `PricingRate`, `effective_from` UTC lookup, `estimate_input_tokens`, reservation & settlement calculators)
+  - `presets.py` (`StageConfig`, `PresetConfig`, `ModelPresetsConfig`, `compute_answer_reserve_usd`, `validate_presets_startup` fail-fast checks)
+  - `schemas.py` (`StrictLLMOutput` base & `validate_structured_schema` enforcing `extra='forbid'`, title, all-required fields, no `anyOf`/`oneOf`)
+  - `factory.py` (`build_chat_model` via `init_chat_model`, Anthropic no-temp/no-top_p/non-empty HumanMessage/Haiku 5.5 95k cap, OpenAI `max_completion_tokens`/`stream_usage`/`reasoning={"effort":"low"}`, Gemini explicit `max_retries` + safety-block conversion, Anthropic-only `cache_control` hygiene)
+  - `breaker.py` (`CircuitBreaker`: 3 fails/60s -> open 60s, half-open probe, anti-self-lock bypass when all open, `wk_llm_circuit_open` gauge)
+  - `gateway.py` (`ModelGateway` explicit async fallback loop, D-78 `max_retries=1` non-writer / `2` writer, per-provider semaphore, per-model DB reservation/settle/abandon, parse retry once on same model, `model.fallback` emission, OBS-2 metrics, `make_embedding_usage_recorder`)
+  - `tracing.py` (`LangfuseTracer` Cloud D-72 fault-isolated wrapper, 5s timeout, `redact_trace_data` SEC-4 pre-export masking of emails/Bearer/`wwt_*`/API keys/URL creds/IPv4/secrets)
+  - `__init__.py` (public exports)
+- Ledger repository & config wiring:
+  - `backend/src/wikiwoowoo/db/repos/ledger.py` (transactional `budget_ledger` 3/3/3 caps with D-34 failed-fetch cap, `llm_usage` reserve/settle/abandon with 100% run release & 50% `daily_spend` retention, `global_daily_cap_usd` tripping `service_flags.spend_capped`, HTTP 503 `service_capacity_reached` with midnight UTC `Retry-After`, `sweep_orphaned_reservations`)
+  - `backend/src/wikiwoowoo/core/config.py` (wired `validate_presets_startup` into `validate_for_role(..., check_llm_yaml=True)` when both YAMLs exist)
+- Tests (`backend/tests/`):
+  - Unit: `tests/unit/test_m3_llm_gateway.py` (9 tests: presets/pricing startup validation, effective-date rollover, real YAML `config check`, 5-bucket normalization & cost, schema validator, provider quirks/cache hygiene/safety, breaker, gateway fallback/parse retry/exhaustion, Langfuse redaction & fault isolation)
+  - Integration: `tests/integration/test_m3_ledger_and_gateway.py` (3 tests against Postgres 16 + pgvector: `budget_ledger` 3/3/3 caps & branches, `$0.50` / `ANSWER_RESERVE_USD` / `daily_spend` 50% abandon / HTTP 503 / orphan sweep, `ModelGateway` DB fallback + `EmbeddingClient` usage recorder)
+
+### Exact commands to run tests
+1. Start Postgres 16 + pgvector and Mailpit containers:
+   `docker compose -f compose.dev.yaml up -d --wait mailpit postgres`
+2. Lint, typecheck, and run all unit + integration tests:
+   `Set-Location backend; uv run ruff check src tests; if ($LASTEXITCODE -eq 0) { uv run mypy src tests }; if ($LASTEXITCODE -eq 0) { uv run pytest -v }`
+
+### Test result summary
+- `uv run ruff check src tests`: `All checks passed!`
+- `uv run mypy src tests`: `Success: no issues found in 81 source files`
+- `uv run pytest -v`: `55 passed, 7 warnings in 14.14s` (36 unit tests, 19 integration tests; 7 pre-existing M1 `httpx` cookie deprecation warnings)
+
+### Deviations from spec with reason
+- `config/pricing.yaml` keys use canonical `provider:model` strings (e.g. `google_genai:gemini-3.8-flash`) matching `config/model-presets.yaml` and `EMBEDDING_MODEL` rather than slash-delimited keys, eliminating ambiguous mapping.
+- `validate_for_role(..., check_llm_yaml=True)` still warns (instead of raising) when YAML files are absent so existing M0 config unit tests using default `/app/config/...` paths remain green; full startup validation runs whenever both YAML files exist.
+- `coverage` is not installed in `pyproject.toml` dev deps, so `ledger.py` branch coverage was manually audited and every branch exercised directly in `test_m3_ledger_and_gateway.py`.
+- `LangfuseTracer.flush_safely()` and `ModelGateway` emit structured warnings without raising when Langfuse is unavailable or disabled (ADR-008).
+
+### TODOs left
+- M4: Wire `raise_if_daily_spend_capped` into run submission (`POST /v1/runs`), schedule `sweep_orphaned_reservations` on the maintenance leader sweep, and run `daily_spend` midnight UTC rollover clearing `service_flags.spend_capped`.
+- M5: Connect `ModelGateway`, `make_embedding_usage_recorder`, and `budget_ledger` (`reserve_search`/`reserve_lookup`/`reserve_fetch`) into the LangGraph fast/detailed nodes and tools.
+- M5/M7: Wire `LangfuseTracer.create_callback_handler` into graph `astream` config and run live-provider contract smoke tests before enabling presets in production.

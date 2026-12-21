@@ -274,19 +274,43 @@ class Settings(BaseSettings):
                 missing.append("turnstile_secret_key")
 
         if check_llm_yaml:
-            for path_label, path_val in (
-                ("MODEL_PRESETS_PATH", self.MODEL_PRESETS_PATH),
-                ("PRICING_CONFIG_PATH", self.PRICING_CONFIG_PATH),
-            ):
-                if not path_val.exists():
-                    warnings.append(f"{path_label} does not exist yet: {path_val}")
-                else:
-                    try:
-                        parsed = yaml.safe_load(path_val.read_text(encoding="utf-8"))
-                        if not isinstance(parsed, dict):
-                            raise ConfigError(f"{path_label} must parse to a YAML mapping")
-                    except yaml.YAMLError as exc:
-                        raise ConfigError(f"Invalid YAML in {path_label}: {exc}") from exc
+            presets_missing = not self.MODEL_PRESETS_PATH.exists()
+            pricing_missing = not self.PRICING_CONFIG_PATH.exists()
+            if presets_missing:
+                warnings.append(f"MODEL_PRESETS_PATH does not exist yet: {self.MODEL_PRESETS_PATH}")
+            if pricing_missing:
+                warnings.append(
+                    f"PRICING_CONFIG_PATH does not exist yet: {self.PRICING_CONFIG_PATH}"
+                )
+            if not presets_missing and not pricing_missing:
+                from wikiwoowoo.llm.presets import (
+                    load_presets_config,
+                    validate_presets_startup,
+                )
+                from wikiwoowoo.llm.pricing import load_pricing_config
+
+                presets_cfg = load_presets_config(self.MODEL_PRESETS_PATH)
+                pricing_cfg = load_pricing_config(self.PRICING_CONFIG_PATH)
+                validate_presets_startup(
+                    presets_cfg,
+                    pricing_cfg,
+                    secrets=self.secrets,
+                    embedding_model=self.EMBEDDING_MODEL,
+                    run_cost_cap_usd=self.RUN_COST_CAP_USD,
+                    require_keys=(role in ("api", "worker")),
+                )
+            else:
+                for path_label, path_val in (
+                    ("MODEL_PRESETS_PATH", self.MODEL_PRESETS_PATH),
+                    ("PRICING_CONFIG_PATH", self.PRICING_CONFIG_PATH),
+                ):
+                    if path_val.exists():
+                        try:
+                            parsed = yaml.safe_load(path_val.read_text(encoding="utf-8"))
+                            if not isinstance(parsed, dict):
+                                raise ConfigError(f"{path_label} must parse to a YAML mapping")
+                        except yaml.YAMLError as exc:
+                            raise ConfigError(f"Invalid YAML in {path_label}: {exc}") from exc
 
         if missing:
             raise ConfigError(
