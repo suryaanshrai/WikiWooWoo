@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import psycopg
 import pytest
 from typer.testing import CliRunner
@@ -252,3 +255,67 @@ def test_collection_reset_refuses_active_runs_then_forces_and_preserves_history(
         "SELECT count(*) AS c FROM operator_audit WHERE command = 'collection reset'"
     ).fetchone()
     assert audit is not None and int(str(audit["c"])) >= 3
+
+
+def test_interrupted_reset_resumes_admission(
+    test_db_url: str,
+    db_conn: psycopg.Connection[dict[str, object]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ctrl-C during --wait must not leave the service paused for every user."""
+    db_conn.execute("TRUNCATE users, articles CASCADE")
+    _seed_collection_and_run_history(db_conn, include_running_run=True)
+
+    def interrupt(_seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("wikiwoowoo.cli.collection.time.sleep", interrupt)
+    result = CliRunner().invoke(
+        app, ["collection", "reset", "--wait", "60", "--yes", "--db-url", test_db_url]
+    )
+    assert result.exit_code != 0
+    flag = db_conn.execute(
+        "SELECT value FROM service_flags WHERE key = 'admission_paused'"
+    ).fetchone()
+    assert flag == {"value": False}
+
+
+def test_article_purge_waits_for_a_run_that_is_linking_the_article(
+    test_db_url: str, db_conn: psycopg.Connection[dict[str, object]]
+) -> None:
+    db_conn.execute("TRUNCATE users, articles CASCADE")
+    db_conn.execute("DELETE FROM operator_audit")
+    seeded = _seed_collection_and_run_history(db_conn, include_running_run=True)
+    page_id = 19987
+    db_conn.execute("DELETE FROM run_articles WHERE run_id = %s", (seeded["running_run_id"],))
+
+    with ThreadPoolExecutor(1) as executor, psycopg.connect(test_db_url) as run_conn:
+        # What a run does when it reuses an article: lock it, link it, commit.
+        run_conn.execute("SELECT 1 FROM articles WHERE page_id = %s FOR SHARE", (page_id,))
+        run_conn.execute(
+            "INSERT INTO run_articles (run_id, page_id, relation, title, url) "
+            "VALUES (%s, %s, 'reused', 'Mercury', 'u')",
+            (seeded["running_run_id"], page_id),
+        )
+        purge = executor.submit(
+            CliRunner().invoke,
+            app,
+            ["article", "purge", str(page_id), "--yes", "--db-url", test_db_url],
+        )
+        while not db_conn.execute(
+            "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+            "AND datname = current_database()"
+        ).fetchone():
+            assert not purge.done()
+            time.sleep(0.02)
+        run_conn.commit()
+        result = purge.result(timeout=10)
+
+    assert result.exit_code == 1, result.output
+    assert "referenced by active run" in result.output
+    left = db_conn.execute(
+        "SELECT status, (SELECT count(*) FROM chunks) AS chunks FROM articles"
+    ).fetchone()
+    assert left == {"status": "ready", "chunks": 1}
+    audit = db_conn.execute("SELECT result->>'status' AS s FROM operator_audit").fetchone()
+    assert audit == {"s": "refused_active_run"}

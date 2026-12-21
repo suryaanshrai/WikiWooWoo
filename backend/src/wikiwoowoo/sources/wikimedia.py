@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import quote
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -23,7 +24,7 @@ from wikiwoowoo.sources.extractor import (
     sanitize_text,
     strip_html_tags,
 )
-from wikiwoowoo.sources.limiter import LimiterWaitTimeoutError, SearchFallbackTriggered, WikiLimiter
+from wikiwoowoo.sources.limiter import SearchFallbackTriggered, WikiLimiter
 from wikiwoowoo.sources.tavily import TavilyFallbackError, TavilySearchClient
 
 logger = get_logger(__name__)
@@ -140,6 +141,19 @@ def _canonical_url_from_title(title: str) -> str:
     return f"https://{WIKI_HOST}/wiki/{quote(title.replace(' ', '_'), safe='/:()_.-,~')}"
 
 
+def _load_json(body: bytes) -> dict[str, Any]:
+    """Parse an API body. Action API errors arrive with HTTP 200 and an ``errors`` list."""
+    try:
+        data = json.loads(body)
+    except ValueError as exc:
+        raise WikimediaError("upstream_error", "Wikimedia returned invalid JSON") from exc
+    if not isinstance(data, dict):
+        raise WikimediaError("upstream_error", "Unexpected Wikimedia response shape")
+    if data.get("errors"):
+        raise WikimediaError("upstream_error", f"Action API error: {data['errors'][0]}"[:300])
+    return data
+
+
 def _status_class(status_code: int) -> str:
     if 200 <= status_code < 300:
         return "2xx"
@@ -229,6 +243,7 @@ class WikimediaClient:
         read_timeout: float = READ_TIMEOUT_DEFAULT_SECONDS,
         stream_limit_bytes: int | None = None,
         deadline: float,
+        has_token: bool = True,
     ) -> tuple[bytes, httpx.Headers, int]:
         self._assert_allowed_url(url)
         client = self._get_client()
@@ -251,7 +266,8 @@ class WikimediaClient:
                     attempts=attempts,
                 )
 
-            if attempts > 1 and self._limiter is not None:
+            # The permit came with one token; retries and fallback requests need their own.
+            if (attempts > 1 or not has_token) and self._limiter is not None:
                 rem = max(0.1, deadline - time.monotonic())
                 await self._limiter.wait_for_token(op=op, max_wait_seconds=rem)
 
@@ -431,31 +447,39 @@ class WikimediaClient:
             params["maxlag"] = "5"
         return params
 
-    async def _run_with_limiter(
+    async def _run_with_limiter[T](
         self,
         *,
         op: str,
         run_id: UUID | None,
         on_waiting: Callable[[float], Awaitable[None]] | None,
         fallback_wait_seconds: float | None,
-        fn: Callable[[], Awaitable[Any]],
-    ) -> Any:
-        if self._limiter is None:
-            return await fn()
-        async with self._limiter.acquire(
-            holder=self._holder,
-            op=op,
-            run_id=run_id,
-            on_waiting=on_waiting,
-            fallback_wait_seconds=fallback_wait_seconds,
-        ):
-            return await fn()
+        fn: Callable[[float], Awaitable[T]],
+    ) -> T:
+        """Run ``fn(deadline)`` under a shared permit; its time starts once the permit is held."""
+
+        async def _timed() -> T:
+            # Also ends a slow download: the read timeout restarts with every byte, and the
+            # operation must finish before the permit lease (60 s) runs out.
+            async with asyncio.timeout(self._op_deadline_seconds):
+                return await fn(time.monotonic() + self._op_deadline_seconds)
+
+        try:
+            if self._limiter is None:
+                return await _timed()
+            async with self._limiter.acquire(
+                # Unique, so that a late release cannot free a slot someone else has taken over.
+                holder=f"{self._holder}:{uuid4().hex}",
+                op=op,
+                run_id=run_id,
+                on_waiting=on_waiting,
+                fallback_wait_seconds=fallback_wait_seconds,
+            ):
+                return await _timed()
+        except TimeoutError as exc:  # The limiter wait or the operation itself.
+            raise WikimediaError("timeout", str(exc) or f"Operation timed out: {op}") from exc
 
     def _parse_action_pages(self, data: dict[str, Any]) -> list[dict[str, Any]]:
-        if "error" in data:
-            err = data["error"]
-            info = err.get("info", "Action API error") if isinstance(err, dict) else str(err)
-            raise WikimediaError("upstream_error", f"Action API error: {info}")
         query = data.get("query") or {}
         pages = query.get("pages") or []
         if not isinstance(pages, list):
@@ -477,9 +501,8 @@ class WikimediaClient:
             return SearchResult(query="", route="action", candidates=(), total_hits=0)
 
         gsrlimit = max(1, min(20, limit or self._search_candidates))
-        deadline = time.monotonic() + self._op_deadline_seconds
 
-        async def _action_search() -> SearchResult:
+        async def _action_search(deadline: float) -> SearchResult:
             params = self._base_action_params()
             params.update(
                 {
@@ -505,9 +528,8 @@ class WikimediaClient:
                 read_timeout=READ_TIMEOUT_DEFAULT_SECONDS,
                 deadline=deadline,
             )
-            import json
 
-            data = json.loads(body.decode("utf-8"))
+            data = _load_json(body)
             pages = self._parse_action_pages(data)
             pages.sort(key=lambda p: int(p.get("index", 9999)))
 
@@ -542,8 +564,7 @@ class WikimediaClient:
                 suggestion=searchinfo.get("suggestion"),
             )
 
-        async def _rest_search_fallback() -> SearchResult:
-            import json
+        async def _rest_search_fallback(deadline: float) -> SearchResult:
 
             body, _, _ = await self._request_with_retries(
                 op="search_rest_fallback",
@@ -551,8 +572,9 @@ class WikimediaClient:
                 params={"q": clean_query, "limit": str(gsrlimit)},
                 read_timeout=READ_TIMEOUT_DEFAULT_SECONDS,
                 deadline=deadline,
+                has_token=False,
             )
-            data = json.loads(body.decode("utf-8"))
+            data = _load_json(body)
             raw_pages = data.get("pages") or []
             titles = [sanitize_text(str(p.get("title") or "")) for p in raw_pages if p.get("title")]
             excerpts = {
@@ -570,7 +592,7 @@ class WikimediaClient:
             if not titles:
                 return SearchResult(query=clean_query, route="rest_fallback", candidates=())
 
-            entries = await self._lookup_unlocked(titles, deadline=deadline)
+            entries = await self._lookup_unlocked(titles, deadline=deadline, has_token=False)
             by_title = {e.requested_title: e for e in entries}
             candidates: list[SearchCandidate] = []
             for idx, title in enumerate(titles, start=1):
@@ -636,49 +658,45 @@ class WikimediaClient:
             self._tavily_fallback_wait_seconds if self._tavily_client is not None else None
         )
 
-        async def _execute_search() -> SearchResult:
+        async def _execute_search(deadline: float) -> SearchResult:
             try:
-                return await _action_search()
+                return await _action_search(deadline)
             except WikimediaError as exc:
                 if exc.reason in ("blocked", "too_large", "off_wiki"):
                     raise
                 if time.monotonic() >= deadline:
                     raise
                 logger.warning("wiki_search_action_failed_trying_rest", reason=exc.reason)
-                return await _rest_search_fallback()
+                return await _rest_search_fallback(deadline)
 
         try:
-            result: SearchResult = await self._run_with_limiter(
+            return await self._run_with_limiter(
                 op="search",
                 run_id=run_id,
                 on_waiting=on_waiting,
                 fallback_wait_seconds=fallback_wait,
                 fn=_execute_search,
             )
-            return result
         except SearchFallbackTriggered as trig:
             tavily_result = await _try_tavily(trig.waited_seconds)
             if tavily_result is not None:
                 return tavily_result
             # Tavily unavailable or failed -> continue waiting on Wikimedia limiter
-            result = await self._run_with_limiter(
+            return await self._run_with_limiter(
                 op="search",
                 run_id=run_id,
                 on_waiting=on_waiting,
                 fallback_wait_seconds=None,
                 fn=_execute_search,
             )
-            return result
-        except LimiterWaitTimeoutError as exc:
-            raise WikimediaError("timeout", str(exc)) from exc
 
     async def _lookup_unlocked(
         self,
         titles: list[str],
         *,
         deadline: float,
+        has_token: bool = True,
     ) -> list[LookupEntry]:
-        import json
 
         cleaned = [sanitize_text(t).strip() for t in titles if t.strip()][:50]
         if not cleaned:
@@ -703,8 +721,9 @@ class WikimediaClient:
             params=params,
             read_timeout=READ_TIMEOUT_DEFAULT_SECONDS,
             deadline=deadline,
+            has_token=has_token,
         )
-        data = json.loads(body.decode("utf-8"))
+        data = _load_json(body)
         pages = self._parse_action_pages(data)
         query_obj = data.get("query") or {}
 
@@ -791,19 +810,13 @@ class WikimediaClient:
         on_waiting: Callable[[float], Awaitable[None]] | None = None,
     ) -> list[LookupEntry]:
         """Resolve Wikipedia article titles (redirects, disambiguation, latest rev_id)."""
-        deadline = time.monotonic() + self._op_deadline_seconds
-
-        try:
-            entries: list[LookupEntry] = await self._run_with_limiter(
-                op="lookup",
-                run_id=run_id,
-                on_waiting=on_waiting,
-                fallback_wait_seconds=None,
-                fn=lambda: self._lookup_unlocked(titles, deadline=deadline),
-            )
-            return entries
-        except LimiterWaitTimeoutError as exc:
-            raise WikimediaError("timeout", str(exc)) from exc
+        return await self._run_with_limiter(
+            op="lookup",
+            run_id=run_id,
+            on_waiting=on_waiting,
+            fallback_wait_seconds=None,
+            fn=lambda deadline: self._lookup_unlocked(titles, deadline=deadline),
+        )
 
     async def fetch_article(
         self,
@@ -825,10 +838,9 @@ class WikimediaClient:
                 attempts=0,
             )
 
-        deadline = time.monotonic() + self._op_deadline_seconds
-
-        async def _fetch_textextracts(fallback_reason: str, prior_attempts: int) -> FetchResult:
-            import json
+        async def _fetch_textextracts(
+            fallback_reason: str, prior_attempts: int, deadline: float
+        ) -> FetchResult:
 
             params = self._base_action_params()
             params.update(
@@ -846,8 +858,9 @@ class WikimediaClient:
                 params=params,
                 read_timeout=READ_TIMEOUT_DEFAULT_SECONDS,
                 deadline=deadline,
+                has_token=False,
             )
-            data = json.loads(body.decode("utf-8"))
+            data = _load_json(body)
             pages = self._parse_action_pages(data)
             if not pages or pages[0].get("missing"):
                 raise WikimediaError(
@@ -883,7 +896,7 @@ class WikimediaClient:
                 warnings=(f"parsoid_fallback:{fallback_reason}",),
             )
 
-        async def _do_fetch() -> FetchResult:
+        async def _do_fetch(deadline: float) -> FetchResult:
             url = REST_REVISION_HTML_TMPL.format(rev_id=rev_id)
             try:
                 body, headers, attempts = await self._request_with_retries(
@@ -902,7 +915,7 @@ class WikimediaClient:
                     rev_id=rev_id,
                     reason=exc.reason,
                 )
-                return await _fetch_textextracts(exc.reason, exc.attempts)
+                return await _fetch_textextracts(exc.reason, exc.attempts, deadline)
 
             header_rev_raw = headers.get("content-revision-id")
             header_rev = (
@@ -940,7 +953,7 @@ class WikimediaClient:
                     rev_id=rev_id,
                     reason=exc.reason,
                 )
-                return await _fetch_textextracts(exc.reason, attempts)
+                return await _fetch_textextracts(exc.reason, attempts, deadline)
             except Exception as exc:
                 logger.warning(
                     "wiki_parsoid_parse_exception_trying_textextracts",
@@ -948,7 +961,7 @@ class WikimediaClient:
                     rev_id=rev_id,
                     error_type=type(exc).__name__,
                 )
-                return await _fetch_textextracts("parse_error", attempts)
+                return await _fetch_textextracts("parse_error", attempts, deadline)
 
             return FetchResult(
                 article=article,
@@ -958,14 +971,10 @@ class WikimediaClient:
                 used_fallback=False,
             )
 
-        try:
-            result: FetchResult = await self._run_with_limiter(
-                op="fetch",
-                run_id=run_id,
-                on_waiting=on_waiting,
-                fallback_wait_seconds=None,
-                fn=_do_fetch,
-            )
-            return result
-        except LimiterWaitTimeoutError as exc:
-            raise WikimediaError("timeout", str(exc)) from exc
+        return await self._run_with_limiter(
+            op="fetch",
+            run_id=run_id,
+            on_waiting=on_waiting,
+            fallback_wait_seconds=None,
+            fn=_do_fetch,
+        )

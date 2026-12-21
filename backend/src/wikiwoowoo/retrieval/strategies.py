@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from pgvector import HalfVector
 from psycopg import AsyncConnection
-from psycopg.pq import TransactionStatus
 
 from wikiwoowoo.core.metrics import wk_retrieval_duration_seconds
 from wikiwoowoo.llm.embeddings import EmbeddingClient
@@ -19,6 +18,14 @@ DEFAULT_CANDIDATE_LIMIT = 40
 DEFAULT_HNSW_EF_SEARCH = 64
 R4_EXPAND_TOP_HITS = 4
 R5_RERANK_CANDIDATES = 25
+
+# Any query word may match and ts_rank puts passages with more of them first. The agent sends whole
+# questions; requiring every word (websearch_to_tsquery) found nothing for most of them.
+_ANY_WORD_TSQUERY = """
+    (SELECT regexp_replace(
+                plainto_tsquery('english', %s)::text, ' (&|<[-0-9]+>) ', ' | ', 'g'
+            )::tsquery AS q)
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,21 +63,6 @@ class Retriever(Protocol):
 RerankFn = Callable[[str, list[RetrievedChunk], int], Awaitable[list[RetrievedChunk]]]
 
 
-def compute_rrf(
-    vec_ranked_ids: Sequence[int],
-    fts_ranked_ids: Sequence[int],
-    *,
-    rrf_k: float = RRF_K,
-) -> list[tuple[int, float]]:
-    """Fuse vector and FTS ranked ID lists via Reciprocal Rank Fusion (R3)."""
-    scores: dict[int, float] = {}
-    for rank, cid in enumerate(vec_ranked_ids, start=1):
-        scores[cid] = scores.get(cid, 0.0) + 1.0 / (rrf_k + rank)
-    for rank, cid in enumerate(fts_ranked_ids, start=1):
-        scores[cid] = scores.get(cid, 0.0) + 1.0 / (rrf_k + rank)
-    return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
-
-
 def _row_to_chunk(row: dict[str, Any], *, score: float) -> RetrievedChunk:
     return RetrievedChunk(
         chunk_id=int(row["chunk_id"]),
@@ -95,8 +87,6 @@ async def _prepare_vector_tx(
     *,
     ef_search: int = DEFAULT_HNSW_EF_SEARCH,
 ) -> None:
-    if conn.info.transaction_status == TransactionStatus.IDLE:
-        await conn.execute("SET TRANSACTION READ ONLY")
     await conn.execute(f"SET LOCAL hnsw.ef_search = {int(ef_search)}")
     await conn.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
 
@@ -160,24 +150,22 @@ class FtsRetriever:
             return []
         start = time.monotonic()
         async with conn.transaction():
-            if conn.info.transaction_status == TransactionStatus.IDLE:
-                await conn.execute("SET TRANSACTION READ ONLY")
             cur = await conn.execute(
-                """
+                f"""
                 SELECT c.id AS chunk_id, c.page_id, c.rev_id, c.section_id, c.ordinal,
                        c.context_prefix, c.text, c.token_count,
                        a.title, a.canonical_url, s.path AS section_path,
                        s.anchor, s.anchor_verified,
-                       ts_rank_cd(c.tsv, q) AS score
+                       ts_rank(c.tsv, q) AS score
                 FROM chunks c
                 JOIN articles a ON a.page_id = c.page_id
                 JOIN sections s ON s.id = c.section_id,
-                     websearch_to_tsquery('english', %s) q
+                     {_ANY_WORD_TSQUERY} query
                 WHERE c.tsv @@ q
                   AND c.expires_at > now()
-                ORDER BY score DESC
+                ORDER BY score DESC, c.id
                 LIMIT %s
-                """,
+                """,  # noqa: S608
                 (query, k),
             )
             rows = await cur.fetchall()
@@ -216,9 +204,9 @@ class HybridRrfRetriever:
         async with conn.transaction():
             await _prepare_vector_tx(conn, ef_search=self._ef_search)
             cur = await conn.execute(
-                """
+                f"""
                 WITH vec AS (
-                    SELECT id, row_number() OVER (ORDER BY dist) AS r
+                    SELECT id, row_number() OVER (ORDER BY dist, id) AS r
                     FROM (
                         SELECT id, embedding <=> %s AS dist
                         FROM chunks
@@ -228,13 +216,13 @@ class HybridRrfRetriever:
                     ) v
                 ),
                 fts AS (
-                    SELECT id, row_number() OVER (ORDER BY score DESC) AS r
+                    SELECT id, row_number() OVER (ORDER BY score DESC, id) AS r
                     FROM (
-                        SELECT c.id, ts_rank_cd(c.tsv, q) AS score
-                        FROM chunks c, websearch_to_tsquery('english', %s) q
+                        SELECT c.id, ts_rank(c.tsv, q) AS score
+                        FROM chunks c, {_ANY_WORD_TSQUERY} query
                         WHERE c.tsv @@ q
                           AND c.expires_at > now()
-                        ORDER BY score DESC
+                        ORDER BY score DESC, c.id
                         LIMIT %s
                     ) f
                 ),
@@ -259,7 +247,7 @@ class HybridRrfRetriever:
                 JOIN articles a ON a.page_id = c.page_id
                 JOIN sections s ON s.id = c.section_id
                 ORDER BY f.rrf_score DESC, c.id ASC
-                """,
+                """,  # noqa: S608
                 (qvec, self._candidate_limit, query, self._candidate_limit, self._rrf_k, k),
             )
             rows = await cur.fetchall()

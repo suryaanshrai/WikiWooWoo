@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ class ArticleStatus:
     chunk_count: int | None
     embedding_model: str | None
     extraction_source: str | None
+    lease_lapsed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +66,7 @@ def _row_to_article_status(row: dict[str, Any]) -> ArticleStatus:
         chunk_count=int(row["chunk_count"]) if row.get("chunk_count") is not None else None,
         embedding_model=row.get("embedding_model"),
         extraction_source=row.get("extraction_source"),
+        lease_lapsed=bool(row.get("lease_lapsed")),
     )
 
 
@@ -75,7 +78,8 @@ async def get_article_status(
     cur = await conn.execute(
         """
         SELECT page_id, title, canonical_url, rev_id, status, ingested_at, expires_at,
-               purged_at, last_error, truncated, chunk_count, embedding_model, extraction_source
+               purged_at, last_error, truncated, chunk_count, embedding_model, extraction_source,
+               ingest_lease_expires_at < now() AS lease_lapsed
         FROM articles
         WHERE page_id = %s
         """,
@@ -251,6 +255,8 @@ async def publish_article(
     Verifies ``ingest_owner_run == run_id`` under ``FOR UPDATE`` first; returns ``False``
     if ownership was lost (e.g. lease expired during pause).
     """
+    # Megabytes of HTML: off the event loop, and before the row lock is taken.
+    raw_gz = await asyncio.to_thread(gzip.compress, raw_html, 6) if raw_html is not None else None
     owner_cur = await conn.execute(
         """
         SELECT 1
@@ -324,8 +330,7 @@ async def publish_article(
             ),
         )
 
-    if raw_html is not None:
-        raw_gz = gzip.compress(raw_html, compresslevel=6)
+    if raw_gz is not None and raw_html is not None:
         await conn.execute(
             """
             INSERT INTO article_sources (page_id, rev_id, raw_html_gz, raw_bytes, fetched_at)
@@ -425,12 +430,16 @@ async def purge_expired_batch(
     *,
     batch_size: int = 100,
 ) -> int:
-    """Purge up to ``batch_size`` expired ready articles not used by active runs (D-51)."""
+    """Purge up to ``batch_size`` expired articles not used by active runs (D-51).
+
+    A failed or abandoned re-fetch keeps the old rows and their ``expires_at``, so those count too.
+    """
     vcur = await conn.execute(
         """
         SELECT a.page_id
         FROM articles a
-        WHERE a.status = 'ready'
+        WHERE (a.status IN ('ready', 'failed')
+               OR (a.status = 'ingesting' AND a.ingest_lease_expires_at < now()))
           AND a.expires_at < now()
           AND NOT EXISTS (
               SELECT 1

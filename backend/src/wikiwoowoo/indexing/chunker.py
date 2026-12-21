@@ -170,47 +170,47 @@ def chunk_sections(
         body_hard = max(32, hard_max - sep_tokens)
 
         paragraphs = [p.strip() for p in re.split(r"\n{2,}", clean_text) if p.strip()]
-        units: list[str] = []
+        # (text that joins it to the unit before, unit). A table row or list item stays whole.
+        units: list[tuple[str, str]] = []
         for para in paragraphs:
             if _total_tokens(para) <= target_max:
-                units.append(para)
+                units.append(("\n\n", para))
                 continue
-            sents = split_sentences(para)
-            if not sents:
-                units.extend(_split_oversized_unit(para, body_target))
-                continue
-            for sent in sents:
-                if _total_tokens(sent) <= hard_max:
-                    units.append(sent)
-                else:
-                    units.extend(_split_oversized_unit(sent, body_hard))
+            for line_no, line in enumerate(para.splitlines()):
+                line_sep = "\n" if line_no else "\n\n"
+                if _total_tokens(line) <= target_max:
+                    units.append((line_sep, line))
+                    continue
+                for sent_no, sent in enumerate(split_sentences(line)):
+                    sep = " " if sent_no else line_sep
+                    if _total_tokens(sent) <= hard_max:
+                        units.append((sep, sent))
+                    else:
+                        units.extend((sep, p) for p in _split_oversized_unit(sent, body_hard))
 
         sec_bodies: list[str] = []
-        current_parts: list[str] = []
+        current = ""
 
-        for unit in units:
-            candidate = "\n\n".join([*current_parts, unit]) if current_parts else unit
-            if current_parts and _total_tokens(candidate) > target_max:
-                sec_bodies.append("\n\n".join(current_parts))
-                # Prepend 1-2 sentence in-section overlap if it leaves room for unit.
-                overlap = _select_overlap(
-                    sec_bodies[-1],
-                    max_tokens=min(overlap_max_tokens, max(0, body_target // 3)),
-                )
-                if overlap and _total_tokens(f"{overlap} {unit}") <= hard_max:
-                    current_parts = [overlap, unit]
+        for sep, unit in units:
+            if current and _total_tokens(f"{current}{sep}{unit}") > target_max:
+                sec_bodies.append(current)
+                # Prepend 1-2 sentences (or the whole row above) if it leaves room for unit.
+                overlap_max = min(overlap_max_tokens, max(0, body_target // 3))
+                if sep == "\n":
+                    overlap = current.rsplit("\n", 1)[-1]
+                    if count_tokens(overlap) > overlap_max:
+                        overlap = ""
                 else:
-                    current_parts = [unit]
-            elif not current_parts and _total_tokens(unit) > hard_max:
-                pieces = _split_oversized_unit(unit, body_hard)
-                for p in pieces:
-                    sec_bodies.append(p)
-                current_parts = []
+                    overlap = _select_overlap(current, max_tokens=overlap_max)
+                if overlap and _total_tokens(f"{overlap}{sep}{unit}") <= hard_max:
+                    current = f"{overlap}{sep}{unit}"
+                else:
+                    current = unit
             else:
-                current_parts.append(unit)
+                current = f"{current}{sep}{unit}" if current else unit
 
-        if current_parts:
-            sec_bodies.append("\n\n".join(current_parts))
+        if current:
+            sec_bodies.append(current)
 
         for body in sec_bodies:
             if len(chunks) >= max_chunks:

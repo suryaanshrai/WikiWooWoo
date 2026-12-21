@@ -6,18 +6,21 @@ import hashlib
 import json
 import re
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Literal
 from urllib.parse import quote
 
 from selectolax.lexbor import LexborHTMLParser, LexborNode
 
-EXTRACTOR_VERSION = "1"
+EXTRACTOR_VERSION = "2"
 MAX_ARTICLE_TEXT_CHARS = 200_000
 MAX_TABLE_ROWS = 50
 
+MAX_CELL_SPAN = 100
+
 _DROP_SELECTORS = (
-    "style, link, meta, script, sup.reference, .mw-ref, .mw-empty-elt, .hatnote, "
+    "style, script, noscript, link, meta, sup.reference, .mw-ref, .mw-empty-elt, "
     ".navbox, [role=navigation], .sidebar, .side-box, .metadata, .ambox, .noprint, "
     ".shortdescription, figure, .mw-references-wrap, .gallery, .geo, .mw-editsection"
 )
@@ -37,7 +40,10 @@ _SKIP_HEADINGS = frozenset(
 )
 
 _TEXTEXTRACTS_HEADING_RE = re.compile(r"^(={2,6})\s+(.+?)\s+\1$")
-_WS_RE = re.compile(r"[ \t\r\f\v]+")
+_WS_RE = re.compile(r"\s+")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u2060\ufeff]")
+# Superscripts that are not exponents: ordinals (20th) and bare symbols (Na+).
+_PLAIN_SUP_RE = re.compile(r"[A-Za-z]{2,}\.?|\W+")
 _MULTI_NL_RE = re.compile(r"\n{3,}")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
@@ -92,7 +98,56 @@ def strip_html_tags(text: str) -> str:
 
 
 def _collapse_inline(text: str) -> str:
-    return _WS_RE.sub(" ", sanitize_text(text)).strip()
+    return _WS_RE.sub(" ", _ZERO_WIDTH_RE.sub("", sanitize_text(text))).strip()
+
+
+_BLOCK_TAGS = frozenset(
+    "address article aside blockquote br caption center dd div dl dt h1 h2 h3 h4 h5 h6 hr li "
+    "ol p pre section syntaxhighlight table tbody td tfoot th thead tr ul".split()
+)
+# A block holding none of these is one run of text.
+_STRUCTURE_SELECTOR = (
+    "section, table, ul, ol, pre, syntaxhighlight, p, blockquote, div, h1, h2, h3, h4, h5, h6"
+)
+
+
+def _children(node: LexborNode) -> Iterator[LexborNode]:
+    child = node.child
+    while child is not None:
+        yield child
+        child = child.next
+
+
+def _is_text(node: LexborNode) -> bool:
+    return node.tag is None or node.tag == "-text"
+
+
+def _append_text(node: LexborNode, out: list[str]) -> None:
+    """Append raw text as a browser lays it out: only block elements separate words."""
+    if _is_text(node):
+        out.append(node.text_content or "")
+    elif node.tag == "sup":
+        sup = _node_text(node)
+        out.append(sup if not sup or _PLAIN_SUP_RE.fullmatch(sup) else f"^{sup}")
+    elif node.tag in ("ul", "ol"):
+        items = [_node_text(li) for li in _children(node) if li.tag == "li"]
+        out.append(f" {', '.join(item for item in items if item)} ")
+    else:
+        style = (node.attributes.get("style") or "").replace(" ", "")
+        block = node.tag in _BLOCK_TAGS or "display:block" in style
+        if block:
+            out.append(" ")
+        for child in _children(node):
+            _append_text(child, out)
+        if block:
+            out.append(" ")
+
+
+def _node_text(node: LexborNode) -> str:
+    out: list[str] = []
+    for child in _children(node):
+        _append_text(child, out)
+    return _collapse_inline("".join(out))
 
 
 def build_anchor_url(
@@ -107,112 +162,130 @@ def build_anchor_url(
     return canonical_url
 
 
-def build_permalink(rev_id: int) -> str:
-    """Build Wikipedia permanent revision URL."""
-    return f"https://en.wikipedia.org/w/index.php?oldid={rev_id}"
-
-
-def _extract_table_rows(table: LexborNode, *, is_infobox: bool) -> tuple[str, bool]:
-    """Linearize an infobox or ``table.wikitable`` capped at ``MAX_TABLE_ROWS``."""
-    lines: list[str] = []
-    truncated = False
-
-    caption = table.css_first("caption")
-    if caption is not None:
-        cap_text = _collapse_inline(caption.text(separator=" ", strip=True))
-        if cap_text:
-            lines.append(cap_text)
-
-    trs = table.css("tr")
-    headers: list[str] = []
-    data_rows: list[LexborNode] = []
-
-    if not is_infobox and trs:
-        first_cells = trs[0].css("th, td")
-        if first_cells and all(c.tag == "th" for c in first_cells):
-            headers = [_collapse_inline(c.text(separator=" ", strip=True)) for c in first_cells]
-            data_rows = trs[1:]
-        else:
-            data_rows = trs
-    else:
-        data_rows = trs
-
-    if len(data_rows) > MAX_TABLE_ROWS:
-        data_rows = data_rows[:MAX_TABLE_ROWS]
-        truncated = True
-
-    for tr in data_rows:
-        cells = [_collapse_inline(c.text(separator=" ", strip=True)) for c in tr.css("th, td")]
+def _infobox_text(table: LexborNode) -> str:
+    """Linearize an infobox as ``Label: value`` lines."""
+    lines = [_node_text(caption) for caption in table.css("caption")]
+    for tr in table.css("tr"):
+        # Rows of a table nested in a cell follow as their own ``tr`` matches.
+        cells = [
+            _node_text(c)
+            for c in _children(tr)
+            if c.tag in ("th", "td") and c.css_first("table") is None
+        ]
         cells = [c for c in cells if c]
-        if not cells:
-            continue
-        if is_infobox:
-            if len(cells) >= 2:
-                lines.append(f"{cells[0]}: {' '.join(cells[1:])}")
-            else:
-                lines.append(cells[0])
-        elif headers and len(headers) == len(cells):
-            pairs = [f"{h}: {v}" if h else v for h, v in zip(headers, cells, strict=True)]
-            lines.append("; ".join(pairs))
+        if len(cells) > 1:
+            lines.append(f"{cells[0]}: {' '.join(cells[1:])}")
         else:
-            lines.append("; ".join(cells))
+            lines.extend(cells)
+    return "\n".join(line for line in lines if line)
 
-    return "\n".join(lines), truncated
+
+def _span(cell: LexborNode, attr: str) -> int:
+    raw = (cell.attributes.get(attr) or "").strip()
+    return max(1, min(MAX_CELL_SPAN, int(raw))) if raw.isdecimal() else 1
+
+
+def _wikitable_text(table: LexborNode) -> str:
+    """Linearize a data table as ``Header: value; ...`` lines, capped at ``MAX_TABLE_ROWS``."""
+    lines: list[str] = []
+    trs: list[LexborNode] = []
+    for child in _children(table):
+        if child.tag == "caption":
+            lines.append(_node_text(child))
+        elif child.tag == "tr":
+            trs.append(child)
+        elif child.tag in ("thead", "tbody", "tfoot"):
+            trs.extend(tr for tr in _children(child) if tr.tag == "tr")
+
+    # Leading all-``th`` rows are the header; it may take several rows ("Height" over "m", "ft").
+    cells_by_row = [[c for c in _children(tr) if c.tag in ("th", "td")] for tr in trs]
+    n_header = 0
+    while n_header < len(trs) and all(c.tag == "th" for c in cells_by_row[n_header]):
+        n_header += 1
+    if n_header == len(trs):
+        n_header = 0
+    kept = cells_by_row[: n_header + MAX_TABLE_ROWS]
+
+    headers: dict[int, list[str]] = {}
+    # column -> (rows still covered, first column of the cell, text)
+    open_cells: dict[int, tuple[int, int, str]] = {}
+    for row_no, cells in enumerate(kept):
+        row = {col: (first, text) for col, (_, first, text) in open_cells.items()}
+        open_cells = {c: (n - 1, first, t) for c, (n, first, t) in open_cells.items() if n > 1}
+        col = 0
+        for cell in cells:
+            while col in row:
+                col += 1
+            text = _node_text(cell)
+            rowspan = _span(cell, "rowspan")
+            for c in range(col, col + _span(cell, "colspan")):
+                if c not in row:
+                    row[c] = (col, text)
+                    if rowspan > 1:
+                        open_cells[c] = (rowspan - 1, col, text)
+
+        if row_no < n_header:
+            if len({first for first, _ in row.values()}) == 1 and len(row) > 1:
+                lines.append(row[0][1])  # A title spanning the whole table, not a column name.
+                continue
+            for c, (_, text) in row.items():
+                if text and text not in headers.setdefault(c, []):
+                    headers[c].append(text)
+            continue
+        values = [
+            f"{' '.join(headers[c])}: {text}" if headers.get(c) else text
+            for c, (first, text) in sorted(row.items())
+            if c == first and text
+        ]
+        lines.append("; ".join(values))
+
+    total = len(trs) - n_header
+    if total > MAX_TABLE_ROWS:
+        lines.append(f"(Table shortened: {MAX_TABLE_ROWS} of {total} rows kept.)")
+    return "\n".join(line for line in lines if line)
 
 
 def _render_list(list_node: LexborNode, *, depth: int = 0) -> list[str]:
     """Render ``ul``/``ol`` preserving nested indentation."""
-    ordered = list_node.tag == "ol"
-    indent = "  " * depth
     lines: list[str] = []
-    idx = 1
-    child = list_node.child
-    while child is not None:
-        if child.tag == "li":
-            direct_parts: list[str] = []
-            nested_lines: list[str] = []
-            sub = child.child
-            while sub is not None:
-                if sub.tag in ("ul", "ol"):
-                    nested_lines.extend(_render_list(sub, depth=depth + 1))
-                elif sub.tag is None or sub.tag == "-text":
-                    txt = _collapse_inline(sub.text_content or "")
-                    if txt:
-                        direct_parts.append(txt)
-                else:
-                    txt = _collapse_inline(sub.text(separator=" ", strip=True))
-                    if txt:
-                        direct_parts.append(txt)
-                sub = sub.next
-            bullet = f"{idx}." if ordered else "-"
-            if direct_parts:
-                lines.append(f"{indent}{bullet} {' '.join(direct_parts)}")
-            lines.extend(nested_lines)
-            idx += 1
-        child = child.next
+    items = (child for child in _children(list_node) if child.tag == "li")
+    for idx, item in enumerate(items, start=1):
+        direct: list[str] = []
+        nested_lines: list[str] = []
+        for sub in _children(item):
+            if sub.tag in ("ul", "ol"):
+                nested_lines.extend(_render_list(sub, depth=depth + 1))
+            else:
+                _append_text(sub, direct)
+        text = _collapse_inline("".join(direct))
+        if text:
+            bullet = f"{idx}." if list_node.tag == "ol" else "-"
+            lines.append(f"{'  ' * depth}{bullet} {text}")
+        lines.extend(nested_lines)
     return lines
 
 
-def _collect_section_parts(
-    node: LexborNode,
-    parts: list[str],
-    *,
-    is_root: bool = False,
-) -> bool:
+def _collect_section_parts(node: LexborNode, parts: list[str]) -> bool:
     """Recursively collect direct content of a Parsoid section (skipping nested sections)."""
     has_table = False
-    child = node.child
-    while child is not None:
+    inline: list[str] = []
+
+    def _flush_inline() -> None:
+        text = _collapse_inline("".join(inline))
+        inline.clear()
+        if text:
+            parts.append(text)
+
+    for child in _children(node):
         tag = child.tag
-        if tag is None or tag == "-text":
-            txt = _collapse_inline(child.text_content or "")
-            if txt and not is_root:
-                parts.append(txt)
-            child = child.next
+        if _is_text(child) or (
+            tag not in _BLOCK_TAGS and child.css_first(_STRUCTURE_SELECTOR) is None
+        ):
+            _append_text(child, inline)
             continue
+        _flush_inline()
 
         if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
-            child = child.next
             continue
 
         if tag == "section":
@@ -221,51 +294,27 @@ def _collect_section_parts(
                 sec_id = int(raw_sec_id)
             except ValueError:
                 sec_id = -1
-            if sec_id < 0:
-                # Negative section id = template pseudo-section; fold into parent.
-                if _collect_section_parts(child, parts, is_root=False):
-                    has_table = True
+            # Negative section id = template pseudo-section; fold into parent.
             # Positive section ids are processed separately in document order.
-            child = child.next
-            continue
-
-        if tag == "table":
-            classes = (child.attributes.get("class") or "").split()
-            if "wikitable" in classes:
-                tbl_text, _ = _extract_table_rows(child, is_infobox=False)
+            if sec_id < 0 and _collect_section_parts(child, parts):
+                has_table = True
+        elif tag == "table":
+            # Non-wikitable / infobox tables are already handled or dropped.
+            if "wikitable" in (child.attributes.get("class") or "").split():
+                tbl_text = _wikitable_text(child)
                 if tbl_text:
                     parts.append(tbl_text)
                     has_table = True
-            # Non-wikitable / infobox tables are already handled or dropped.
-            child = child.next
-            continue
-
-        if tag in ("ul", "ol"):
-            items = _render_list(child)
-            if items:
-                parts.append("\n".join(items))
-            child = child.next
-            continue
-
-        if tag in ("pre", "code", "syntaxhighlight"):
-            raw = sanitize_text(child.text(separator="\n", strip=False)).strip("\n")
-            if raw:
-                parts.append(raw)
-            child = child.next
-            continue
-
-        if tag in ("p", "blockquote", "dl"):
-            txt = _collapse_inline(child.text(separator=" ", strip=True))
-            if txt:
-                parts.append(txt)
-            child = child.next
-            continue
-
-        # Generic container (div, span, etc.): recurse so nested tables/lists/pseudo-sections work
-        if _collect_section_parts(child, parts, is_root=False):
+        elif tag in ("ul", "ol"):
+            parts.append("\n".join(_render_list(child)))
+        elif tag in ("pre", "syntaxhighlight"):
+            parts.append(sanitize_text(child.text()).strip("\n"))
+        elif tag == "p" or child.css_first(_STRUCTURE_SELECTOR) is None:
+            parts.append(_node_text(child))
+        elif _collect_section_parts(child, parts):
             has_table = True
-        child = child.next
 
+    _flush_inline()
     return has_table
 
 
@@ -282,7 +331,7 @@ def _replace_math_nodes(tree: LexborHTMLParser) -> None:
             continue
         if isinstance(tex, str) and tex.strip():
             clean_tex = sanitize_text(tex).strip()
-            math_node.replace_with(f" ${clean_tex}$ ")
+            math_node.replace_with(f"${clean_tex}$")
 
 
 def _verify_parsoid_identity(
@@ -381,20 +430,14 @@ def extract_parsoid_html(
 
     _replace_math_nodes(tree)
 
-    hatnotes: list[str] = []
-    for hn in tree.css(".hatnote"):
-        txt = _collapse_inline(hn.text(separator=" ", strip=True))
-        if txt:
-            hatnotes.append(txt)
+    # Before any text is read: infobox cells and hatnotes hold footnote markers and CSS too.
+    for node in tree.css(_DROP_SELECTORS):
+        node.decompose()
 
-    # Extract infoboxes before dropping noise/tables
+    hatnotes = [txt for hn in tree.css(".hatnote") if (txt := _node_text(hn))]
+
     infobox_sections: list[ExtractedSection] = []
-    infobox_nodes = tree.css("table.infobox")
-    infobox_lines: list[str] = []
-    for ib in infobox_nodes:
-        ib_text, _ = _extract_table_rows(ib, is_infobox=True)
-        if ib_text:
-            infobox_lines.append(ib_text)
+    infobox_lines = [txt for ib in tree.css("table.infobox") if (txt := _infobox_text(ib))]
     if infobox_lines:
         infobox_sections.append(
             ExtractedSection(
@@ -408,8 +451,8 @@ def extract_parsoid_html(
             )
         )
 
-    # Drop noise nodes, infoboxes, and non-wikitable layout tables
-    for node in tree.css(_DROP_SELECTORS + ", table.infobox, table:not(.wikitable)"):
+    # Drop hatnotes, infoboxes, and non-wikitable layout tables
+    for node in tree.css(".hatnote, table.infobox, table:not(.wikitable)"):
         node.decompose()
 
     sections: list[ExtractedSection] = []
@@ -436,7 +479,7 @@ def extract_parsoid_html(
         if heading is not None:
             tag = heading.tag or "h2"
             level = int(tag[1])
-            heading_text = _collapse_inline(heading.text(separator=" ", strip=True))
+            heading_text = _node_text(heading)
             anchor = heading.attributes.get("id") or None
         else:
             level = 1
@@ -464,7 +507,7 @@ def extract_parsoid_html(
             sec_path = (title,)
 
         parts: list[str] = []
-        has_table = _collect_section_parts(sec, parts, is_root=True)
+        has_table = _collect_section_parts(sec, parts)
         text = _MULTI_NL_RE.sub("\n\n", "\n\n".join(p for p in parts if p)).strip()
         if not text:
             continue
