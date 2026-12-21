@@ -233,20 +233,27 @@ class MaintenanceLeader:
         return True
 
     async def run_midnight_rollover(self, conn: AsyncConnection[Any]) -> bool:
-        """Clear ``service_flags.spend_capped`` at 00:00 UTC and wake admission."""
+        """Clear ``service_flags.spend_capped`` at 00:00 UTC and wake admission.
+
+        Also runs when a new leader starts, so it must not lift a cap reached today.
+        """
         today = datetime.now(UTC).date()
         if self._last_rollover_day == today:
             return False
-        self._last_rollover_day = today
-        await conn.execute(
-            """
-            INSERT INTO service_flags (key, value, updated_at)
-            VALUES ('spend_capped', 'false'::jsonb, now())
-            ON CONFLICT (key) DO UPDATE SET value = 'false'::jsonb, updated_at = now()
-            """
+        spend = await ledger_repo.check_daily_spend_cap(
+            conn, global_daily_cap_usd=self._settings.GLOBAL_DAILY_SPEND_CAP_USD, day=today
         )
-        wk_spend_capped.set(0)
-        await conn.execute("SELECT pg_notify('wk_queue', 'midnight_rollover')")
+        if not spend.is_capped:
+            await conn.execute(
+                """
+                INSERT INTO service_flags (key, value, updated_at)
+                VALUES ('spend_capped', 'false'::jsonb, now())
+                ON CONFLICT (key) DO UPDATE SET value = 'false'::jsonb, updated_at = now()
+                """
+            )
+            wk_spend_capped.set(0)
+            await conn.execute("SELECT pg_notify('wk_queue', 'midnight_rollover')")
+        self._last_rollover_day = today
         wk_maintenance_job_last_success_timestamp.labels(job="midnight_rollover").set(time.time())
         return True
 

@@ -134,6 +134,35 @@ async def _ensure_and_lock_daily_spend(conn: AsyncConnection[Any], day: date) ->
     return dict(row)
 
 
+async def _reservation_day(conn: AsyncConnection[Any], run_id: UUID, call_key: str) -> date:
+    """UTC day whose ``daily_spend`` row holds this reservation (it may be yesterday's)."""
+    cur = await conn.execute(
+        """
+        SELECT (created_at AT TIME ZONE 'UTC')::date AS day
+        FROM llm_usage
+        WHERE run_id = %s AND call_key = %s
+        """,
+        (run_id, call_key),
+    )
+    row = await cur.fetchone()
+    return row["day"] if row is not None else _utc_today()
+
+
+async def _daily_cap(conn: AsyncConnection[Any], configured: Decimal, day: date) -> Decimal:
+    """The configured cap, or what the operator set for this one day (``spend-cap set``)."""
+    cur = await conn.execute(
+        """
+        SELECT value #>> '{}' AS cap
+        FROM service_flags
+        WHERE key = 'daily_spend_cap_override_usd'
+          AND (updated_at AT TIME ZONE 'UTC')::date = %s
+        """,
+        (day,),
+    )
+    row = await cur.fetchone()
+    return quantize_usd(Decimal(row["cap"]) if row is not None else configured)
+
+
 async def _mark_spend_capped(conn: AsyncConnection[Any], day: date) -> None:
     await conn.execute(
         """
@@ -143,6 +172,8 @@ async def _mark_spend_capped(conn: AsyncConnection[Any], day: date) -> None:
         """,
         (day,),
     )
+    if day != _utc_today():
+        return  # a late settle for a past day must not pause today
     await conn.execute(
         """
         INSERT INTO service_flags (key, value, updated_at)
@@ -466,8 +497,13 @@ async def reserve_llm_cost(
     effective_cap_usd: Decimal | None = None,
     day: date | None = None,
 ) -> CostReservation:
-    """Reserve worst-case USD in ``llm_usage``, ``runs.cost_usd``, and ``daily_spend``."""
-    target_day = _utc_today() if day is None else day
+    """Reserve worst-case USD in ``llm_usage``, ``runs.cost_usd``, and ``daily_spend``.
+
+    A finished row means a resumed run repeats the call. The provider bills it again, so the
+    row is opened again and its cost adds up.
+    """
+    now = datetime.now(UTC)
+    target_day = now.date() if day is None else day
     amount = quantize_usd(reserved_usd)
     run_row = await _lock_run(conn, run_id)
     await _ensure_and_lock_daily_spend(conn, target_day)
@@ -481,7 +517,7 @@ async def reserve_llm_cost(
         (run_id, call_key),
     )
     existing = await cur.fetchone()
-    if existing is not None:
+    if existing is not None and existing["state"] == "reserved":
         return CostReservation(
             run_id=run_id,
             call_key=call_key,
@@ -508,11 +544,16 @@ async def reserve_llm_cost(
     await conn.execute(
         """
         INSERT INTO llm_usage (
-            run_id, call_key, stage, provider, model, fallback_from, state, reserved_usd
+            run_id, call_key, stage, provider, model, fallback_from, state, reserved_usd,
+            created_at
         )
-        VALUES (%s, %s, %s, %s, %s, %s, 'reserved', %s)
+        VALUES (%s, %s, %s, %s, %s, %s, 'reserved', %s, %s)
+        ON CONFLICT (run_id, call_key) DO UPDATE
+            SET state = 'reserved',
+                reserved_usd = EXCLUDED.reserved_usd,
+                created_at = EXCLUDED.created_at
         """,
-        (run_id, call_key, stage, provider, model, fallback_from, amount),
+        (run_id, call_key, stage, provider, model, fallback_from, amount, now),
     )
     await conn.execute(
         "UPDATE runs SET cost_usd = cost_usd + %s WHERE id = %s",
@@ -526,7 +567,7 @@ async def reserve_llm_cost(
         run_id=run_id,
         call_key=call_key,
         reserved_usd=amount,
-        is_replay=False,
+        is_replay=existing is not None,
         state="reserved",
     )
 
@@ -545,9 +586,9 @@ async def settle_llm_cost(
     day: date | None = None,
 ) -> CostSettlement:
     """Settle a reserved ``llm_usage`` call and trip global spend cap if reached."""
-    target_day = _utc_today() if day is None else day
     actual = quantize_usd(actual_usd)
     await _lock_run(conn, run_id)
+    target_day = await _reservation_day(conn, run_id, call_key) if day is None else day
     spend_row = await _ensure_and_lock_daily_spend(conn, target_day)
 
     cur = await conn.execute(
@@ -577,12 +618,12 @@ async def settle_llm_cost(
         """
         UPDATE llm_usage
         SET state = 'settled',
-            cost_usd = %s,
-            input_tokens = %s,
-            cache_read_tokens = %s,
-            cache_write_tokens = %s,
-            output_tokens = %s,
-            reasoning_tokens = %s,
+            cost_usd = COALESCE(cost_usd, 0) + %s,
+            input_tokens = COALESCE(input_tokens, 0) + %s,
+            cache_read_tokens = COALESCE(cache_read_tokens, 0) + %s,
+            cache_write_tokens = COALESCE(cache_write_tokens, 0) + %s,
+            output_tokens = COALESCE(output_tokens, 0) + %s,
+            reasoning_tokens = COALESCE(reasoning_tokens, 0) + %s,
             pricing_version = %s,
             latency_ms = %s,
             trace_id = %s
@@ -621,7 +662,9 @@ async def settle_llm_cost(
     total_daily = _to_dec(updated_spend["spent_usd"]) + _to_dec(updated_spend["reserved_usd"])
 
     capped = False
-    if global_daily_cap_usd is not None and total_daily >= quantize_usd(global_daily_cap_usd):
+    if global_daily_cap_usd is not None and total_daily >= await _daily_cap(
+        conn, global_daily_cap_usd, target_day
+    ):
         await _mark_spend_capped(conn, target_day)
         capped = True
 
@@ -643,8 +686,8 @@ async def abandon_llm_cost(
     day: date | None = None,
 ) -> CostAbandonment:
     """Abandon a reservation: release 100% of ``runs.cost_usd``, retain 50% in ``daily_spend``."""
-    target_day = _utc_today() if day is None else day
     await _lock_run(conn, run_id)
+    target_day = await _reservation_day(conn, run_id, call_key) if day is None else day
     await _ensure_and_lock_daily_spend(conn, target_day)
 
     cur = await conn.execute(
@@ -696,7 +739,9 @@ async def abandon_llm_cost(
     updated_spend = await upd_cur.fetchone()
     assert updated_spend is not None
     total_daily = _to_dec(updated_spend["spent_usd"]) + _to_dec(updated_spend["reserved_usd"])
-    if global_daily_cap_usd is not None and total_daily >= quantize_usd(global_daily_cap_usd):
+    if global_daily_cap_usd is not None and total_daily >= await _daily_cap(
+        conn, global_daily_cap_usd, target_day
+    ):
         await _mark_spend_capped(conn, target_day)
 
     return CostAbandonment(
@@ -717,7 +762,7 @@ async def check_daily_spend_cap(
 ) -> DailySpendStatus:
     """Read current UTC ``daily_spend`` status against ``global_daily_cap_usd``."""
     target_day = _utc_today(now) if day is None else day
-    cap = quantize_usd(global_daily_cap_usd)
+    cap = await _daily_cap(conn, global_daily_cap_usd, target_day)
     cur = await conn.execute(
         "SELECT spent_usd, reserved_usd FROM daily_spend WHERE day = %s",
         (target_day,),
@@ -768,14 +813,21 @@ async def sweep_orphaned_reservations(
     older_than_seconds: int = 60,
     global_daily_cap_usd: Decimal | None = None,
 ) -> int:
-    """Abandon stale ``llm_usage`` reservations older than ``older_than_seconds``."""
+    """Abandon stale ``llm_usage`` reservations older than ``older_than_seconds``.
+
+    Calls of a run's current attempt are left alone: a slow model call is not an orphan. All
+    run rows are locked first, because workers also lock the run before ``daily_spend``.
+    """
     cur = await conn.execute(
         """
-        SELECT run_id, call_key, (created_at AT TIME ZONE 'UTC')::date AS usage_day
-        FROM llm_usage
-        WHERE state = 'reserved'
-          AND created_at < now() - make_interval(secs => %s)
-        ORDER BY created_at ASC
+        SELECT u.run_id, u.call_key
+        FROM llm_usage u
+        JOIN runs r ON r.id = u.run_id
+        WHERE u.state = 'reserved'
+          AND u.created_at < now() - make_interval(secs => %s)
+          AND (r.status <> 'running' OR u.created_at < r.segment_started_at)
+        ORDER BY u.created_at ASC
+        FOR UPDATE OF r SKIP LOCKED
         """,
         (older_than_seconds,),
     )
@@ -787,7 +839,6 @@ async def sweep_orphaned_reservations(
             run_id=row["run_id"],
             call_key=str(row["call_key"]),
             global_daily_cap_usd=global_daily_cap_usd,
-            day=row["usage_day"],
         )
         if not res.already_finalized:
             abandoned_count += 1
