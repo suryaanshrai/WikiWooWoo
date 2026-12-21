@@ -50,6 +50,17 @@ TERMINAL_STATUSES: frozenset[str] = frozenset(
 )
 
 
+# Leaving ``running``: count the active segment and give up the lease.
+_END_SEGMENT_SQL = """phase = NULL,
+            active_ms = active_ms + GREATEST(
+                0,
+                (EXTRACT(EPOCH FROM (now() - COALESCE(segment_started_at, now()))) * 1000)::bigint
+            ),
+            segment_started_at = NULL,
+            lease_owner = NULL,
+            lease_expires_at = NULL"""
+
+
 def _strip_control_chars(text: str) -> str:
     """Remove NUL and ASCII control chars (preserving spaces/tabs/newlines normalized)."""
     return "".join(ch for ch in text if ch in ("\t", "\n", "\r") or (ch >= " " and ch != "\x7f"))
@@ -876,20 +887,13 @@ async def pause_for_clarification(
     now = datetime.now(UTC)
     expires_at = now + ttl
     upd_cur = await conn.execute(
-        """
+        f"""
         UPDATE runs
         SET status = 'awaiting_clarification',
-            phase = NULL,
-            active_ms = active_ms + GREATEST(
-                0,
-                (EXTRACT(EPOCH FROM (now() - COALESCE(segment_started_at, now()))) * 1000)::bigint
-            ),
-            segment_started_at = NULL,
-            lease_owner = NULL,
-            lease_expires_at = NULL
+            {_END_SEGMENT_SQL}
         WHERE id = %s AND status = 'running' AND lease_owner = %s
         RETURNING user_id, chat_id
-        """,
+        """,  # noqa: S608
         (run_id, worker_id),
     )
     row = await upd_cur.fetchone()
@@ -1144,37 +1148,70 @@ async def delete_checkpoint_thread(conn: AsyncConnection[Any], run_id: uuid.UUID
         )
 
 
-async def _commit_cancelled(
+async def _finish_running(
     conn: AsyncConnection[Any],
     *,
     run_id: uuid.UUID,
-    user_id: uuid.UUID,
-    chat_id: uuid.UUID,
-    end_reason: Literal["user_cancelled", "operator_cancelled"],
-    browser_ack_seconds: int = 30,
-    delete_cp: bool = False,
-) -> tuple[uuid.UUID, str]:
-    """Finalize cancellation metadata, notification, and event inside current tx."""
-    if delete_cp:
-        await delete_checkpoint_thread(conn, run_id)
+    status: str,
+    end_reason: str,
+    worker_id: str | None,
+    error: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Move a running run to a terminal status; ``None`` if it is not running or not ours."""
+    cur = await conn.execute(
+        f"""
+        UPDATE runs
+        SET status = %s,
+            end_reason = %s,
+            error = %s,
+            queued_reason = NULL,
+            finished_at = now(),
+            {_END_SEGMENT_SQL}
+        WHERE id = %s AND status = 'running' AND (%s::text IS NULL OR lease_owner = %s)
+        RETURNING user_id, chat_id, question
+        """,  # noqa: S608
+        (
+            status,
+            end_reason,
+            Jsonb(error) if error is not None else None,
+            run_id,
+            worker_id,
+            worker_id,
+        ),
+    )
+    return await cur.fetchone()
 
+
+async def _announce_end(
+    conn: AsyncConnection[Any],
+    *,
+    run_id: uuid.UUID,
+    run: dict[str, Any],
+    status: str,
+    end_reason: str,
+    event_key: str = "run:finished",
+    event_type: str = "run.finished",
+    browser_ack_seconds: int = 30,
+    extra_payload: dict[str, Any] | None = None,
+) -> None:
+    """Everything a terminal run owes in the same tx: notification, event, signals, free slot."""
     notif_id, notif_status = await notif_repo.create_notification_for_terminal_run(
         conn,
         run_id=run_id,
-        user_id=user_id,
-        run_status="cancelled",
+        user_id=run["user_id"],
+        run_status=status,
         end_reason=end_reason,
         browser_ack_seconds=browser_ack_seconds,
     )
-    headline = events_repo.format_terminal_headline("cancelled", end_reason)
-    payload: dict[str, Any] = {"status": "cancelled", "end_reason": end_reason}
+    headline = events_repo.format_terminal_headline(status, end_reason)
+    payload: dict[str, Any] = {"status": status, "end_reason": end_reason, **(extra_payload or {})}
     if notif_status != "skipped":
         payload["notification_id"] = str(notif_id)
     await events_repo.append_event(
         conn,
         run_id,
-        event_key="run:cancelled",
-        event_type="run.cancelled",
+        event_key=event_key,
+        event_type=event_type,
         visibility="headline",
         phase=None,
         headline=headline,
@@ -1182,35 +1219,32 @@ async def _commit_cancelled(
     )
     await events_repo.notify_user_signal(
         conn,
-        user_id,
+        run["user_id"],
         "run.status_changed",
         {
             "run_id": str(run_id),
-            "chat_id": str(chat_id),
-            "status": "cancelled",
+            "chat_id": str(run["chat_id"]),
+            "status": status,
             "phase": None,
             "end_reason": end_reason,
             "headline": headline,
         },
     )
     if notif_status == "pending_browser":
-        q_cur = await conn.execute("SELECT question FROM runs WHERE id = %s", (run_id,))
-        q_row = await q_cur.fetchone()
         await events_repo.notify_user_signal(
             conn,
-            user_id,
+            run["user_id"],
             "notification.due",
             notif_repo.format_notification_payload(
                 notification_id=notif_id,
                 run_id=run_id,
-                chat_id=chat_id,
-                status="cancelled",
+                chat_id=run["chat_id"],
+                status=status,
                 end_reason=end_reason,
-                question=str(q_row["question"]) if q_row else "",
+                question=str(run["question"]),
             ),
         )
     await conn.execute("SELECT pg_notify('wk_queue', %s)", (str(run_id),))
-    return notif_id, notif_status
 
 
 async def cancel_run(
@@ -1225,7 +1259,7 @@ async def cancel_run(
     ctx.require_scope("runs:write")
     cur = await conn.execute(
         """
-        SELECT id, user_id, chat_id, status, end_reason
+        SELECT id, user_id, chat_id, question, status, end_reason
         FROM runs
         WHERE id = %s AND user_id = %s
         FOR UPDATE
@@ -1274,13 +1308,16 @@ async def cancel_run(
             """,
             (run_id, status),
         )
-        await _commit_cancelled(
+        if status == "awaiting_clarification":
+            await delete_checkpoint_thread(conn, run_id)
+        await _announce_end(
             conn,
             run_id=run_id,
-            user_id=row["user_id"],
-            chat_id=row["chat_id"],
+            run=row,
+            status="cancelled",
             end_reason="user_cancelled",
-            delete_cp=(status == "awaiting_clarification"),
+            event_key="run:cancelled",
+            event_type="run.cancelled",
         )
         return {"run_id": run_id, "status": "cancelled", "end_reason": "user_cancelled"}, 200
 
@@ -1306,41 +1343,19 @@ async def finalize_run_cancelled(
     browser_ack_seconds: int = 30,
 ) -> bool:
     """Transition T9: runner or leader moves a running run to ``cancelled``."""
-    where = "id = %s AND status = 'running'"
-    params: list[Any] = [end_reason, run_id]
-    if worker_id is not None:
-        where += " AND lease_owner = %s"
-        params.append(worker_id)
-
-    cur = await conn.execute(
-        f"""
-        UPDATE runs
-        SET status = 'cancelled',
-            end_reason = %s,
-            phase = NULL,
-            queued_reason = NULL,
-            active_ms = active_ms + GREATEST(
-                0,
-                (EXTRACT(EPOCH FROM (now() - COALESCE(segment_started_at, now()))) * 1000)::bigint
-            ),
-            segment_started_at = NULL,
-            lease_owner = NULL,
-            lease_expires_at = NULL,
-            finished_at = now()
-        WHERE {where}
-        RETURNING user_id, chat_id
-        """,  # noqa: S608
-        tuple(params),
+    row = await _finish_running(
+        conn, run_id=run_id, status="cancelled", end_reason=end_reason, worker_id=worker_id
     )
-    row = await cur.fetchone()
     if row is None:
         return False
-    await _commit_cancelled(
+    await _announce_end(
         conn,
         run_id=run_id,
-        user_id=row["user_id"],
-        chat_id=row["chat_id"],
+        run=row,
+        status="cancelled",
         end_reason=end_reason,
+        event_key="run:cancelled",
+        event_type="run.cancelled",
         browser_ack_seconds=browser_ack_seconds,
     )
     return True
@@ -1363,33 +1378,9 @@ async def complete_run(
 ) -> bool:
     """Transition T6: persist validated answer + notification + ``run.finished``."""
     target_status = "completed" if end_reason == "answered" else "completed_with_gaps"
-    where = "id = %s AND status = 'running'"
-    params: list[Any] = [target_status, end_reason, run_id]
-    if worker_id is not None:
-        where += " AND lease_owner = %s"
-        params.append(worker_id)
-
-    cur = await conn.execute(
-        f"""
-        UPDATE runs
-        SET status = %s,
-            end_reason = %s,
-            phase = NULL,
-            queued_reason = NULL,
-            active_ms = active_ms + GREATEST(
-                0,
-                (EXTRACT(EPOCH FROM (now() - COALESCE(segment_started_at, now()))) * 1000)::bigint
-            ),
-            segment_started_at = NULL,
-            lease_owner = NULL,
-            lease_expires_at = NULL,
-            finished_at = now()
-        WHERE {where}
-        RETURNING user_id, chat_id, question
-        """,  # noqa: S608
-        tuple(params),
+    row = await _finish_running(
+        conn, run_id=run_id, status=target_status, end_reason=end_reason, worker_id=worker_id
     )
-    row = await cur.fetchone()
     if row is None:
         return False
 
@@ -1459,15 +1450,6 @@ async def complete_run(
             ),
         )
 
-    notif_id, _ = await notif_repo.create_notification_for_terminal_run(
-        conn,
-        run_id=run_id,
-        user_id=row["user_id"],
-        run_status=target_status,
-        end_reason=end_reason,
-        browser_ack_seconds=browser_ack_seconds,
-    )
-
     await events_repo.append_event(
         conn,
         run_id,
@@ -1478,48 +1460,14 @@ async def complete_run(
         headline="Checking final answer",
         payload=answer_payload,
     )
-    headline = events_repo.format_terminal_headline(target_status, end_reason)
-    await events_repo.append_event(
+    await _announce_end(
         conn,
-        run_id,
-        event_key="run:finished",
-        event_type="run.finished",
-        visibility="headline",
-        phase=None,
-        headline=headline,
-        payload={
-            "status": target_status,
-            "end_reason": end_reason,
-            "notification_id": str(notif_id),
-        },
+        run_id=run_id,
+        run=row,
+        status=target_status,
+        end_reason=end_reason,
+        browser_ack_seconds=browser_ack_seconds,
     )
-    await events_repo.notify_user_signal(
-        conn,
-        row["user_id"],
-        "run.status_changed",
-        {
-            "run_id": str(run_id),
-            "chat_id": str(row["chat_id"]),
-            "status": target_status,
-            "phase": None,
-            "end_reason": end_reason,
-            "headline": headline,
-        },
-    )
-    await events_repo.notify_user_signal(
-        conn,
-        row["user_id"],
-        "notification.due",
-        notif_repo.format_notification_payload(
-            notification_id=notif_id,
-            run_id=run_id,
-            chat_id=row["chat_id"],
-            status=target_status,
-            end_reason=end_reason,
-            question=str(row["question"]),
-        ),
-    )
-    await conn.execute("SELECT pg_notify('wk_queue', %s)", (str(run_id),))
     return True
 
 
@@ -1540,60 +1488,63 @@ async def fail_run(
     browser_ack_seconds: int = 30,
 ) -> bool:
     """Transition T7: move a running run to ``failed`` with notification + event."""
-    where = "id = %s AND status = 'running'"
-    params: list[Any] = [end_reason, Jsonb(error_payload), run_id]
-    if worker_id is not None:
-        where += " AND lease_owner = %s"
-        params.append(worker_id)
+    row = await _finish_running(
+        conn,
+        run_id=run_id,
+        status="failed",
+        end_reason=end_reason,
+        worker_id=worker_id,
+        error=error_payload,
+    )
+    if row is None:
+        return False
+    await _announce_end(
+        conn,
+        run_id=run_id,
+        run=row,
+        status="failed",
+        end_reason=end_reason,
+        browser_ack_seconds=browser_ack_seconds,
+        extra_payload={"error": error_payload},
+    )
+    return True
 
+
+async def _requeue_running(
+    conn: AsyncConnection[Any],
+    *,
+    run_id: uuid.UUID,
+    queued_reason: Literal["resume_drain", "resume_crash"],
+    interrupted_by: Literal["worker_drain", "lease_expired"],
+    worker_id: str | None = None,
+) -> bool:
+    """Transition T5: give an interrupted run back to the queue, keeping its ``queue_ts``."""
     cur = await conn.execute(
         f"""
         UPDATE runs
-        SET status = 'failed',
-            end_reason = %s,
-            error = %s,
-            phase = NULL,
-            queued_reason = NULL,
-            active_ms = active_ms + GREATEST(
-                0,
-                (EXTRACT(EPOCH FROM (now() - COALESCE(segment_started_at, now()))) * 1000)::bigint
-            ),
-            segment_started_at = NULL,
-            lease_owner = NULL,
-            lease_expires_at = NULL,
-            finished_at = now()
-        WHERE {where}
-        RETURNING user_id, chat_id, question
+        SET status = 'queued',
+            queued_reason = %s,
+            {_END_SEGMENT_SQL}
+        WHERE id = %s AND status = 'running' AND (%s::text IS NULL OR lease_owner = %s)
+        RETURNING attempts, user_id, chat_id
         """,  # noqa: S608
-        tuple(params),
+        (queued_reason, run_id, worker_id, worker_id),
     )
     row = await cur.fetchone()
     if row is None:
         return False
 
-    notif_id, _ = await notif_repo.create_notification_for_terminal_run(
-        conn,
-        run_id=run_id,
-        user_id=row["user_id"],
-        run_status="failed",
-        end_reason=end_reason,
-        browser_ack_seconds=browser_ack_seconds,
-    )
-    headline = events_repo.format_terminal_headline("failed", end_reason)
+    attempt = int(row["attempts"])
+    headline = "Resuming after an interruption"
     await events_repo.append_event(
         conn,
         run_id,
-        event_key="run:finished",
-        event_type="run.finished",
-        visibility="headline",
+        event_key=f"run:interrupted:{attempt}",
+        event_type="run.interrupted",
+        visibility="detail",
         phase=None,
         headline=headline,
-        payload={
-            "status": "failed",
-            "end_reason": end_reason,
-            "notification_id": str(notif_id),
-            "error": error_payload,
-        },
+        payload={"reason": interrupted_by, "attempt": attempt},
     )
     await events_repo.notify_user_signal(
         conn,
@@ -1602,24 +1553,10 @@ async def fail_run(
         {
             "run_id": str(run_id),
             "chat_id": str(row["chat_id"]),
-            "status": "failed",
+            "status": "queued",
             "phase": None,
-            "end_reason": end_reason,
             "headline": headline,
         },
-    )
-    await events_repo.notify_user_signal(
-        conn,
-        row["user_id"],
-        "notification.due",
-        notif_repo.format_notification_payload(
-            notification_id=notif_id,
-            run_id=run_id,
-            chat_id=row["chat_id"],
-            status="failed",
-            end_reason=end_reason,
-            question=str(row["question"]),
-        ),
     )
     await conn.execute("SELECT pg_notify('wk_queue', %s)", (str(run_id),))
     return True
@@ -1632,53 +1569,13 @@ async def requeue_run_on_drain(
     worker_id: str,
 ) -> bool:
     """Transition T5b: worker SIGTERM drain returns a running run to ``queued``."""
-    cur = await conn.execute(
-        """
-        UPDATE runs
-        SET status = 'queued',
-            queued_reason = 'resume_drain',
-            phase = NULL,
-            active_ms = active_ms + GREATEST(
-                0,
-                (EXTRACT(EPOCH FROM (now() - COALESCE(segment_started_at, now()))) * 1000)::bigint
-            ),
-            segment_started_at = NULL,
-            lease_owner = NULL,
-            lease_expires_at = NULL
-        WHERE id = %s AND status = 'running' AND lease_owner = %s
-        RETURNING attempts, user_id, chat_id
-        """,
-        (run_id, worker_id),
-    )
-    row = await cur.fetchone()
-    if row is None:
-        return False
-
-    attempt = int(row["attempts"])
-    await events_repo.append_event(
+    return await _requeue_running(
         conn,
-        run_id,
-        event_key=f"run:interrupted:{attempt}",
-        event_type="run.interrupted",
-        visibility="detail",
-        phase=None,
-        headline="Resuming after an interruption",
-        payload={"reason": "worker_drain", "attempt": attempt},
+        run_id=run_id,
+        queued_reason="resume_drain",
+        interrupted_by="worker_drain",
+        worker_id=worker_id,
     )
-    await events_repo.notify_user_signal(
-        conn,
-        row["user_id"],
-        "run.status_changed",
-        {
-            "run_id": str(run_id),
-            "chat_id": str(row["chat_id"]),
-            "status": "queued",
-            "phase": None,
-            "headline": "Resuming after an interruption",
-        },
-    )
-    await conn.execute("SELECT pg_notify('wk_queue', %s)", (str(run_id),))
-    return True
 
 
 async def sweep_expired_leases(
@@ -1690,7 +1587,7 @@ async def sweep_expired_leases(
     """Leader 10s sweep: T5a requeue, T9 pending cancel, or T7 crash_loop."""
     cur = await conn.execute(
         """
-        SELECT id, user_id, chat_id, attempts, cancel_requested_at
+        SELECT id, attempts, cancel_requested_at
         FROM runs
         WHERE status = 'running' AND lease_expires_at < now()
         ORDER BY lease_expires_at ASC
@@ -1723,49 +1620,9 @@ async def sweep_expired_leases(
                 browser_ack_seconds=browser_ack_seconds,
             ):
                 counts["crash_loop"] += 1
-        else:
-            await conn.execute(
-                """
-                UPDATE runs
-                SET status = 'queued',
-                    queued_reason = 'resume_crash',
-                    phase = NULL,
-                    active_ms = active_ms + GREATEST(
-                        0,
-                        (EXTRACT(EPOCH FROM (
-                            now() - COALESCE(segment_started_at, now())
-                        )) * 1000)::bigint
-                    ),
-                    segment_started_at = NULL,
-                    lease_owner = NULL,
-                    lease_expires_at = NULL
-                WHERE id = %s AND status = 'running'
-                """,
-                (run_id,),
-            )
-            await events_repo.append_event(
-                conn,
-                run_id,
-                event_key=f"run:interrupted:{attempts}",
-                event_type="run.interrupted",
-                visibility="detail",
-                phase=None,
-                headline="Resuming after an interruption",
-                payload={"reason": "lease_expired", "attempt": attempts},
-            )
-            await events_repo.notify_user_signal(
-                conn,
-                row["user_id"],
-                "run.status_changed",
-                {
-                    "run_id": str(run_id),
-                    "chat_id": str(row["chat_id"]),
-                    "status": "queued",
-                    "phase": None,
-                    "headline": "Resuming after an interruption",
-                },
-            )
-            await conn.execute("SELECT pg_notify('wk_queue', %s)", (str(run_id),))
+        elif await _requeue_running(
+            conn, run_id=run_id, queued_reason="resume_crash", interrupted_by="lease_expired"
+        ):
             counts["requeued"] += 1
     return counts
 
@@ -1904,57 +1761,19 @@ async def sweep_expired_clarifications(
         else:
             await delete_checkpoint_thread(conn, run_id)
 
-        notif_id, _ = await notif_repo.create_notification_for_terminal_run(
+        await _announce_end(
             conn,
             run_id=run_id,
-            user_id=row["user_id"],
-            run_status="cancelled",
+            run=row,
+            status="cancelled",
             end_reason="inactivity_timeout",
-            browser_ack_seconds=browser_ack_seconds,
-        )
-        headline = events_repo.format_terminal_headline("cancelled", "inactivity_timeout")
-        expired_at = datetime.now(UTC)
-        await events_repo.append_event(
-            conn,
-            run_id,
             event_key="run:expired",
             event_type="run.expired",
-            visibility="headline",
-            phase=None,
-            headline=headline,
-            payload={
-                "status": "cancelled",
-                "end_reason": "inactivity_timeout",
-                "notification_id": str(notif_id),
+            browser_ack_seconds=browser_ack_seconds,
+            extra_payload={
                 "requested_at": row["requested_at"].isoformat(),
-                "expired_at": expired_at.isoformat(),
+                "expired_at": datetime.now(UTC).isoformat(),
             },
-        )
-        await events_repo.notify_user_signal(
-            conn,
-            row["user_id"],
-            "run.status_changed",
-            {
-                "run_id": str(run_id),
-                "chat_id": str(row["chat_id"]),
-                "status": "cancelled",
-                "phase": None,
-                "end_reason": "inactivity_timeout",
-                "headline": headline,
-            },
-        )
-        await events_repo.notify_user_signal(
-            conn,
-            row["user_id"],
-            "notification.due",
-            notif_repo.format_notification_payload(
-                notification_id=notif_id,
-                run_id=run_id,
-                chat_id=row["chat_id"],
-                status="cancelled",
-                end_reason="inactivity_timeout",
-                question=str(row["question"]),
-            ),
         )
         expired_count += 1
     return expired_count
