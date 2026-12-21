@@ -84,7 +84,9 @@ class _FakeWikimedia:
         lookup_entries: list[LookupEntry] | None = None,
         articles: dict[int, ExtractedArticle] | None = None,
         fail_page_ids: set[int] | None = None,
+        results: dict[str, list[SearchCandidate]] | None = None,
     ) -> None:
+        self._results = results or {}  # per query; other queries find search_candidates
         self.search_calls: list[str] = []
         self.lookup_calls: list[list[str]] = []
         self.fetch_calls: list[int] = []
@@ -95,11 +97,9 @@ class _FakeWikimedia:
 
     async def search(self, query: str, **_kwargs: Any) -> SearchResult:
         self.search_calls.append(query)
+        found = self._results.get(query, self._candidates)
         return SearchResult(
-            query=query,
-            route="action",
-            candidates=tuple(self._candidates),
-            total_hits=len(self._candidates),
+            query=query, route="action", candidates=tuple(found), total_hits=len(found)
         )
 
     async def lookup_titles(self, titles: list[str], **_kwargs: Any) -> list[LookupEntry]:
@@ -1892,7 +1892,8 @@ async def test_failed_search_is_a_headline(m5_env: dict[str, Any]) -> None:
     assert detail["status"] == "completed_with_gaps"
     events = await _events(m5_env, detail["run_id"])
     assert [e["headline"] for e in events if e["event_type"] == "search.failed"] == [
-        "Wikipedia search failed for 'first query'"
+        "Wikipedia search failed for 'first query'",
+        "Wikipedia search failed for 'Go'",  # nothing found, so it looked once more
     ]
 
 
@@ -1922,3 +1923,275 @@ async def test_error_inside_the_graph_does_not_restart_a_resumed_run(
     with pytest.raises(ValueError, match="a bug"):
         await runner(_exec_ctx(m5_env, row))
     assert len(script.prompts["analyze"]) == 1
+
+
+_K2 = _page(11, "K2", "K2 is 8,611 metres tall.")
+_EVEREST = _page(12, "Mount Everest", "Mount Everest is 8,849 metres tall.")
+_HEIGHTS = "How tall are K2 and Mount Everest?"
+_EVEREST_GAP = {
+    "sub_question_id": "",
+    "kind": "no_evidence",
+    "detail": "Mount Everest: the passages do not give its height.",
+}
+_HALF_ANSWER = _answer(("K2 is 8,611 metres tall.", "E1"), gaps=[_EVEREST_GAP])
+_FULL_ANSWER = _answer(
+    ("K2 is 8,611 metres tall.", "E1"), ("Mount Everest is 8,849 metres tall.", "E2")
+)
+
+
+def _heights_wiki(**over: Any) -> _FakeWikimedia:
+    """The first search finds K2 only; searching for "Mount Everest" finds Everest too."""
+    return _FakeWikimedia(
+        **(
+            {
+                "search_candidates": [_K2[0]],
+                "results": {"Mount Everest": [_K2[0], _EVEREST[0]]},
+                "articles": {11: _K2[2], 12: _EVEREST[2]},
+            }
+            | over
+        )
+    )
+
+
+async def test_fast_mode_looks_for_another_article_when_the_draft_misses_a_part(
+    m5_env: dict[str, Any],
+) -> None:
+    wiki = _heights_wiki()
+    script = _Script(analyze=_analysis(), write=[_HALF_ANSWER, _FULL_ANSWER])
+    detail = await _run(m5_env, wiki, script, question=_HEIGHTS, mode="fast")
+    assert wiki.search_calls == ["first query", "Mount Everest"]
+    assert wiki.fetch_calls == [11, 12]
+    assert "8,849 metres" not in script.prompts["write"][0]
+    assert "8,849 metres" in script.prompts["write"][1]
+    assert detail["status"] == "completed"
+    assert detail["answer"]["gaps"] == []
+
+
+async def test_fast_mode_does_no_extra_work_when_the_first_draft_is_complete(
+    m5_env: dict[str, Any],
+) -> None:
+    wiki = _heights_wiki()
+    script = _Script(analyze=_analysis(), write=_answer(("K2 is 8,611 metres tall.", "E1")))
+    await _run(m5_env, wiki, script, question="How tall is K2?", mode="fast")
+    assert wiki.search_calls == ["first query"]
+    assert {stage: len(p) for stage, p in script.prompts.items()} == {"analyze": 1, "write": 1}
+
+
+async def test_fast_mode_searches_again_when_nothing_was_found(m5_env: dict[str, Any]) -> None:
+    wiki = _heights_wiki(search_candidates=[])
+    script = _Script(
+        analyze=_analysis(),
+        write=[
+            _answer(gaps=[_EVEREST_GAP]),
+            _answer(("Mount Everest is 8,849 metres tall.", "E2")),
+        ],
+    )
+    await _run(m5_env, wiki, script, question="How tall is Mount Everest?", mode="fast")
+    assert wiki.search_calls == ["first query", "Mount Everest"]
+    assert 12 in wiki.fetch_calls
+
+
+async def test_fast_mode_has_one_extra_round_at_most(m5_env: dict[str, Any]) -> None:
+    others = [_page(13, "Lhotse", "Lhotse is tall."), _page(14, "Makalu", "Makalu is tall.")]
+    wiki = _heights_wiki(
+        results={"Mount Everest": [_EVEREST[0], *(p[0] for p in others)]},
+        articles={11: _K2[2], 12: _EVEREST[2], 13: others[0][2], 14: others[1][2]},
+    )
+    script = _Script(
+        analyze=_analysis(),
+        write=_HALF_ANSWER,
+        pick_articles=[{"page_ids": [12], "reason": ""}, {"page_ids": [13], "reason": ""}],
+    )
+    detail = await _run(m5_env, wiki, script, question=_HEIGHTS, mode="fast")
+    assert wiki.fetch_calls == [11, 12]
+    assert detail["budget"]["searches_used"] == 2
+    assert len(script.prompts["write"]) == 2
+    assert detail["status"] == "completed_with_gaps"
+
+
+async def test_extra_round_never_picks_an_article_that_failed(m5_env: dict[str, Any]) -> None:
+    summits = _page(13, "Eight-thousander", "Mount Everest is the tallest at 8,849 metres.")
+    wiki = _heights_wiki(
+        search_candidates=[_K2[0], _EVEREST[0]],
+        results={"Mount Everest": [_EVEREST[0], summits[0]]},
+        articles={11: _K2[2], 13: summits[2]},
+        fail_page_ids={12},
+    )
+    script = _Script(analyze=_analysis(), write=[_HALF_ANSWER, _FULL_ANSWER])
+    await _run(m5_env, wiki, script, question=_HEIGHTS, mode="fast")
+    assert sorted(wiki.fetch_calls) == [11, 12, 13]
+
+
+@pytest.mark.parametrize("problem", [{"results": {}}, {"fail_page_ids": {12}}])
+async def test_first_draft_is_kept_when_the_extra_round_reads_nothing_new(
+    m5_env: dict[str, Any], problem: dict[str, Any]
+) -> None:
+    wiki = _heights_wiki(**problem)
+    script = _Script(analyze=_analysis(), write=[_HALF_ANSWER, ValueError("must not write again")])
+    detail = await _run(m5_env, wiki, script, question=_HEIGHTS, mode="fast")
+    assert len(wiki.search_calls) == 2
+    assert detail["status"] == "completed_with_gaps"
+    assert len(detail["answer"]["citations"]) == 1
+
+
+async def test_extra_round_reads_nothing_when_no_candidate_fits(m5_env: dict[str, Any]) -> None:
+    films = [_page(30 + i, f"K2 film {i}", f"K2 film {i} is a movie.") for i in range(4)]
+    wiki = _heights_wiki(results={"Mount Everest": [f[0] for f in films]})
+    script = _Script(
+        analyze=_analysis(), write=_HALF_ANSWER, pick_articles={"page_ids": [], "reason": "none"}
+    )
+    await _run(m5_env, wiki, script, question=_HEIGHTS, mode="fast")
+    assert wiki.fetch_calls == [11]
+    assert "Mount Everest: the passages do not" in script.prompts["pick_articles"][0]
+
+
+async def test_no_extra_round_without_fetches_left(m5_env: dict[str, Any]) -> None:
+    pages = [_K2, _page(21, "K1", "K1 is a mountain."), _page(22, "K3", "K3 is a mountain.")]
+    wiki = _heights_wiki(
+        search_candidates=[p[0] for p in pages],
+        articles={p[0].page_id: p[2] for p in pages},
+    )
+    script = _Script(analyze=_analysis(), write=_HALF_ANSWER)
+    await _run(m5_env, wiki, script, question=_HEIGHTS, mode="fast")
+    assert wiki.search_calls == ["first query"]
+
+
+async def test_crash_in_the_extra_round_does_not_repeat_its_searches_or_fetches(
+    m5_env: dict[str, Any],
+) -> None:
+    wiki = _heights_wiki()
+    script = _Script(
+        analyze=_analysis(), write=[_HALF_ANSWER, ValueError("worker died"), _FULL_ANSWER]
+    )
+    runner = _make_runner(
+        m5_env,
+        wiki=wiki,
+        gateway=_FakeGateway(script),
+        settings=_make_settings(FAST_LIGHT_JUDGE_ENABLED=False),
+    )
+    row = await _submit_and_admit(
+        m5_env["app_pool"], m5_env["ctx"], question=_HEIGHTS, mode="fast", interactive=False
+    )
+    with pytest.raises(ValueError, match="worker died"):
+        await runner(_exec_ctx(m5_env, row))
+    async with m5_env["app_pool"].connection() as conn:
+        await runs_repo.requeue_run_on_drain(conn, run_id=row["id"], worker_id="w-test")
+        again = await runs_repo.admit_next_run(conn, worker_id="w-test")
+        await conn.commit()
+    assert again is not None
+    await runner(_exec_ctx(m5_env, again))
+    detail = await _detail(m5_env, row["id"])
+    assert detail["status"] == "completed"
+    assert wiki.search_calls == ["first query", "Mount Everest"]
+    assert wiki.fetch_calls == [11, 12]
+    assert (detail["budget"]["searches_used"], detail["budget"]["fetches_used"]) == (2, 2)
+
+
+async def test_dropped_claims_of_a_replaced_draft_do_not_count(m5_env: dict[str, Any]) -> None:
+    first = _answer(
+        ("K2 is 8,611 metres tall.", "E1"),
+        ("K2 is tall.", "E1"),
+        ("K2 is high.", "E1"),
+        ("K2 was climbed in 1954.", ""),
+        gaps=[_EVEREST_GAP],
+    )
+    script = _Script(analyze=_analysis(), write=[first, _FULL_ANSWER])
+    detail = await _run(m5_env, _heights_wiki(), script, question=_HEIGHTS, mode="fast")
+    assert detail["status"] == "completed"
+
+
+async def test_uncited_fact_is_dropped_even_if_the_writer_calls_it_immaterial(
+    m5_env: dict[str, Any],
+) -> None:
+    answer = _answer(("Go was designed at Google.", "E1"), ("Go was released in 1995.", ""))
+    answer["sections"][0]["claims"][1]["material"] = False
+    answer["summary"] = "Go was designed at Google. It was released in 1995."
+    script = _Script(analyze=_analysis(), write=answer)
+    detail = await _run(m5_env, _go_wiki(), script, question="Who designed Go?", mode="fast")
+    texts = [c["text"] for s in detail["answer"]["sections"] for c in s["claims"]]
+    assert texts == ["Go was designed at Google."]
+    assert detail["answer"]["summary"] == "Go was designed at Google."
+
+
+async def test_unexpected_search_error_is_settled_and_the_run_goes_on(
+    m5_env: dict[str, Any],
+) -> None:
+    wiki = _go_wiki()
+
+    async def broken_search(_query: str, **_kwargs: Any) -> SearchResult:
+        raise RuntimeError("bug in the client")
+
+    wiki.search = broken_search  # type: ignore[method-assign, assignment]
+    script = _Script(analyze=_analysis(), write=_answer())
+    detail = await _run(m5_env, wiki, script, question="Who designed Go?", mode="fast")
+    assert detail["status"] == "completed_with_gaps"
+    async with m5_env["app_pool"].connection() as conn:
+        cur = await conn.execute(
+            "SELECT DISTINCT state FROM budget_ledger WHERE run_id = %s AND kind = 'search'",
+            (detail["run_id"],),
+        )
+        assert [r["state"] for r in await cur.fetchall()] == ["failed"]
+
+
+class _WatchedBackend(_DeterministicBackend):
+    """Notes how many pooled connections are in use during a query embedding."""
+
+    def __init__(self, pool: Any, *, broken: bool = False) -> None:
+        super().__init__()
+        self._pool = pool
+        self._broken = broken
+        self.connections_in_use: list[int] = []
+
+    async def aembed_query(self, text: str, *_args: Any, **_kwargs: Any) -> list[float]:
+        stats = self._pool.get_stats()
+        self.connections_in_use.append(stats["pool_size"] - stats["pool_available"])
+        if self._broken:
+            raise ConnectionError("embedding provider down")
+        return self._vec(text)
+
+
+@pytest.mark.parametrize("broken", [False, True])
+async def test_query_embedding_holds_no_connection_and_may_fail(
+    m5_env: dict[str, Any], broken: bool
+) -> None:
+    script = _Script(analyze=_analysis(), write=_answer(("Go was designed at Google.", "E1")))
+    runner = _make_runner(
+        m5_env,
+        wiki=_go_wiki(),
+        gateway=_FakeGateway(script),
+        settings=_make_settings(FAST_LIGHT_JUDGE_ENABLED=False),
+    )
+    backend = _WatchedBackend(m5_env["app_pool"], broken=broken)
+    runner._deps.embeddings._backend = backend
+    row = await _submit_and_admit(
+        m5_env["app_pool"], m5_env["ctx"], question="Who designed Go?", mode="fast"
+    )
+    await runner(_exec_ctx(m5_env, row))
+    assert backend.connections_in_use == [0]
+    detail = await _detail(m5_env, row["id"])
+    assert detail["status"] == "completed"
+    assert len(detail["answer"]["citations"]) == 1
+
+
+async def test_waiting_for_another_run_reading_the_article_is_shown(
+    m5_env: dict[str, Any],
+) -> None:
+    deps = _make_runner(m5_env, wiki=_go_wiki(), gateway=_FakeGateway(_Script()))._deps
+    row = await _submit_and_admit(
+        m5_env["app_pool"], m5_env["ctx"], question="Who designed Go?", mode="fast"
+    )
+
+    class _BusyArticle:
+        async def ensure_article(self, *, on_waiting: Any = None, **_kwargs: Any) -> Any:
+            await on_waiting(501)
+            raise RuntimeError("the rest does not matter here")
+
+    deps.ingestion = _BusyArticle()  # type: ignore[assignment]
+    candidate = {"page_id": 501, "title": "Go", "latest_rev_id": 501, "url": "u"}
+    await exec_fetch_article(
+        deps, run_id=row["id"], page_id=501, title=None, candidates=[candidate]
+    )
+    waiting = [e for e in await _events(m5_env, row["id"]) if e["event_type"] == "article.waiting"]
+    assert [(e["visibility"], e["headline"]) for e in waiting] == [
+        ("detail", "Another research run is reading 'Go'")
+    ]

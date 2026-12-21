@@ -16,11 +16,11 @@ from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.db.repos import events as events_repo
 from wikiwoowoo.db.repos import ledger as ledger_repo
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
-from wikiwoowoo.llm.embeddings import EmbeddingClient
+from wikiwoowoo.llm.embeddings import EmbeddingClient, EmbeddingError
 from wikiwoowoo.llm.gateway import ModelGateway
 from wikiwoowoo.llm.tracing import LangfuseTracer
 from wikiwoowoo.retrieval.snapshots import EvidenceItem, EvidenceSnapshotter, load_run_evidence
-from wikiwoowoo.retrieval.strategies import Retriever
+from wikiwoowoo.retrieval.strategies import FtsRetriever, Retriever
 from wikiwoowoo.sources.wikimedia import WikimediaClient, WikimediaError
 
 logger = get_logger(__name__)
@@ -358,7 +358,9 @@ async def exec_search_wikipedia(
         )
         snap = await emit_budget_updated(deps, run_id, suffix=f"search:{unit_key}")
         return "succeeded", cand_dicts, snap
-    except WikimediaError as exc:
+    except Exception as exc:
+        reason = exc.reason if isinstance(exc, WikimediaError) else "internal_error"
+        logger.warning("search_failed", run_id=str(run_id), error_type=type(exc).__name__)
         async with deps.pool.connection() as conn:
             async with conn.transaction():
                 await ledger_repo.settle_search(
@@ -367,7 +369,7 @@ async def exec_search_wikipedia(
                     unit_key=unit_key,
                     succeeded=False,
                     result={"query": clean_query, "candidates": []},
-                    reason=exc.reason,
+                    reason=reason,
                 )
         await emit_run_event(
             deps,
@@ -377,7 +379,7 @@ async def exec_search_wikipedia(
             visibility="headline",
             phase="searching",
             headline=f"Wikipedia search failed for '{clean_query[:60]}'",
-            payload={"unit_key": unit_key, "query": clean_query, "reason": exc.reason},
+            payload={"unit_key": unit_key, "query": clean_query, "reason": reason},
         )
         snap = await emit_budget_updated(deps, run_id, suffix=f"search:{unit_key}:fail")
         return "failed", [], snap
@@ -637,6 +639,18 @@ async def exec_fetch_article(
                         result={"page_id": pid, "title": resolved_title},
                     )
 
+        async def _on_waiting(_page_id: int) -> None:
+            await emit_run_event(
+                deps,
+                run_id,
+                event_key=f"article:{pid}:wait",
+                event_type="article.waiting",
+                visibility="detail",
+                phase="reading",
+                headline=f"Another research run is reading '{resolved_title[:60]}'",
+                payload={"page_id": pid, "title": resolved_title},
+            )
+
         outcome = await deps.ingestion.ensure_article(
             run_id=run_id,
             page_id=pid,
@@ -646,6 +660,7 @@ async def exec_fetch_article(
             length_bytes=int(length_bytes) if length_bytes is not None else None,
             reserve_fetch=_reserve_fetch,
             settle_fetch=_settle_fetch,
+            on_waiting=_on_waiting,
         )
 
         outline: list[str] = []
@@ -717,7 +732,6 @@ async def exec_retrieve_passages(
     query: str,
     mode: str,
     k: int = 8,
-    page_ids: list[int] | None = None,
     call_idx: int = 1,
 ) -> list[EvidenceItem]:
     """Retrieve passages over unexpired collection and snapshot into ``run_evidence``."""
@@ -729,10 +743,16 @@ async def exec_retrieve_passages(
     snapshotter = deps.snapshotter or EvidenceSnapshotter()
 
     await set_run_phase(deps, run_id, "retrieving")
+    vector: list[float] | None = None
+    try:
+        vector = await deps.embeddings.embed_query(clean_query, run_id=run_id)
+    except EmbeddingError:
+        logger.warning("retrieval_uses_full_text_only", run_id=str(run_id))
+        retriever = FtsRetriever()
     async with deps.pool.connection() as conn:
         async with conn.transaction():
             await conn.execute("SET TRANSACTION READ ONLY")
-            chunks = await retriever.retrieve(conn, clean_query, clamped_k, boost_page_ids=page_ids)
+            chunks = await retriever.retrieve(conn, clean_query, clamped_k, vector)
 
     items: list[EvidenceItem] = []
     if chunks:

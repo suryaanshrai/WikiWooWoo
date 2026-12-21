@@ -1,6 +1,7 @@
 """LangGraph agent package for fast and detailed Wikipedia research (M5)."""
 
-from wikiwoowoo.agent.graphs import build_detailed_graph, build_fast_graph
+from wikiwoowoo.agent.detailed_graph import build_detailed_graph
+from wikiwoowoo.agent.fast_graph import build_fast_graph
 from wikiwoowoo.agent.runner import AgentRunner, build_default_agent_runner
 from wikiwoowoo.agent.state import FLOW_VERSION, ResearchState
 from wikiwoowoo.agent.tools import AgentDeps

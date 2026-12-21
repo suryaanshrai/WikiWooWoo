@@ -6,13 +6,8 @@ import uuid
 
 import pytest
 
-from wikiwoowoo.agent.graphs import (
-    _assume_meaning,
-    _evaluate_ambiguity,
-    _is_llm_node_retryable,
-    _merge_candidates_dedupe,
-    _resolve_interpretation,
-)
+from wikiwoowoo.agent.ambiguity import assume_meaning, evaluate_ambiguity, resolve_interpretation
+from wikiwoowoo.agent.candidates import new_candidates
 from wikiwoowoo.agent.prompts import (
     UNTRUSTED_DATA_CLAUSE,
     build_analyze_messages,
@@ -40,6 +35,7 @@ from wikiwoowoo.agent.schemas import (
     PickArticlesOutput,
     SectionDraft,
 )
+from wikiwoowoo.agent.shared_nodes import is_llm_node_retryable
 from wikiwoowoo.agent.state import merge_unique_str
 from wikiwoowoo.agent.tools import (
     is_candidate_allowed,
@@ -478,7 +474,7 @@ def test_sec3_allowlist_and_input_validation() -> None:
 
 def test_ambiguity_helpers_and_retry_predicate() -> None:
     # Context resolves -> not ambiguous
-    is_amb, _ = _evaluate_ambiguity(
+    is_amb, _ = evaluate_ambiguity(
         True,
         [
             {"option_id": "a", "label": "Mercury (planet)", "likelihood": 0.5},
@@ -488,7 +484,7 @@ def test_ambiguity_helpers_and_retry_predicate() -> None:
     assert not is_amb
 
     # Two options >= 0.20 and !context -> ambiguous
-    is_amb, ranked = _evaluate_ambiguity(
+    is_amb, ranked = evaluate_ambiguity(
         False,
         [
             {"option_id": "a", "label": "Mercury (planet)", "likelihood": 0.45},
@@ -500,7 +496,7 @@ def test_ambiguity_helpers_and_retry_predicate() -> None:
     assert len(ranked) == 2
 
     # FR-8 clear winner
-    winner = _assume_meaning(
+    winner = assume_meaning(
         [
             {"label": "Apple Inc.", "page_id": 1, "likelihood": 0.75},
             {"label": "Apple (fruit)", "page_id": 2, "likelihood": 0.20},
@@ -514,25 +510,25 @@ def test_ambiguity_helpers_and_retry_predicate() -> None:
     }
 
     # FR-8 dual top-2
-    both = _assume_meaning(ranked)
+    both = assume_meaning(ranked)
     assert both["non_interactive_dual"] is True
     assert both["interpretation"] == "Mercury (planet) / Mercury (element)"
     assert "top two" in both["assumptions"][0].lower()
 
-    assert _resolve_interpretation({"option_id": "b"}, ranked) == "Mercury (element)"
-    assert _resolve_interpretation({"free_text": "Freddie Mercury"}, ranked) == "Freddie Mercury"
-    assert _resolve_interpretation({}, ranked) == "Mercury (planet)"
+    assert resolve_interpretation({"option_id": "b"}, ranked) == "Mercury (element)"
+    assert resolve_interpretation({"free_text": "Freddie Mercury"}, ranked) == "Freddie Mercury"
+    assert resolve_interpretation({}, ranked) == "Mercury (planet)"
 
-    merged = _merge_candidates_dedupe(
+    merged = new_candidates(
         [{"page_id": 1, "title": "A"}],
         [{"page_id": 1, "title": "A"}, {"page_id": 2, "title": "B"}],
     )
     assert [m["page_id"] for m in merged] == [2]
     assert merge_unique_str(["E1", "E2"], ["E2", "E3"]) == ["E1", "E2", "E3"]
 
-    assert _is_llm_node_retryable(TimeoutError("t")) is True
-    assert _is_llm_node_retryable(ConnectionError("c")) is True
-    assert _is_llm_node_retryable(CostReserveReachedError("cap")) is False
-    assert _is_llm_node_retryable(ProviderUnavailableError("down")) is False
-    assert _is_llm_node_retryable(InvalidModelOutputError("bad")) is False
-    assert _is_llm_node_retryable(ValueError("bad")) is False
+    assert is_llm_node_retryable(TimeoutError("t")) is True
+    assert is_llm_node_retryable(ConnectionError("c")) is True
+    assert is_llm_node_retryable(CostReserveReachedError("cap")) is False
+    assert is_llm_node_retryable(ProviderUnavailableError("down")) is False
+    assert is_llm_node_retryable(InvalidModelOutputError("bad")) is False
+    assert is_llm_node_retryable(ValueError("bad")) is False

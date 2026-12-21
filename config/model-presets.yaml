@@ -78,15 +78,6 @@ presets:
           - "anthropic:claude-haiku-5-5"
           - "openai:gpt-6-luna"
           - "google_genai:gemini-3.1-flash-lite"
-      rerank:
-        max_input_tokens: 11000
-        max_output_tokens: 400
-        timeout_seconds: 30
-        prompt_cache: false
-        chain:
-          - "anthropic:claude-haiku-5-5"
-          - "openai:gpt-6-luna"
-          - "google_genai:gemini-3.1-flash-lite"
       write:
         max_input_tokens: 16000
         max_output_tokens: 8000
