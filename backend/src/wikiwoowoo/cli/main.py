@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import sys
 import time
 from pathlib import Path
 from typing import Annotated, Literal
@@ -80,6 +81,8 @@ def run_api(
         host=host,
         port=port,
         reload=reload,
+        # uvicorn's "auto" loop picks ProactorEventLoop on Windows, which psycopg async rejects.
+        loop="none" if sys.platform == "win32" else "auto",
         proxy_headers=True,
         forwarded_allow_ips=settings.FORWARDED_ALLOW_IPS,
     )
