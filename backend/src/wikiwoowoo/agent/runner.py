@@ -150,6 +150,26 @@ class AgentRunner:
             row = await cur.fetchone()
         return dict(row) if row is not None else None
 
+    async def _load_resumable_snapshot(
+        self, graph: Any, config: dict[str, Any], run_id: uuid.UUID
+    ) -> Any | None:
+        """The saved graph state, or None when this version of the code cannot continue it."""
+        try:
+            snap = await graph.aget_state(config)
+        except Exception as exc:
+            if not _is_checkpoint_compat_error(exc):
+                raise
+            logger.warning(
+                "resume_checkpoint_incompatible",
+                run_id=str(run_id),
+                error_type=type(exc).__name__,
+            )
+            return None
+        if not snap.next or snap.values.get("flow_version", FLOW_VERSION) != FLOW_VERSION:
+            logger.warning("resume_checkpoint_missing_or_outdated", run_id=str(run_id))
+            return None
+        return snap
+
     async def _delete_thread(self, run_id: uuid.UUID) -> None:
         if hasattr(self._checkpointer, "adelete_thread"):
             with suppress(Exception):
@@ -259,65 +279,26 @@ class AgentRunner:
         config = self._build_run_config(ctx, trace_handler=trace_handler)
 
         try:
-            if prev_reason == "resume_clarification":
+            graph_input: Any = None
+            reply: dict[str, Any] | None = None
+            interp: str | None = None
+            snap: Any = None
+            if prev_reason in ("resume_clarification", "resume_crash", "resume_drain"):
                 clar = await self._load_clarification_row(ctx.run_id)
-                reply, interp = _extract_clarification_reply(
-                    clar.get("answer") if clar else None,
-                    clar.get("options") if clar else None,
-                )
-                try:
-                    snap = await graph.aget_state(config)
-                    vals = getattr(snap, "values", None) or {}
-                    cp_flow = vals.get("flow_version")
-                    if not getattr(snap, "next", None) or (
-                        cp_flow is not None and int(cp_flow) != FLOW_VERSION
-                    ):
-                        raise ValueError(
-                            "Incompatible or missing checkpoint for clarification resume"
-                        )
-                    await self._stream_graph(graph, Command(resume=reply), config, ctx)
-                except Exception as exc:
-                    if not _is_checkpoint_compat_error(exc):
-                        raise
-                    logger.warning(
-                        "clarification_resume_deploy_fallback",
-                        run_id=str(ctx.run_id),
-                        error_type=type(exc).__name__,
-                    )
+                if clar is not None and clar["status"] == "answered":
+                    reply, interp = _extract_clarification_reply(clar["answer"], clar["options"])
+                snap = await self._load_resumable_snapshot(graph, config, ctx.run_id)
+                if snap is None:
                     await self._delete_thread(ctx.run_id)
-                    fresh = _build_initial_state(
-                        ctx.run_row,
-                        clarification_answer=reply,
-                        interpretation=interp,
-                    )
-                    await self._stream_graph(graph, fresh, config, ctx)
-            elif prev_reason in ("resume_crash", "resume_drain"):
-                resumed = False
-                try:
-                    snap = await graph.aget_state(config)
-                    vals = getattr(snap, "values", None) or {}
-                    cp_flow = vals.get("flow_version")
-                    if getattr(snap, "next", None) and (
-                        cp_flow is None or int(cp_flow) == FLOW_VERSION
-                    ):
-                        await self._stream_graph(graph, None, config, ctx)
-                        resumed = True
-                except Exception as exc:
-                    if not _is_checkpoint_compat_error(exc):
-                        raise
-                    logger.warning(
-                        "crash_resume_checkpoint_incompatible",
-                        run_id=str(ctx.run_id),
-                        error_type=type(exc).__name__,
-                    )
-                if not resumed:
-                    await self._delete_thread(ctx.run_id)
-                    fresh = _build_initial_state(ctx.run_row)
-                    await self._stream_graph(graph, fresh, config, ctx)
-            else:
+                elif snap.interrupts and reply is not None:
+                    # Also after a crash: the user already answered, so never ask again.
+                    graph_input = Command(resume=reply)
+            if snap is None:
                 # Fresh run: always pass a state dict, never Command (pitfalls.md 6.10).
-                fresh = _build_initial_state(ctx.run_row)
-                await self._stream_graph(graph, fresh, config, ctx)
+                graph_input = _build_initial_state(
+                    ctx.run_row, clarification_answer=reply, interpretation=interp
+                )
+            await self._stream_graph(graph, graph_input, config, ctx)
         except asyncio.CancelledError:
             raise
         except ProviderUnavailableError as exc:
