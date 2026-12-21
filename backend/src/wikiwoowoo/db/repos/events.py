@@ -98,13 +98,20 @@ def _serialize_event_row(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _check_payload_size(payload: dict[str, Any]) -> bytes:
-    encoded = json.dumps(payload, separators=(",", ":"), default=str).encode("utf-8")
-    if len(encoded) > MAX_EVENT_PAYLOAD_BYTES:
+def _payload_size(payload: dict[str, Any]) -> int:
+    return len(json.dumps(payload, separators=(",", ":"), default=str).encode("utf-8"))
+
+
+def payload_fits(payload: dict[str, Any]) -> bool:
+    return _payload_size(payload) <= MAX_EVENT_PAYLOAD_BYTES
+
+
+def _check_payload_size(payload: dict[str, Any]) -> None:
+    size = _payload_size(payload)
+    if size > MAX_EVENT_PAYLOAD_BYTES:
         raise ValueError(
-            f"Run event payload exceeds {MAX_EVENT_PAYLOAD_BYTES} bytes ({len(encoded)} bytes)"
+            f"Run event payload exceeds {MAX_EVENT_PAYLOAD_BYTES} bytes ({size} bytes)"
         )
-    return encoded
 
 
 async def notify_user_signal(

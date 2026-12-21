@@ -128,6 +128,11 @@ class RunWorker:
             return None
 
         run_id: uuid.UUID = run_row["id"]
+        # We lost this run (lease expired) and won it back: end our old attempt first.
+        stale = self._active_tasks.get(run_id)
+        if stale is not None:
+            stale.cancel()
+            await asyncio.wait({stale})
         cancel_ev = asyncio.Event()
         self._cancel_events[run_id] = cancel_ev
         task = asyncio.create_task(
@@ -153,6 +158,9 @@ class RunWorker:
         self._wake_event.set()
 
         if self._admit_task is not None:
+            # Let a running admission finish: cancelled after its commit, the run would sit
+            # without a worker until its lease expires.
+            await asyncio.wait({self._admit_task}, timeout=5.0)
             self._admit_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._admit_task
@@ -219,10 +227,18 @@ class RunWorker:
             settings=self._settings,
             cancel_event=cancel_event,
         )
+        limit_s = (
+            self._settings.RUN_MAX_ACTIVE_SECONDS_FAST
+            if run_row["mode"] == "fast"
+            else self._settings.RUN_MAX_ACTIVE_SECONDS_DETAILED
+        )
+        # REL-5: stop here, not only in the leader sweep, so the slot is free when we say so.
+        timer = asyncio.timeout(max(0.0, limit_s - int(run_row["active_ms"]) / 1000))
         try:
-            await self._executor(ctx)
+            async with timer:
+                await self._executor(ctx)
         except asyncio.CancelledError:
-            if cancel_event.is_set() and not self._draining:
+            if cancel_event.is_set():
                 async with self._pool.connection() as conn:
                     await runs_repo.finalize_run_cancelled(
                         conn,
@@ -234,13 +250,19 @@ class RunWorker:
                     await conn.commit()
             raise
         except Exception as exc:
-            logger.exception("run_execution_failed", run_id=str(run_id), error=type(exc).__name__)
+            timed_out = timer.expired()
+            if not timed_out:
+                logger.exception(
+                    "run_execution_failed", run_id=str(run_id), error=type(exc).__name__
+                )
             async with self._pool.connection() as conn:
                 await runs_repo.fail_run(
                     conn,
                     run_id=run_id,
-                    end_reason="internal_error",
-                    error_payload={
+                    end_reason="timeout" if timed_out else "internal_error",
+                    error_payload=runs_repo.timeout_error(limit_s)
+                    if timed_out
+                    else {
                         "code": "internal_error",
                         "message": "An unexpected error occurred while running research.",
                     },
@@ -262,10 +284,13 @@ class RunWorker:
         run_id: uuid.UUID,
         cancel_event: asyncio.Event,
     ) -> None:
+        clock = asyncio.get_running_loop().time
+        lease_until = clock() + self._settings.RUN_LEASE_SECONDS
         while True:
             await asyncio.sleep(self._heartbeat_interval)
+            asked_at = clock()
             try:
-                async with self._pool.connection() as conn:
+                async with asyncio.timeout_at(lease_until), self._pool.connection() as conn:
                     still_owned, cancel_requested = await runs_repo.renew_run_lease(
                         conn,
                         run_id=run_id,
@@ -273,6 +298,7 @@ class RunWorker:
                         lease_seconds=self._settings.RUN_LEASE_SECONDS,
                     )
                     await conn.commit()
+                lease_until = asked_at + self._settings.RUN_LEASE_SECONDS
                 if cancel_requested:
                     cancel_event.set()
                     task = self._active_tasks.get(run_id)
@@ -288,9 +314,17 @@ class RunWorker:
                 raise
             except Exception as exc:
                 logger.warning("run_lease_heartbeat_error", run_id=str(run_id), error=str(exc))
+                if clock() >= lease_until:
+                    # The lease is over: another worker may start this run any moment now.
+                    task = self._active_tasks.get(run_id)
+                    if task is not None and not task.done():
+                        task.cancel()
+                    return
 
     async def _admission_loop(self) -> None:
         while not self._stop_event.is_set() and not self._draining:
+            # Cleared before looking, so a wake-up during the look is not lost.
+            self._wake_event.clear()
             try:
                 while (
                     not self._draining
@@ -304,7 +338,6 @@ class RunWorker:
             except Exception as exc:
                 logger.warning("worker_admission_error", error=str(exc))
 
-            self._wake_event.clear()
             with suppress(TimeoutError):
                 await asyncio.wait_for(self._wake_event.wait(), timeout=self._poll_interval)
 
