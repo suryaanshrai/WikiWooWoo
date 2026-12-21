@@ -98,3 +98,47 @@
 ### TODOs left
 - M4: Attach `EventHub` `LISTEN` health callback to `app.state.wk.listen_health_check`, implement `/v1/_selftest/stream`, and replace test-time `flush_outbound_emails` calls with the worker `EmailDispatcher` (5-attempt backoff + leader alerts).
 - M4/M6: Add `runs` endpoints (returning `409 chat_archived` via `chats_repo.ensure_chat_active_for_run`) and frontend auth/chat flows.
+
+
+## M2
+
+### What was built
+- Wikimedia sources & limiter (`backend/src/wikiwoowoo/sources/`):
+  - `limiter.py` (shared Postgres `wiki_permits` 3 slots/60s lease + `wiki_limiter` cap 10/150 req/min/`blocked_until`, `LISTEN wk_wiki` + jittered poll, >2s `on_waiting`, >5s `SearchFallbackTriggered` for Tavily)
+  - `tavily.py` (flag-gated search-only fallback on `en.wikipedia.org`, `rate_counters` daily credit cap, URL->title mapping dropping non-article namespaces/other langs; D-79 C-7 resolved at fetch time)
+  - `extractor.py` (`selectolax` Parsoid HTML + TextExtracts fallback, identity check on `content-revision-id`/`mw:pageId`, disambiguation check, NUL strip + NFC, lead/prose/lists/Infobox/`table.wikitable`(<=50 rows)/`$TeX$`/`pre`, drop noise/refs/skipped sections, `.hatnote` metadata, 200k char cap, `build_anchor_url` requiring `anchor_verified`)
+  - `wikimedia.py` (raw `httpx[http2]` client, compliant `User-Agent` per D-79 C-2, timeouts 5/15(30 HTML)/45s, 1MB/10MB caps, 2 retries + `Retry-After<=10s` + global backoff, `maxlag=5` bg only, Action API search + REST fallback + lookup, Parsoid HTML fetch + TextExtracts fallback, SEC-3 host allowlist)
+- Shared collection repo & indexing (`backend/src/wikiwoowoo/db/repos/collection.py`, `backend/src/wikiwoowoo/indexing/`):
+  - `collection.py` (shared collection repo without `user_id` scoping: `get_reusable_article` w/ `FOR SHARE`, `lookup_collection_status`, `try_claim_article`, `renew_article_lease`, atomic `publish_article` + `pg_notify('wk_article')`, `mark_article_failed`, `purge_expired_batch`, `purge_single_article`, `link_run_article`)
+  - `chunker.py` (`tiktoken cl100k_base` section-first chunker: 300–450 target / 512 hard max incl. `context_prefix`, 1–2 sentence in-section overlap 40–70 tok, abbreviation-safe splitter + `RecursiveCharacterTextSplitter` fallback, 400 chunk cap)
+  - `pipeline.py` (`IngestionPipeline`: reuse check, claim-row dedupe, 30s lease heartbeat, `LISTEN wk_article` + 2s poll waiter loop up to 60s, definitive vs transient failure handling, `asyncio.to_thread` extraction/chunking, optional `reserve_fetch`/`settle_fetch` hooks)
+  - `purge.py` (`purge_expired_articles` batch-100 TTL purge excluding active runs + `purge_article`)
+- Embeddings & retrieval (`backend/src/wikiwoowoo/llm/embeddings.py`, `backend/src/wikiwoowoo/retrieval/`):
+  - `embeddings.py` (`EmbeddingClient`: `openai:text-embedding-3-small`/`large` & `gemini-embedding-001` 1536d with `task_type` + L2 renormalization, batch<=100, 30s timeout, `max_retries=2`, optional `usage_recorder` hook, no fallback)
+  - `strategies.py` (`Retriever` protocol + `R1` vector, `R2` FTS, `R3` Hybrid RRF default, `R4` +neighbours, `R5` +rerank hook; `READ ONLY` tx w/ `SET LOCAL hnsw.ef_search=64; hnsw.iterative_scan='relaxed_order'`, hard `expires_at > now()` filter, whole unexpired collection)
+  - `snapshots.py` (`EvidenceSnapshotter`: `FOR SHARE` lock, `run_articles(retrieved)`, `E1..E40` deduped `run_evidence` snapshots, D-52 deep URLs, `load_run_evidence`)
+- Tests (`backend/tests/`):
+  - Unit: `tests/unit/test_m2_sources_and_indexing.py` (8 tests: Parsoid/identity/disambig/table cap/truncation/TextExtracts, Tavily URL mapping, chunker, RRF + Gemini L2, `EmbeddingClient` batching/no-fallback, `WikimediaClient` via `respx`)
+  - Integration: `tests/integration/test_m2_wiki_ingest_retrieval.py` (4 tests against Postgres 16 + pgvector: `wiki_permits` + 5s Tavily fallback + global backoff, claim-row dedupe w/ 2 concurrent runs, 7d TTL hard filter + purge + active-run survival + `run_evidence` survival, R4/R5 + verified anchor URL)
+
+### Exact commands to run tests
+1. Start Postgres 16 + pgvector and Mailpit containers:
+   `docker compose -f compose.dev.yaml up -d --wait mailpit postgres`
+2. Lint, typecheck, and run all unit + integration tests:
+   `Set-Location backend; uv run ruff check src tests; if ($LASTEXITCODE -eq 0) { uv run mypy src tests }; if ($LASTEXITCODE -eq 0) { uv run pytest -v }`
+
+### Test result summary
+- `uv run ruff check src tests`: `All checks passed!`
+- `uv run mypy src tests`: `Success: no issues found in 69 source files`
+- `uv run pytest -v`: `43 passed, 7 warnings in 17.04s` (27 unit tests, 16 integration tests; 7 pre-existing M1 `httpx` cookie deprecation warnings)
+
+### Deviations from spec with reason
+- `chunks.tsv` uses the M0 migration's unweighted `to_tsvector('english', context_prefix || ' ' || text)` column without altering `0001_initial_schema.py`; `R2`/`R3` rank via `ts_rank_cd(c.tsv, q)` against it.
+- `IngestionPipeline` and `EmbeddingClient` accept optional `reserve_fetch`/`settle_fetch` and `usage_recorder` callbacks so M2 runs standalone and M3/M5 plug straight into `budget_ledger`/`llm_usage` without circular dependencies.
+- `tavily` daily credit tracking reuses `rate_counters` (`subject='service:tavily'`, `bucket='daily_credits'`) rather than adding a new table.
+- `build_retriever("R5")` takes an optional `rerank_fn` callback until M3 adds `ModelGateway`.
+
+### TODOs left
+- M3: Wire `EmbeddingClient.usage_recorder` into `llm_usage` / `budget_ledger` and provide the LLM reranker callback for `R5`.
+- M4: Schedule `purge_expired_articles` on the maintenance leader (startup + 03:00 UTC) and emit `wikipedia.waiting` / Tavily fallback run events from runner callbacks.
+- M5: Wire `IngestionPipeline.ensure_article` into `fetch_article` tool with `budget_ledger` reserve/settle callbacks and `run_evidence` snapshot loading.
