@@ -163,6 +163,33 @@ def test_parsoid_extraction_full_rules() -> None:
     assert "Navigation noise" not in legacy.text
 
 
+def test_parsoid_infobox_excludes_stylesheet_and_script_text() -> None:
+    html = (
+        '<html><body><section data-mw-section-id="0">'
+        '<div class="hatnote"><style>.mw-parser-output .hatnote{}</style>About the company.</div>'
+        '<table class="infobox"><caption><style>.mw-parser-output{}</style>Apple Inc.</caption>'
+        "<tr><th>Founders</th><td>"
+        '<style data-mw-deduplicate="TemplateStyles:r1">'
+        ".mw-parser-output .plainlist ol,.mw-parser-output .plainlist ul{margin:0}</style>"
+        "<script>var tracked = 1;</script><noscript>Enable JS</noscript>"
+        '<div class="plainlist"><ul><li>Steve Jobs</li><li>Steve Wozniak</li></ul></div>'
+        "</td></tr></table>"
+        "<p>Lead text.</p></section></body></html>"
+    )
+    article = extract_parsoid_html(
+        html,
+        page_id=1,
+        rev_id=2,
+        title="Apple Inc.",
+        canonical_url="https://en.wikipedia.org/wiki/Apple_Inc.",
+    )
+    assert article.hatnotes == ("About the company.",)
+    assert [(s.path, s.text) for s in article.sections] == [
+        (("Apple Inc.",), "Lead text."),
+        (("Apple Inc.", "Infobox"), "Apple Inc.\nFounders: Steve Jobs Steve Wozniak"),
+    ]
+
+
 def test_parsoid_identity_disambiguation_and_table_cap() -> None:
     with pytest.raises(ExtractionError) as exc_rev:
         extract_parsoid_html(

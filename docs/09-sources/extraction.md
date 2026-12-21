@@ -102,7 +102,7 @@ Stored per article (Postgres; table design belongs to the data-model doc). Chunk
   "description": "<short description from the search result>",
   "license": "CC BY-SA 4.0",
   "extraction_source": "parsoid",
-  "extractor_version": "1",
+  "extractor_version": "2",
   "content_sha256": "…",
   "hatnotes": ["<hatnote text, e.g. 'For other uses, see ...'>"],
   "truncated": false,

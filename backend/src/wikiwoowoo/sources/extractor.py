@@ -12,12 +12,12 @@ from urllib.parse import quote
 
 from selectolax.lexbor import LexborHTMLParser, LexborNode
 
-EXTRACTOR_VERSION = "1"
+EXTRACTOR_VERSION = "2"
 MAX_ARTICLE_TEXT_CHARS = 200_000
 MAX_TABLE_ROWS = 50
 
 _DROP_SELECTORS = (
-    "style, link, meta, script, sup.reference, .mw-ref, .mw-empty-elt, .hatnote, "
+    "link, meta, sup.reference, .mw-ref, .mw-empty-elt, .hatnote, "
     ".navbox, [role=navigation], .sidebar, .side-box, .metadata, .ambox, .noprint, "
     ".shortdescription, figure, .mw-references-wrap, .gallery, .geo, .mw-editsection"
 )
@@ -380,6 +380,10 @@ def extract_parsoid_html(
     )
 
     _replace_math_nodes(tree)
+
+    # Before any text is read: node.text() includes TemplateStyles CSS inside infobox cells.
+    for node in tree.css("style, script, noscript"):
+        node.decompose()
 
     hatnotes: list[str] = []
     for hn in tree.css(".hatnote"):
