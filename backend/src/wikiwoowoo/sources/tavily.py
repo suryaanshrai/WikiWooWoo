@@ -122,16 +122,10 @@ class TavilySearchClient:
         api_key: str,
         http_client: httpx.AsyncClient | None = None,
         timeout_seconds: float = 15.0,
-        daily_credit_cap: int = 500,
     ) -> None:
         self._api_key = api_key
         self._external_client = http_client
         self._timeout = timeout_seconds
-        self._daily_credit_cap = daily_credit_cap
-
-    @property
-    def daily_credit_cap(self) -> int:
-        return self._daily_credit_cap
 
     async def search(
         self,

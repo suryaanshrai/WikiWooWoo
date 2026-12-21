@@ -36,14 +36,6 @@ class TokenUsage:
             if val < 0:
                 raise ValueError(f"{field_name} must be non-negative, got {val}")
 
-    @property
-    def total_input(self) -> int:
-        return self.input_tokens + self.cache_read_tokens + self.cache_write_tokens
-
-    @property
-    def total_output(self) -> int:
-        return self.output_tokens + self.reasoning_tokens
-
     def as_metrics_dict(self) -> dict[str, int]:
         return {
             "input": self.input_tokens,

@@ -368,9 +368,10 @@ async def test_two_worker_caps_and_drain(test_db_url: str, tmp_path: Path) -> No
         assert (tmp_path / "hb1").exists()
 
         # Drain with short timeout requeues active runs as resume_drain (T5b)
-        requeued_1 = await w1.drain(timeout_seconds=0.2)
-        requeued_2 = await w2.drain(timeout_seconds=0.2)
-        assert requeued_1 + requeued_2 == 2
+        requeued = await asyncio.gather(
+            w1.drain(timeout_seconds=0.2), w2.drain(timeout_seconds=0.2)
+        )  # together, or the second worker picks up what the first one put back
+        assert sum(requeued) == 2
 
         async with pool.connection() as conn:
             cur = await conn.execute(

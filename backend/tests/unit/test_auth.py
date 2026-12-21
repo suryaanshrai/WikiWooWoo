@@ -67,7 +67,7 @@ def test_password_email_and_name_validation() -> None:
 def test_jwt_issue_decode_kid_rotation_and_expiry() -> None:
     uid = uuid.uuid4()
     fam = uuid.uuid4()
-    mgr1 = JWTManager("secret-key-one-at-least-32-bytes!", active_kid="k1")
+    mgr1 = JWTManager("secret-key-one-at-least-32-bytes!")
     tok1 = mgr1.issue(user_id=uid, session_family_id=fam)
 
     claims = mgr1.decode(tok1)
@@ -77,14 +77,15 @@ def test_jwt_issue_decode_kid_rotation_and_expiry() -> None:
     assert "runs:write" in claims.scopes
 
     # Key rotation: k2 signs new tokens while k1 stays valid for verification.
-    mgr2 = JWTManager("secret-key-two-at-least-32-bytes!", active_kid="k2")
-    mgr2.add_verification_key("k1", "secret-key-one-at-least-32-bytes!")
+    mgr2 = JWTManager(
+        "k2:secret-key-two-at-least-32-bytes!,k1:secret-key-one-at-least-32-bytes!"
+    )
     tok2 = mgr2.issue(user_id=uid, session_family_id=fam)
     assert mgr2.decode(tok1).kid == "k1"
     assert mgr2.decode(tok2).kid == "k2"
 
     # Unknown kid rejected
-    mgr_other = JWTManager("other-secret-at-least-32-bytes!!", active_kid="k9")
+    mgr_other = JWTManager("k9:other-secret-at-least-32-bytes!!,k8:unused")
     with pytest.raises(UnauthorizedError):
         mgr2.decode(mgr_other.issue(user_id=uid, session_family_id=fam))
 

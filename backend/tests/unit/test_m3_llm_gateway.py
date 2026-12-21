@@ -177,8 +177,6 @@ def test_five_bucket_usage_normalization_and_cost() -> None:
         },
     )
     assert ant == TokenUsage(1000, 400, 200, 350, 150)
-    assert ant.total_input == 1600
-    assert ant.total_output == 500
 
     # OpenAI: input_tokens includes cached; output_tokens includes reasoning.
     oai = normalize_usage_metadata(
@@ -191,8 +189,6 @@ def test_five_bucket_usage_normalization_and_cost() -> None:
         },
     )
     assert oai == TokenUsage(600, 300, 100, 300, 200)
-    assert oai.total_input == 1000
-    assert oai.total_output == 500
 
     # Gemini: prompt_token_count includes cached; candidates_token_count is visible output.
     gem = normalize_usage_metadata(
@@ -207,8 +203,6 @@ def test_five_bucket_usage_normalization_and_cost() -> None:
         },
     )
     assert gem == TokenUsage(1000, 200, 0, 400, 300)
-    assert gem.total_input == 1200
-    assert gem.total_output == 700
 
     pricing = load_pricing_config(PRICING_PATH)
     cost, version = pricing.compute_actual_cost_usd(
@@ -369,11 +363,7 @@ class _FakeChatModel:
 async def test_gateway_fallback_parse_retry_and_exhaustion() -> None:
     presets = load_presets_config(PRESETS_PATH)
     pricing = load_pricing_config(PRICING_PATH)
-    emitted: list[tuple[str, dict[str, Any]]] = []
     seen_retries: dict[str, int] = {}
-
-    async def _emitter(event_type: str, payload: dict[str, Any]) -> None:
-        emitted.append((event_type, payload))
 
     def _builder(model_spec: str, **kwargs: Any) -> _FakeChatModel:
         seen_retries[model_spec] = kwargs["max_retries"]
@@ -398,7 +388,6 @@ async def test_gateway_fallback_parse_retry_and_exhaustion() -> None:
         pricing=pricing,
         secrets=_all_provider_secrets(),
         model_builder=_builder,
-        event_emitter=_emitter,
     )
     res = await gw.invoke_structured(
         stage="analyze",
@@ -409,7 +398,6 @@ async def test_gateway_fallback_parse_retry_and_exhaustion() -> None:
     assert res.provider == "openai"
     assert res.fallback_from == "anthropic:claude-haiku-5-5"
     assert seen_retries["anthropic:claude-haiku-5-5"] == 1  # non-writer D-78
-    assert emitted and emitted[0][0] == "model.fallback"
 
     # Writer gets max_retries=2 and parse errors retry SAME model once -> invalid_model_output.
     parse_calls = 0

@@ -8,7 +8,7 @@ from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 from wikiwoowoo.core.logging import get_logger
-from wikiwoowoo.db.repos.collection import purge_expired_batch, purge_single_article
+from wikiwoowoo.db.repos.collection import purge_expired_batch
 
 logger = get_logger(__name__)
 
@@ -32,12 +32,3 @@ async def purge_expired_articles(
     return total
 
 
-async def purge_article(
-    pool: AsyncConnectionPool[AsyncConnection[Any]],
-    page_id: int,
-) -> str:
-    """Purge a single article while respecting active run links."""
-    async with pool.connection() as conn:
-        outcome = await purge_single_article(conn, page_id)
-        await conn.commit()
-    return outcome

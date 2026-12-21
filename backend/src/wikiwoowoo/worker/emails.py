@@ -164,7 +164,6 @@ async def claim_due_emails(
     *,
     worker_id: str,
     batch_size: int = 10,
-    lease_seconds: int = EMAIL_LEASE_SECONDS,
 ) -> list[dict[str, Any]]:
     """Claim up to ``batch_size`` due emails ordered by priority (auth > alert > run)."""
     cur = await conn.execute(
@@ -193,7 +192,7 @@ async def claim_due_emails(
         RETURNING id, user_id, kind, to_address, subject, body_text, body_html,
                   attempts, created_at
         """,
-        (worker_id, lease_seconds, batch_size),
+        (worker_id, EMAIL_LEASE_SECONDS, batch_size),
     )
     rows = await cur.fetchall()
     await conn.execute(

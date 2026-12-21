@@ -347,10 +347,7 @@ def build_default_agent_runner(
     tavily_client: TavilySearchClient | None = None
     tavily_credit_check = None
     if settings.TAVILY_FALLBACK_ENABLED and tavily_key:
-        tavily_client = TavilySearchClient(
-            api_key=tavily_key,
-            daily_credit_cap=settings.TAVILY_DAILY_CREDIT_CAP,
-        )
+        tavily_client = TavilySearchClient(api_key=tavily_key)
 
         async def _check_tavily_credit() -> bool:
             async with app_pool.connection() as conn:

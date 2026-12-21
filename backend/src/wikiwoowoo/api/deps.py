@@ -44,14 +44,6 @@ def get_app_state(request: Request) -> AppState:
     return state
 
 
-def get_settings(state: Annotated[AppState, Depends(get_app_state)]) -> Settings:
-    return state.settings
-
-
-def get_pools(state: Annotated[AppState, Depends(get_app_state)]) -> DatabasePools:
-    return state.pools
-
-
 def get_client_ip(request: Request, state: Annotated[AppState, Depends(get_app_state)]) -> str:
     return extract_client_ip(request, state.settings.FORWARDED_ALLOW_IPS)
 

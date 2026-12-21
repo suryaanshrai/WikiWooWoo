@@ -60,7 +60,6 @@ WRITER_STAGES: frozenset[str] = frozenset({"write", "rewrite"})
 NODE_TIMEOUT_BACKSTOP_SECONDS = 300.0
 
 ModelBuilder = Callable[..., Any]
-EventEmitter = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 _TRANSIENT_HTTP_STATUSES: frozenset[int] = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 
@@ -182,28 +181,23 @@ class ModelGateway:
         pricing: PricingConfig,
         secrets: object | None = None,
         db_pool: AsyncConnectionPool[Any] | None = None,
-        breaker: CircuitBreaker | None = None,
         model_builder: ModelBuilder | None = None,
         max_concurrency_anthropic: int = 15,
         max_concurrency_openai: int = 20,
         max_concurrency_google: int = 15,
-        worker_count: int = 1,
         global_daily_cap_usd: Decimal | None = None,
-        event_emitter: EventEmitter | None = None,
     ) -> None:
         self._presets = presets
         self._pricing = pricing
         self._secrets = secrets
         self._db_pool = db_pool
-        self._breaker = breaker or CircuitBreaker()
+        self._breaker = CircuitBreaker()
         self._model_builder: ModelBuilder = model_builder or build_chat_model
         self._global_daily_cap_usd = global_daily_cap_usd
-        self._event_emitter = event_emitter
-        wc = max(1, worker_count)
         self._semaphores: dict[str, asyncio.Semaphore] = {
-            "anthropic": asyncio.Semaphore(max(1, max_concurrency_anthropic // wc)),
-            "openai": asyncio.Semaphore(max(1, max_concurrency_openai // wc)),
-            "google_genai": asyncio.Semaphore(max(1, max_concurrency_google // wc)),
+            "anthropic": asyncio.Semaphore(max_concurrency_anthropic),
+            "openai": asyncio.Semaphore(max_concurrency_openai),
+            "google_genai": asyncio.Semaphore(max_concurrency_google),
         }
 
     @property
@@ -222,22 +216,13 @@ class ModelGateway:
         # D-78: SDK max_retries=1 on non-writer stages, 2 on writer/rewrite.
         return 2 if stage in WRITER_STAGES else 1
 
-    async def _emit_fallback(
-        self, *, stage: str, from_model: str, to_model: str, reason: str
+    @staticmethod
+    def _count_fallback(
+        *, stage: str, from_model: str, to_model: str, reason: str
     ) -> None:
         wk_llm_fallbacks_total.labels(
             stage=stage, from_model=from_model, to_model=to_model, reason=reason
         ).inc()
-        if self._event_emitter is not None:
-            await self._event_emitter(
-                "model.fallback",
-                {
-                    "stage": stage,
-                    "from_model": from_model,
-                    "to_model": to_model,
-                    "reason": reason,
-                },
-            )
 
     def _record_success_metrics(
         self,
@@ -467,7 +452,7 @@ class ModelGateway:
             )
 
             if fallback_from is not None and idx == 0:
-                await self._emit_fallback(
+                self._count_fallback(
                     stage=stage,
                     from_model=fallback_from,
                     to_model=model_spec,
@@ -506,7 +491,7 @@ class ModelGateway:
                     last_failed_spec = model_spec
                     last_error = exc
                     if idx + 1 < len(candidates):
-                        await self._emit_fallback(
+                        self._count_fallback(
                             stage=stage,
                             from_model=model_spec,
                             to_model=candidates[idx + 1],
@@ -536,7 +521,7 @@ class ModelGateway:
                     last_failed_spec = model_spec
                     last_error = exc
                     if idx + 1 < len(candidates):
-                        await self._emit_fallback(
+                        self._count_fallback(
                             stage=stage,
                             from_model=model_spec,
                             to_model=candidates[idx + 1],
@@ -563,7 +548,7 @@ class ModelGateway:
                     last_failed_spec = model_spec
                     last_error = exc
                     if idx + 1 < len(candidates):
-                        await self._emit_fallback(
+                        self._count_fallback(
                             stage=stage,
                             from_model=model_spec,
                             to_model=candidates[idx + 1],

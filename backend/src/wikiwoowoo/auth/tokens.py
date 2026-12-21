@@ -84,27 +84,15 @@ class AccessTokenClaims:
 class JWTManager:
     """HS256 JWT issuer and verifier with ``kid`` support for key rotation (SEC-4)."""
 
-    def __init__(self, signing_key: str, *, active_kid: str = "k1") -> None:
+    def __init__(self, signing_key: str) -> None:
         if not signing_key:
             raise ValueError("JWT signing key must be non-empty")
-        self._keys: dict[str, str] = {}
-        # Support either a single key or comma-separated "kid:secret,kid2:secret2" for rotation.
+        # One key, or "kid:secret,kid2:secret2" while keys rotate: the first one signs.
+        self._keys = {"k1": signing_key}
         if ":" in signing_key and "," in signing_key:
-            for item in signing_key.split(","):
-                kid, secret = item.split(":", 1)
-                self._keys[kid.strip()] = secret.strip()
-            self._active_kid = next(iter(self._keys))
-        else:
-            self._keys[active_kid] = signing_key
-            self._active_kid = active_kid
-
-    @property
-    def active_kid(self) -> str:
-        return self._active_kid
-
-    def add_verification_key(self, kid: str, secret: str) -> None:
-        """Register an additional key during rotation."""
-        self._keys[kid] = secret
+            pairs = (item.split(":", 1) for item in signing_key.split(","))
+            self._keys = {kid.strip(): secret.strip() for kid, secret in pairs}
+        self._active_kid = next(iter(self._keys))
 
     def issue(
         self,

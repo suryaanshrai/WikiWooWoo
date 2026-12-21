@@ -46,7 +46,6 @@ class AgentDeps:
     gateway: ModelGateway
     settings: Settings
     tracer: LangfuseTracer | None = None
-    snapshotter: EvidenceSnapshotter | None = None
     checkpointer: Any | None = None
 
 
@@ -740,7 +739,7 @@ async def exec_retrieve_passages(
         return []
     clamped_k = max(1, min(MAX_RETRIEVE_K, int(k)))
     retriever = deps.retriever_detailed if mode == "detailed" else deps.retriever_fast
-    snapshotter = deps.snapshotter or EvidenceSnapshotter()
+    snapshotter = EvidenceSnapshotter()
 
     await set_run_phase(deps, run_id, "retrieving")
     vector: list[float] | None = None

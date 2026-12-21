@@ -22,9 +22,7 @@ class MigrateResult:
     checkpointer_tables: tuple[str, ...]
 
 
-def _resolve_alembic_ini(alembic_ini: Path | None = None) -> Path:
-    if alembic_ini is not None:
-        return alembic_ini
+def _resolve_alembic_ini() -> Path:
     # Check relative to package (src/wikiwoowoo/db/migrate.py -> backend/alembic.ini)
     candidate = Path(__file__).resolve().parents[3] / "alembic.ini"
     if candidate.exists():
@@ -46,13 +44,9 @@ def _strip_sqlalchemy_driver(url: str) -> str:
     return url
 
 
-def run_migrations(
-    db_migrate_url: str,
-    *,
-    alembic_ini: Path | None = None,
-) -> MigrateResult:
+def run_migrations(db_migrate_url: str) -> MigrateResult:
     """Apply Alembic migrations, verify extensions, and run sync PostgresSaver.setup()."""
-    ini_path = _resolve_alembic_ini(alembic_ini)
+    ini_path = _resolve_alembic_ini()
     cfg = Config(str(ini_path))
     cfg.set_main_option("script_location", str(ini_path.parent / "migrations"))
     cfg.set_main_option("sqlalchemy.url", db_migrate_url)

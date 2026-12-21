@@ -24,8 +24,8 @@ from wikiwoowoo.sources.wikimedia import WikimediaClient, WikimediaError
 
 logger = get_logger(__name__)
 
-DEFAULT_LEASE_SECONDS = 120
-DEFAULT_HEARTBEAT_SECONDS = 30.0
+LEASE_SECONDS = 120
+HEARTBEAT_SECONDS = 30.0
 DEFAULT_WAIT_TIMEOUT_SECONDS = 60.0
 DEFAULT_POLL_INTERVAL_SECONDS = 2.0
 
@@ -60,8 +60,6 @@ class IngestionPipeline:
         embeddings: EmbeddingClient,
         db_url: str | None = None,
         index_ttl: timedelta = timedelta(days=7),
-        lease_seconds: int = DEFAULT_LEASE_SECONDS,
-        heartbeat_seconds: float = DEFAULT_HEARTBEAT_SECONDS,
         wait_timeout_seconds: float = DEFAULT_WAIT_TIMEOUT_SECONDS,
         poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
     ) -> None:
@@ -70,8 +68,6 @@ class IngestionPipeline:
         self._embeddings = embeddings
         self._db_url = db_url
         self._index_ttl = index_ttl
-        self._lease_seconds = lease_seconds
-        self._heartbeat_seconds = heartbeat_seconds
         self._wait_timeout_seconds = wait_timeout_seconds
         self._poll_interval_seconds = poll_interval_seconds
 
@@ -84,7 +80,7 @@ class IngestionPipeline:
     ) -> None:
         while not stop_event.is_set():
             try:
-                await asyncio.wait_for(stop_event.wait(), timeout=self._heartbeat_seconds)
+                await asyncio.wait_for(stop_event.wait(), timeout=HEARTBEAT_SECONDS)
                 return
             except TimeoutError:
                 pass
@@ -94,7 +90,7 @@ class IngestionPipeline:
                         conn,
                         page_id=page_id,
                         run_id=run_id,
-                        lease_seconds=self._lease_seconds,
+                        lease_seconds=LEASE_SECONDS,
                     )
                     await conn.commit()
                     if not still_owned:
@@ -109,8 +105,6 @@ class IngestionPipeline:
         *,
         page_id: int,
         run_id: UUID,
-        title: str,
-        canonical_url: str,
         on_waiting: Callable[[int], Awaitable[None]] | None = None,
     ) -> tuple[
         Literal["reused", "definitive_fail", "retry", "timeout"],
@@ -138,7 +132,7 @@ class IngestionPipeline:
                     # Status first: an article finishing between the reads is then reused below.
                     st = await collection_repo.get_article_status(conn, page_id)
                     reusable = await collection_repo.get_reusable_article(
-                        conn, page_id=page_id, run_id=run_id, for_share=True
+                        conn, page_id=page_id, run_id=run_id
                     )
                     await conn.commit()
                 if reusable is not None:
@@ -238,7 +232,7 @@ class IngestionPipeline:
         # 1. Fast reuse check (FOR SHARE + run_articles link in same short tx)
         async with self._pool.connection() as conn:
             reusable = await collection_repo.get_reusable_article(
-                conn, page_id=page_id, run_id=run_id, for_share=True
+                conn, page_id=page_id, run_id=run_id
             )
             await conn.commit()
         if reusable is not None:
@@ -254,7 +248,7 @@ class IngestionPipeline:
                     title=title,
                     canonical_url=canonical_url,
                     run_id=run_id,
-                    lease_seconds=self._lease_seconds,
+                    lease_seconds=LEASE_SECONDS,
                 )
                 await conn.commit()
             if claimed:
@@ -264,8 +258,6 @@ class IngestionPipeline:
             wait_res, st = await self._wait_for_owner(
                 page_id=page_id,
                 run_id=run_id,
-                title=title,
-                canonical_url=canonical_url,
                 on_waiting=on_waiting,
             )
             if wait_res == "reused" and st is not None:

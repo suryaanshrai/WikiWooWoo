@@ -27,10 +27,6 @@ class UserContext:
         if self.auth_via not in ("session", "personal_token"):
             raise ValueError(f"Invalid auth_via: {self.auth_via!r}")
 
-    def has_scope(self, scope: str) -> bool:
-        """Return True when the caller holds the requested permission scope."""
-        return scope in self.scopes
-
     def require_scope(self, scope: str) -> None:
         """Raise ForbiddenError if the caller lacks ``scope``."""
         if scope not in self.scopes:

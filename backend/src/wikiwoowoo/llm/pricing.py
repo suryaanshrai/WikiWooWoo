@@ -82,9 +82,6 @@ class PricingConfig:
             for model_id, entries in rates.items()
         }
 
-    def has_model(self, model_id: str) -> bool:
-        return model_id in self._rates
-
     def get_rate(self, model_id: str, *, at: datetime | None = None) -> PricingRate:
         """Return the rate row active at UTC timestamp ``at`` (defaults to now)."""
         entries = self._rates.get(model_id)

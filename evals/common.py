@@ -17,7 +17,6 @@ EVALS_DIR = REPO_ROOT / "evals"
 CASES_DIR = EVALS_DIR / "cases"
 CASSETTES_DIR = EVALS_DIR / "cassettes"
 REPORTS_DIR = EVALS_DIR / "reports"
-LABELS_DIR = EVALS_DIR / "labels"
 RUBRIC_PATH = EVALS_DIR / "rubric.md"
 DEFAULT_BASELINE_POINTER = REPORTS_DIR / "latest_baseline.txt"
 
@@ -44,14 +43,6 @@ def load_rubric_version(path: Path = RUBRIC_PATH) -> str:
         if stripped.startswith("rubric_version:"):
             return stripped.split(":", 1)[1].strip()
     return "unknown"
-
-
-def load_rubric_prompt(path: Path = RUBRIC_PATH) -> str:
-    text = path.read_text(encoding="utf-8")
-    lines = text.splitlines()
-    if lines and lines[0].strip().startswith("rubric_version:"):
-        return "\n".join(lines[1:]).lstrip()
-    return text
 
 
 def get_git_sha() -> str:

@@ -86,20 +86,14 @@ def format_overview_block(*, title: str, overview: str) -> str:
     return f'<wikipedia_overview title="{_escape_attr(title)}">\n{safe_body}\n</wikipedia_overview>'
 
 
-def format_hatnote_block(*, title: str, text: str) -> str:
-    """Wrap Wikipedia hatnote text inside an escaped ``<hatnote>`` XML block."""
-    safe_body = neutralize_untrusted_xml(text)
-    return f'<hatnote title="{_escape_attr(title)}">\n{safe_body}\n</hatnote>'
-
-
 def _quoted(value: Any) -> str:
     """Quote Wikipedia metadata shown outside a protected block (SEC-3)."""
     return repr(neutralize_untrusted_xml(str(value or "")))
 
 
-def _non_empty(text: str, fallback: str = "(none)") -> str:
+def _non_empty(text: str) -> str:
     cleaned = sanitize_prompt_control_chars(text).strip()
-    return cleaned if cleaned else fallback
+    return cleaned or "(none)"
 
 
 def build_analyze_messages(

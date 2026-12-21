@@ -11,7 +11,6 @@ from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
 from wikiwoowoo.core.errors import NotFoundError
-from wikiwoowoo.db.context import UserContext
 
 MAX_EVENT_PAYLOAD_BYTES = 16 * 1024
 EventVisibility = Literal["headline", "detail"]
@@ -153,7 +152,6 @@ async def append_event(
     phase: str | None,
     headline: str | None,
     payload: dict[str, Any],
-    emit_notify: bool = True,
 ) -> tuple[dict[str, Any], bool]:
     """Append a run event with a gap-free ``seq`` under the run row lock.
 
@@ -206,18 +204,10 @@ async def append_event(
     )
     event = _serialize_event_row(dict(inserted))
 
-    if emit_notify:
-        # Compact notification carrying run_id + seq; subscribers fetch row if payload is large.
-        hint = json.dumps(
-            {
-                "run_id": str(run_id),
-                "seq": next_seq,
-                "type": event_type,
-            },
-            separators=(",", ":"),
-        )
-        await conn.execute("SELECT pg_notify('wk_events', %s)", (hint,))
-
+    hint = json.dumps(
+        {"run_id": str(run_id), "seq": next_seq, "type": event_type}, separators=(",", ":")
+    )
+    await conn.execute("SELECT pg_notify('wk_events', %s)", (hint,))
     return event, True
 
 
@@ -243,20 +233,3 @@ async def list_events_for_run(
     return [_serialize_event_row(dict(r)) for r in rows]
 
 
-async def list_events_after(
-    conn: AsyncConnection[Any],
-    ctx: UserContext,
-    run_id: uuid.UUID,
-    *,
-    after_seq: int = 0,
-    limit: int = 500,
-) -> list[dict[str, Any]]:
-    """MU-1 scoped replay of ``run_events`` after ``after_seq``."""
-    ctx.require_scope("runs:read")
-    own_cur = await conn.execute(
-        "SELECT 1 FROM runs WHERE id = %s AND user_id = %s",
-        (run_id, ctx.user_id),
-    )
-    if await own_cur.fetchone() is None:
-        raise NotFoundError("Run not found.")
-    return await list_events_for_run(conn, run_id, after_seq=after_seq, limit=limit)

@@ -18,7 +18,6 @@ from wikiwoowoo.agent.prompts import (
     build_rewrite_messages,
     build_score_ambiguity_messages,
     build_write_messages,
-    format_hatnote_block,
     format_overview_block,
     format_passage_block,
     neutralize_untrusted_xml,
@@ -354,8 +353,6 @@ def test_sec3_xml_escaping_and_prompt_builders() -> None:
 
     oblock = format_overview_block(title="T", overview=malicious)
     assert oblock.startswith("<wikipedia_overview")
-    hblock = format_hatnote_block(title="T", text=malicious)
-    assert hblock.startswith("<hatnote")
 
     ev = _ev("E1", malicious)
     for msgs in (

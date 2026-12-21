@@ -31,7 +31,6 @@ from wikiwoowoo.db.repos import users as users_repo
 from wikiwoowoo.indexing.purge import purge_expired_articles
 from wikiwoowoo.worker.alerts import AlertNotifier, evaluate_alerts, ping_heartbeat
 from wikiwoowoo.worker.emails import (
-    SendEmailFn,
     send_direct_operator_alert,
     update_outbox_backlog_metrics,
 )
@@ -52,12 +51,10 @@ class MaintenanceLeader:
         pool: Any,
         db_url: str,
         settings: Settings,
-        send_alert_fn: SendEmailFn | None = None,
     ) -> None:
         self._pool = pool
         self._db_url = db_url
         self._settings = settings
-        self._send_alert_fn = send_alert_fn
 
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
@@ -66,7 +63,7 @@ class MaintenanceLeader:
         self._last_rollover_day: date | None = None
         self._last_daily_purge_day: date | None = None
         self._last_outbox_alert_ts: float = 0.0
-        self._notifier = AlertNotifier(settings, send_alert_fn)
+        self._notifier = AlertNotifier(settings)
 
     @property
     def is_leader(self) -> bool:
@@ -238,7 +235,6 @@ class MaintenanceLeader:
                 alert_name="EmailOutboxStalled",
                 summary=f"{stalled_count} outbound email(s) stuck older than 15 minutes.",
                 details={"stalled_count": stalled_count},
-                send_fn=self._send_alert_fn,
             )
         return True
 

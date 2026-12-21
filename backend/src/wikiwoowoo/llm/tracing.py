@@ -123,12 +123,9 @@ class LangfuseTracer:
         host: str = "https://cloud.langfuse.com",
         public_key: str | None = None,
         secret_key: str | None = None,
-        timeout_seconds: int = LANGFUSE_TIMEOUT_SECONDS,
         client: Any | None = None,
     ) -> None:
         self._enabled = bool(enabled and ((public_key and secret_key) or client is not None))
-        self._host = host
-        self._timeout_seconds = timeout_seconds
         self._client: Any | None = client
 
         if self._enabled and self._client is None:
@@ -139,7 +136,7 @@ class LangfuseTracer:
                     public_key=public_key,
                     secret_key=secret_key,
                     host=host,
-                    timeout=timeout_seconds,
+                    timeout=LANGFUSE_TIMEOUT_SECONDS,
                     mask=redact_trace_data,
                 )
             except Exception as exc:

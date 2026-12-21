@@ -175,7 +175,6 @@ async def test_database_pools_and_halfvec_roundtrip(test_db_url: str) -> None:
     )
     await pools.open()
     try:
-        assert await pools.ping() is True
         async with pools.app_pool.connection() as conn:
             cur = await conn.execute("SELECT %s::halfvec(3) AS v", ([0.1, 0.2, 0.3],))
             row = await cur.fetchone()

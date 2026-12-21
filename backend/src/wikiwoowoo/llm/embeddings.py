@@ -16,16 +16,12 @@ DEFAULT_EMBEDDING_MODEL = "openai:text-embedding-3-small"
 DEFAULT_EMBEDDING_DIMENSIONS = 1536
 GEMINI_FULL_DIMENSIONS = 3072
 MAX_BATCH_SIZE = 100
-DEFAULT_TIMEOUT_SECONDS = 30.0
-DEFAULT_MAX_RETRIES = 2
+TIMEOUT_SECONDS = 30.0
+MAX_RETRIES = 2
 
 
 class EmbeddingError(RuntimeError):
-    """Raised when embedding generation fails (no provider fallback per D-62)."""
-
-    def __init__(self, message: str, *, reason: str = "embedding_unavailable") -> None:
-        super().__init__(message)
-        self.reason = reason
+    """Raised when embedding generation fails; there is no fallback provider."""
 
 
 class EmbeddingBackend(Protocol):
@@ -73,8 +69,6 @@ def _build_default_backend(
     model_name: str,
     dimensions: int,
     api_key: str | None,
-    timeout_seconds: float,
-    max_retries: int,
 ) -> EmbeddingBackend:
     if provider == "openai":
         from langchain_openai import OpenAIEmbeddings
@@ -83,8 +77,8 @@ def _build_default_backend(
         kwargs: dict[str, Any] = {
             "model": model_name,
             "dimensions": dimensions,
-            "timeout": timeout_seconds,
-            "max_retries": max_retries,
+            "timeout": TIMEOUT_SECONDS,
+            "max_retries": MAX_RETRIES,
         }
         if api_key:
             kwargs["api_key"] = SecretStr(api_key)
@@ -96,8 +90,8 @@ def _build_default_backend(
     g_kwargs: dict[str, Any] = {
         "model": model_name,
         "output_dimensionality": dimensions,
-        "request_timeout": timeout_seconds,
-        "max_retries": max_retries,
+        "request_timeout": TIMEOUT_SECONDS,
+        "max_retries": MAX_RETRIES,
     }
     if api_key:
         g_kwargs["google_api_key"] = SecretStr(api_key)
@@ -115,9 +109,6 @@ class EmbeddingClient:
         dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS,
         api_key: str | None = None,
         backend: EmbeddingBackend | None = None,
-        batch_size: int = MAX_BATCH_SIZE,
-        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
-        max_retries: int = DEFAULT_MAX_RETRIES,
         usage_recorder: UsageRecorder | None = None,
     ) -> None:
         provider, model_name = parse_embedding_model_id(model_id)
@@ -125,9 +116,6 @@ class EmbeddingClient:
         self._provider = provider
         self._model_name = model_name
         self._dimensions = dimensions
-        self._batch_size = max(1, min(MAX_BATCH_SIZE, batch_size))
-        self._timeout_seconds = timeout_seconds
-        self._max_retries = max_retries
         self._usage_recorder = usage_recorder
         self._backend: EmbeddingBackend = (
             backend
@@ -137,8 +125,6 @@ class EmbeddingClient:
                 model_name=model_name,
                 dimensions=dimensions,
                 api_key=api_key,
-                timeout_seconds=timeout_seconds,
-                max_retries=max_retries,
             )
         )
 
@@ -187,14 +173,14 @@ class EmbeddingClient:
         start = time.monotonic()
 
         try:
-            for offset in range(0, len(texts), self._batch_size):
-                batch = list(texts[offset : offset + self._batch_size])
+            for offset in range(0, len(texts), MAX_BATCH_SIZE):
+                batch = list(texts[offset : offset + MAX_BATCH_SIZE])
                 kwargs: dict[str, Any] = {}
                 if self._provider == "google":
                     kwargs["task_type"] = "RETRIEVAL_DOCUMENT"
                     kwargs["output_dimensionality"] = self._dimensions
                     if titles is not None:
-                        kwargs["titles"] = list(titles[offset : offset + self._batch_size])
+                        kwargs["titles"] = list(titles[offset : offset + MAX_BATCH_SIZE])
                 vecs = await self._backend.aembed_documents(batch, **kwargs)
                 if len(vecs) != len(batch):
                     raise EmbeddingError(

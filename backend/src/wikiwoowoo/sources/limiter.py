@@ -25,10 +25,11 @@ from wikiwoowoo.core.metrics import (
 
 logger = get_logger(__name__)
 
+BURST_CAPACITY = 10
 PERMIT_LEASE_SECONDS = 60
 WAITING_EVENT_THRESHOLD_SECONDS = 2.0
 FAST_POLL_AFTER_SECONDS = 10.0
-DEFAULT_MAX_WAIT_SECONDS = 120.0
+MAX_WAIT_SECONDS = 120.0
 
 
 class LimiterWaitTimeoutError(TimeoutError):
@@ -274,17 +275,11 @@ class WikiLimiter:
         *,
         db_url: str | None = None,
         rate_per_min: int = 150,
-        capacity: int = 10,
-        lease_seconds: int = PERMIT_LEASE_SECONDS,
-        max_wait_seconds: float = DEFAULT_MAX_WAIT_SECONDS,
         waiting_event_threshold: float = WAITING_EVENT_THRESHOLD_SECONDS,
     ) -> None:
         self._pool = pool
         self._db_url = db_url
         self._rate_per_min = rate_per_min
-        self._capacity = capacity
-        self._lease_seconds = lease_seconds
-        self._max_wait_seconds = max_wait_seconds
         self._waiting_event_threshold = waiting_event_threshold
 
     async def _wait_for_notify_or_sleep(
@@ -313,14 +308,14 @@ class WikiLimiter:
         max_wait_seconds: float | None = None,
     ) -> None:
         """Wait until one rate-limiter token can be debited (for retry attempts)."""
-        limit = self._max_wait_seconds if max_wait_seconds is None else max_wait_seconds
+        limit = MAX_WAIT_SECONDS if max_wait_seconds is None else max_wait_seconds
         start = time.monotonic()
         while True:
             async with self._pool.connection() as conn:
                 ok, hint = await consume_token_only(
                     conn,
                     rate_per_min=self._rate_per_min,
-                    capacity=self._capacity,
+                    capacity=BURST_CAPACITY,
                 )
                 await conn.commit()
             if ok:
@@ -348,8 +343,6 @@ class WikiLimiter:
         run_id: UUID | None = None,
         on_waiting: Callable[[float], Awaitable[None]] | None = None,
         fallback_wait_seconds: float | None = None,
-        max_wait_seconds: float | None = None,
-        use_listen: bool = True,
     ) -> AsyncIterator[PermitHandle]:
         """Acquire one permit + token, waiting on ``wk_wiki`` + jittered polling.
 
@@ -358,14 +351,13 @@ class WikiLimiter:
         If wait exceeds ``waiting_event_threshold`` (2s), calls ``on_waiting`` once.
         """
         start = time.monotonic()
-        wait_limit = self._max_wait_seconds if max_wait_seconds is None else max_wait_seconds
-        deadline = start + wait_limit
+        deadline = start + MAX_WAIT_SECONDS
         waiting_emitted = False
         slot: int | None = None
         notify_conn: psycopg.AsyncConnection[Any] | None = None
 
         try:
-            if use_listen and self._db_url:
+            if self._db_url:
                 try:
                     notify_conn = await psycopg.AsyncConnection.connect(
                         self._db_url, autocommit=True, row_factory=dict_row
@@ -382,9 +374,8 @@ class WikiLimiter:
                         conn,
                         holder=holder,
                         run_id=run_id,
-                        lease_seconds=self._lease_seconds,
                         rate_per_min=self._rate_per_min,
-                        capacity=self._capacity,
+                        capacity=BURST_CAPACITY,
                     )
                     await conn.commit()
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 from datetime import UTC, date, datetime
@@ -15,8 +16,9 @@ from wikiwoowoo.cli.common import (
     current_actor,
     get_migrate_db_url,
     record_audit,
-    try_load_settings,
 )
+from wikiwoowoo.core.config import load_settings
+from wikiwoowoo.worker.emails import send_direct_operator_alert
 
 users_app = typer.Typer(help="Operator user moderation and quotas (D-79 C-6 plural).")
 spend_cap_app = typer.Typer(help="Inspect and adjust global daily spend cap state.")
@@ -382,11 +384,7 @@ def alert_test(
     db_url: Annotated[str | None, typer.Option("--db-url")] = None,
 ) -> None:
     """Send a synthetic operator alert to configured webhook/outbox and audit it (C-6)."""
-    import asyncio
-
-    from wikiwoowoo.worker.emails import send_direct_operator_alert
-
-    settings = try_load_settings()
+    settings = load_settings()
     sent = asyncio.run(
         send_direct_operator_alert(
             settings,

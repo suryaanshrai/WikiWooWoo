@@ -86,14 +86,6 @@ def verify_password_constant_time(password: str, password_hash: str | None) -> b
     return verify_password(password, password_hash)
 
 
-def needs_rehash(password_hash: str) -> bool:
-    """Return True if an existing argon2id hash should be upgraded."""
-    try:
-        return _HASHER.check_needs_rehash(password_hash)
-    except InvalidHashError:
-        return True
-
-
 def validate_password_policy(password: str, *, field_name: str = "password") -> str:
     """Validate NIST-style password policy: 10..128 chars, not in breached list."""
     if not (10 <= len(password) <= 128):

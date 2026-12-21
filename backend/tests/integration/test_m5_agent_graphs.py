@@ -14,6 +14,7 @@ import pytest_asyncio
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableLambda
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from typer.testing import CliRunner
 
 from wikiwoowoo.agent.runner import AgentRunner
 from wikiwoowoo.agent.schemas import (
@@ -24,6 +25,7 @@ from wikiwoowoo.agent.schemas import (
     PickArticlesOutput,
 )
 from wikiwoowoo.agent.tools import AgentDeps, exec_fetch_article
+from wikiwoowoo.cli.main import app
 from wikiwoowoo.core.config import Settings
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.context import UserContext
@@ -31,7 +33,6 @@ from wikiwoowoo.db.pools import create_app_pool, create_checkpointer_pool
 from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
-from wikiwoowoo.indexing.purge import purge_article
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.llm.errors import (
     CostReserveReachedError,
@@ -557,7 +558,10 @@ async def test_fast_graph_happy_path_and_post_purge_survival(m5_env: dict[str, A
         assert (await tcur.fetchone())["cnt"] == 2
 
         # Phase 0 post-purge survival: purge article 101 from shared collection.
-        await purge_article(m5_env["app_pool"], 101)
+        purged = CliRunner().invoke(
+            app, ["article", "purge", "101", "--yes", "--db-url", m5_env["db_url"]]
+        )
+        assert purged.exit_code == 0, purged.output
 
         # Answer, citations, topics, and run_evidence MUST survive intact.
         detail_after = await runs_repo.get_run_detail(conn, m5_env["ctx"], run_row["id"])

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import sys
 import time
 from pathlib import Path
@@ -10,7 +9,9 @@ from typing import Annotated, Literal
 
 import httpx
 import typer
+import uvicorn
 
+from wikiwoowoo.api.selftest import run_cli_selftest
 from wikiwoowoo.cli.admin import (
     alert_app,
     audit_app,
@@ -60,21 +61,10 @@ def run_api(
     port: Annotated[int, typer.Option("--port")] = 8080,
     reload: Annotated[bool, typer.Option("--reload")] = False,
 ) -> None:
-    """Start the FastAPI + EventHub server (implemented in M1+)."""
+    """Start the API server."""
     configure_windows_event_loop()
     settings = load_settings()
     settings.validate_for_role("api")
-    try:
-        importlib.import_module("wikiwoowoo.api.app")
-    except ModuleNotFoundError as exc:
-        typer.echo(
-            "API server module (wikiwoowoo.api.app) is not implemented yet (scheduled for M1).",
-            err=True,
-        )
-        raise typer.Exit(code=1) from exc
-
-    import uvicorn
-
     uvicorn.run(
         "wikiwoowoo.api.app:create_app",
         factory=True,
@@ -92,19 +82,13 @@ def run_api(
 
 @app.command("worker")
 def run_worker() -> None:
-    """Start the background worker + maintenance leader (implemented in M4+)."""
+    """Start the background worker."""
     configure_windows_event_loop()
     settings = load_settings()
     settings.validate_for_role("worker")
-    try:
-        worker_mod = importlib.import_module("wikiwoowoo.worker.main")
-    except ModuleNotFoundError as exc:
-        typer.echo(
-            "Worker module (wikiwoowoo.worker.main) is not implemented yet (scheduled for M4).",
-            err=True,
-        )
-        raise typer.Exit(code=1) from exc
-    worker_mod.main()
+    from wikiwoowoo.worker.main import main
+
+    main()
 
 
 @app.command("migrate")
@@ -181,14 +165,5 @@ def config_check(
 def selftest_stream(
     long: Annotated[bool, typer.Option("--long", help="Run extended keepalive check.")] = False,
 ) -> None:
-    """Run the proxy streaming self-test on demand (implemented in M4)."""
-    try:
-        selftest_mod = importlib.import_module("wikiwoowoo.api.selftest")
-    except ModuleNotFoundError as exc:
-        typer.echo(
-            "Streaming self-test (wikiwoowoo.api.selftest) is not implemented yet "
-            "(scheduled for M4).",
-            err=True,
-        )
-        raise typer.Exit(code=1) from exc
-    selftest_mod.run_cli_selftest(long=long)
+    """Check that the reverse proxy passes event streams through unbuffered."""
+    run_cli_selftest(long=long)

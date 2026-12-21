@@ -21,12 +21,10 @@ class TurnstileVerifier:
         secret_key: str | None,
         env_enabled: bool,
         http_client: httpx.AsyncClient | None = None,
-        verify_url: str = TURNSTILE_VERIFY_URL,
     ) -> None:
         self._secret_key = secret_key
         self._env_enabled = env_enabled
         self._client = http_client
-        self._verify_url = verify_url
 
     def is_enabled(self, *, db_flag_enabled: bool = True) -> bool:
         """Turnstile is enforced iff both env CAPTCHA_ENABLED and DB flag are True."""
@@ -65,10 +63,10 @@ class TurnstileVerifier:
 
         try:
             if self._client is not None:
-                resp = await self._client.post(self._verify_url, data=payload, timeout=5.0)
+                resp = await self._client.post(TURNSTILE_VERIFY_URL, data=payload, timeout=5.0)
             else:
                 async with httpx.AsyncClient(timeout=5.0) as client:
-                    resp = await client.post(self._verify_url, data=payload)
+                    resp = await client.post(TURNSTILE_VERIFY_URL, data=payload)
         except httpx.HTTPError as exc:
             logger.warning("turnstile_request_failed", error=type(exc).__name__)
             raise BadRequestError(

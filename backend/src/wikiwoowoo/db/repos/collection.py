@@ -146,24 +146,22 @@ async def get_reusable_article(
     *,
     page_id: int,
     run_id: UUID | None = None,
-    for_share: bool = True,
 ) -> ArticleStatus | None:
     """Return article if ``ready`` and unexpired; optionally lock ``FOR SHARE`` & link.
 
     When ``run_id`` is provided, inserts ``run_articles(relation='reused')`` in the same
     transaction so purge cannot race between reuse check and link (concurrency-and-budgets.md §4.4).
     """
-    lock_clause = "FOR SHARE" if for_share else ""
     cur = await conn.execute(
-        f"""
+        """
         SELECT page_id, title, canonical_url, rev_id, status, ingested_at, expires_at,
                purged_at, last_error, truncated, chunk_count, embedding_model, extraction_source
         FROM articles
         WHERE page_id = %s
           AND status = 'ready'
           AND expires_at > now()
-        {lock_clause}
-        """,  # noqa: S608
+        FOR SHARE
+        """,
         (page_id,),
     )
     row = await cur.fetchone()
@@ -476,52 +474,3 @@ async def purge_expired_batch(
     return len(victim_ids)
 
 
-async def purge_single_article(
-    conn: AsyncConnection[Any],
-    page_id: int,
-) -> str:
-    """Purge one article if no active run references it.
-
-    Returns ``'purged'``, ``'active_run'``, or ``'not_found'``.
-    """
-    locked = await conn.execute(
-        """
-        SELECT page_id
-        FROM articles
-        WHERE page_id = %s
-        FOR UPDATE
-        """,
-        (page_id,),
-    )
-    if await locked.fetchone() is None:
-        return "not_found"
-
-    active = await conn.execute(
-        """
-        SELECT r.id
-        FROM run_articles ra
-        JOIN runs r ON r.id = ra.run_id
-        WHERE ra.page_id = %s
-          AND r.status = ANY(%s)
-        LIMIT 1
-        """,
-        (page_id, list(ACTIVE_RUN_STATUSES)),
-    )
-    if await active.fetchone() is not None:
-        return "active_run"
-
-    await conn.execute("DELETE FROM chunks WHERE page_id = %s", (page_id,))
-    await conn.execute("DELETE FROM sections WHERE page_id = %s", (page_id,))
-    await conn.execute("DELETE FROM article_sources WHERE page_id = %s", (page_id,))
-    await conn.execute(
-        """
-        UPDATE articles
-        SET status = 'purged',
-            purged_at = now(),
-            chunk_count = 0,
-            expires_at = NULL
-        WHERE page_id = %s
-        """,
-        (page_id,),
-    )
-    return "purged"

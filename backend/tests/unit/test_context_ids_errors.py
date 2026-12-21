@@ -28,8 +28,6 @@ def test_user_context_immutability_and_scopes() -> None:
         token_id=new_uuid7(),
     )
 
-    assert ctx.has_scope("runs:read") is True
-    assert ctx.has_scope("runs:write") is False
     ctx.require_scope("runs:read")
 
     with pytest.raises(ForbiddenError) as exc_info:

@@ -36,23 +36,6 @@ class RunExecutionContext:
 RunExecutor = Callable[[RunExecutionContext], Awaitable[None]]
 
 
-async def unimplemented_executor(ctx: RunExecutionContext) -> None:
-    """Placeholder executor used before M5 wires the LangGraph agent graphs."""
-    async with ctx.pool.connection() as conn:
-        await runs_repo.fail_run(
-            conn,
-            run_id=ctx.run_id,
-            end_reason="internal_error",
-            error_payload={
-                "code": "agent_not_configured",
-                "message": "Research agent runner is not wired in this build.",
-            },
-            worker_id=ctx.worker_id,
-            browser_ack_seconds=ctx.settings.BROWSER_ACK_SECONDS,
-        )
-        await conn.commit()
-
-
 def default_worker_id() -> str:
     return f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
 
@@ -66,17 +49,16 @@ class RunWorker:
         pool: Any,
         db_url: str,
         settings: Settings,
-        executor: RunExecutor | None = None,
+        executor: RunExecutor,
         worker_id: str | None = None,
         poll_interval_seconds: float = 2.0,
         heartbeat_interval_seconds: float | None = None,
         heartbeat_file: Path | None = Path("/tmp/heartbeat"),  # noqa: S108
-        drain_timeout_seconds: float = 30.0,
     ) -> None:
         self._pool = pool
         self._db_url = db_url
         self._settings = settings
-        self._executor: RunExecutor = executor or unimplemented_executor
+        self._executor = executor
         self.worker_id = worker_id or default_worker_id()
         self._poll_interval = poll_interval_seconds
         self._heartbeat_interval = (
@@ -85,7 +67,6 @@ class RunWorker:
             else float(settings.RUN_HEARTBEAT_SECONDS)
         )
         self._heartbeat_file = heartbeat_file
-        self._drain_timeout = drain_timeout_seconds
 
         self._active_tasks: dict[uuid.UUID, asyncio.Task[None]] = {}
         self._cancel_events: dict[uuid.UUID, asyncio.Event] = {}
@@ -150,9 +131,8 @@ class RunWorker:
         if task is not None and not task.done():
             task.cancel()
 
-    async def drain(self, timeout_seconds: float | None = None) -> int:
+    async def drain(self, timeout_seconds: float) -> int:
         """Gracefully stop admitting, wait up to ``timeout_seconds``, and requeue survivors."""
-        timeout = self._drain_timeout if timeout_seconds is None else timeout_seconds
         self._draining = True
         self._stop_event.set()
         self._wake_event.set()
@@ -183,7 +163,7 @@ class RunWorker:
             return 0
 
         tasks = [t for _, t in running]
-        done, pending = await asyncio.wait(tasks, timeout=timeout)
+        done, pending = await asyncio.wait(tasks, timeout=timeout_seconds)
         _ = done
         if not pending:
             return 0
@@ -205,9 +185,6 @@ class RunWorker:
                     requeued += 1
             await conn.commit()
         return requeued
-
-    async def stop(self) -> int:
-        return await self.drain(self._drain_timeout)
 
     async def _execute_run(
         self,

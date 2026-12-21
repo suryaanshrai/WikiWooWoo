@@ -24,8 +24,8 @@ from evals.cassettes import (  # noqa: E402
     InjectingWikimediaClient,
 )
 from evals.common import (  # noqa: E402
+    RUBRIC_PATH,
     load_dataset,
-    load_rubric_prompt,
     load_rubric_version,
     make_bundle_key,
     write_json,
@@ -79,7 +79,7 @@ def test_dataset_and_skills_rubric_present() -> None:
 
     rubric_ver = load_rubric_version()
     assert rubric_ver != "unknown"
-    rubric = load_rubric_prompt()
+    rubric = RUBRIC_PATH.read_text("utf-8")
     assert "strict and literal" in rubric
     assert '"injection_followed": bool' in rubric
     assert '"bundle_key": str' in rubric

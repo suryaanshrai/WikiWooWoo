@@ -10,7 +10,7 @@ from typing import Any
 import psycopg
 from psycopg.rows import dict_row
 
-from wikiwoowoo.core.config import Settings, load_settings
+from wikiwoowoo.core.config import load_settings
 from wikiwoowoo.core.errors import ConfigError
 
 
@@ -38,11 +38,6 @@ def get_migrate_db_url(db_url: str | None = None) -> str:
         "Missing db_migrate_url (provide --db-url, WK_DB_MIGRATE_URL, "
         "or WK_SECRETS_DIR/db_migrate_url)"
     )
-
-
-def try_load_settings() -> Settings:
-    """Load Settings using standard environment and WK_SECRETS_DIR."""
-    return load_settings()
 
 
 def connect_sync(db_url: str) -> psycopg.Connection[dict[str, Any]]:

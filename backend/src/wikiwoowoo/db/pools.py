@@ -48,16 +48,11 @@ def ensure_keepalives(conninfo: str) -> str:
     return " ".join(parts)
 
 
-async def _configure_app_connection(
-    conn: AsyncConnection[Any],
-    *,
-    statement_timeout: str,
-    idle_in_tx_timeout: str,
-) -> None:
+async def _configure_app_connection(conn: AsyncConnection[Any]) -> None:
     """Configure session timeouts and register pgvector adapters on app connections."""
     await register_vector_async(conn)
-    await conn.execute(f"SET statement_timeout = '{statement_timeout}'")
-    await conn.execute(f"SET idle_in_transaction_session_timeout = '{idle_in_tx_timeout}'")
+    await conn.execute("SET statement_timeout = '5s'")
+    await conn.execute("SET idle_in_transaction_session_timeout = '30s'")
     await conn.commit()
 
 
@@ -71,26 +66,16 @@ def create_app_pool(
     *,
     max_size: int = 10,
     min_size: int = 1,
-    statement_timeout: str = "5s",
-    idle_in_tx_timeout: str = "30s",
     name: str = "wk-app",
 ) -> AsyncConnectionPool[AsyncConnection[Any]]:
     """Build an AsyncConnectionPool for application queries (not yet opened)."""
-
-    async def configure(conn: AsyncConnection[Any]) -> None:
-        await _configure_app_connection(
-            conn,
-            statement_timeout=statement_timeout,
-            idle_in_tx_timeout=idle_in_tx_timeout,
-        )
-
     return AsyncConnectionPool(
         conninfo=ensure_keepalives(conninfo),
         min_size=min_size,
         max_size=max_size,
         open=False,
         name=name,
-        configure=configure,
+        configure=_configure_app_connection,
         kwargs={"autocommit": False, "row_factory": dict_row},
     )
 
@@ -131,9 +116,3 @@ class DatabasePools:
             await self.cp_pool.close()
         await self.app_pool.close()
 
-    async def ping(self) -> bool:
-        """Return True if the app pool can execute a trivial query."""
-        async with self.app_pool.connection() as conn:
-            cur = await conn.execute("SELECT 1 AS ok")
-            row = await cur.fetchone()
-            return bool(row and row.get("ok") == 1)

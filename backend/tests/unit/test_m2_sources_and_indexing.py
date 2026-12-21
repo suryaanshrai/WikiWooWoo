@@ -473,9 +473,8 @@ async def test_embedding_client_gemini_batching_and_no_fallback() -> None:
         dimensions=1536,
         backend=BrokenBackend(),
     )
-    with pytest.raises(EmbeddingError) as exc:
+    with pytest.raises(EmbeddingError):
         await broken.embed_documents(["hello"])
-    assert exc.value.reason == "embedding_unavailable"
 
 
 @pytest.mark.asyncio

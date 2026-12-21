@@ -7,7 +7,6 @@ import json
 import re
 import unicodedata
 import uuid
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
@@ -36,15 +35,6 @@ MAX_RUN_ATTEMPTS = 3
 _REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
 RunMode = Literal["fast", "detailed"]
-RunStatus = Literal[
-    "queued",
-    "running",
-    "awaiting_clarification",
-    "completed",
-    "completed_with_gaps",
-    "failed",
-    "cancelled",
-]
 TERMINAL_STATUSES: frozenset[str] = frozenset(
     {"completed", "completed_with_gaps", "failed", "cancelled"}
 )
@@ -1731,7 +1721,6 @@ async def sweep_expired_clarifications(
     conn: AsyncConnection[Any],
     *,
     browser_ack_seconds: int = 30,
-    delete_checkpoint_fn: Callable[[uuid.UUID], Awaitable[None]] | None = None,
 ) -> int:
     """Leader 60s job: T10b expire open clarifications past ``CLARIFICATION_TTL`` (D-53)."""
     cur = await conn.execute(
@@ -1774,10 +1763,7 @@ async def sweep_expired_clarifications(
             (run_id,),
         )
 
-        if delete_checkpoint_fn is not None:
-            await delete_checkpoint_fn(run_id)
-        else:
-            await delete_checkpoint_thread(conn, run_id)
+        await delete_checkpoint_thread(conn, run_id)
 
         await _announce_end(
             conn,

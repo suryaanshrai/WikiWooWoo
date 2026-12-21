@@ -13,8 +13,8 @@ from wikiwoowoo.core.metrics import wk_retrieval_duration_seconds
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 
 RRF_K = 60.0
-DEFAULT_CANDIDATE_LIMIT = 40
-DEFAULT_HNSW_EF_SEARCH = 64
+CANDIDATE_LIMIT = 40
+HNSW_EF_SEARCH = 64
 R4_EXPAND_TOP_HITS = 4
 
 # Any query word may match and ts_rank puts passages with more of them first. The agent sends whole
@@ -80,23 +80,16 @@ def _row_to_chunk(row: dict[str, Any], *, score: float) -> RetrievedChunk:
     )
 
 
-async def _prepare_vector_tx(
-    conn: AsyncConnection[Any],
-    *,
-    ef_search: int = DEFAULT_HNSW_EF_SEARCH,
-) -> None:
-    await conn.execute(f"SET LOCAL hnsw.ef_search = {int(ef_search)}")
+async def _prepare_vector_tx(conn: AsyncConnection[Any]) -> None:
+    await conn.execute(f"SET LOCAL hnsw.ef_search = {HNSW_EF_SEARCH}")
     await conn.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
 
 
 class VectorRetriever:
     """R1: Pure pgvector cosine HNSW retrieval over unexpired chunks."""
 
-    def __init__(
-        self, embeddings: EmbeddingClient, *, ef_search: int = DEFAULT_HNSW_EF_SEARCH
-    ) -> None:
+    def __init__(self, embeddings: EmbeddingClient) -> None:
         self._embeddings = embeddings
-        self._ef_search = ef_search
 
     async def retrieve(
         self,
@@ -110,7 +103,7 @@ class VectorRetriever:
         start = time.monotonic()
         qvec = HalfVector(query_vector or await self._embeddings.embed_query(query))
         async with conn.transaction():
-            await _prepare_vector_tx(conn, ef_search=self._ef_search)
+            await _prepare_vector_tx(conn)
             cur = await conn.execute(
                 """
                 SELECT c.id AS chunk_id, c.page_id, c.rev_id, c.section_id, c.ordinal,
@@ -172,18 +165,8 @@ class FtsRetriever:
 class HybridRrfRetriever:
     """R3: Default hybrid vector + FTS Reciprocal Rank Fusion retriever (D-33, D-38)."""
 
-    def __init__(
-        self,
-        embeddings: EmbeddingClient,
-        *,
-        candidate_limit: int = DEFAULT_CANDIDATE_LIMIT,
-        ef_search: int = DEFAULT_HNSW_EF_SEARCH,
-        rrf_k: float = RRF_K,
-    ) -> None:
+    def __init__(self, embeddings: EmbeddingClient) -> None:
         self._embeddings = embeddings
-        self._candidate_limit = candidate_limit
-        self._ef_search = ef_search
-        self._rrf_k = rrf_k
 
     async def retrieve(
         self,
@@ -197,7 +180,7 @@ class HybridRrfRetriever:
         start = time.monotonic()
         qvec = HalfVector(query_vector or await self._embeddings.embed_query(query))
         async with conn.transaction():
-            await _prepare_vector_tx(conn, ef_search=self._ef_search)
+            await _prepare_vector_tx(conn)
             cur = await conn.execute(
                 f"""
                 WITH vec AS (
@@ -243,7 +226,7 @@ class HybridRrfRetriever:
                 JOIN sections s ON s.id = c.section_id
                 ORDER BY f.rrf_score DESC, c.id ASC
                 """,  # noqa: S608
-                (qvec, self._candidate_limit, query, self._candidate_limit, self._rrf_k, k),
+                (qvec, CANDIDATE_LIMIT, query, CANDIDATE_LIMIT, RRF_K, k),
             )
             rows = await cur.fetchall()
         wk_retrieval_duration_seconds.labels(strategy="R3").observe(time.monotonic() - start)
@@ -253,14 +236,8 @@ class HybridRrfRetriever:
 class HybridNeighborRetriever:
     """R4: Hybrid RRF plus in-section neighbour expansion for top hits."""
 
-    def __init__(
-        self,
-        base: HybridRrfRetriever,
-        *,
-        expand_top_hits: int = R4_EXPAND_TOP_HITS,
-    ) -> None:
+    def __init__(self, base: HybridRrfRetriever) -> None:
         self._base = base
-        self._expand_top_hits = expand_top_hits
 
     async def retrieve(
         self,
@@ -278,7 +255,7 @@ class HybridNeighborRetriever:
         expanded: list[RetrievedChunk] = list(hits)
 
         async with conn.transaction():
-            for hit in hits[: self._expand_top_hits]:
+            for hit in hits[: R4_EXPAND_TOP_HITS]:
                 cur = await conn.execute(
                     """
                     SELECT c.id AS chunk_id, c.page_id, c.rev_id, c.section_id, c.ordinal,

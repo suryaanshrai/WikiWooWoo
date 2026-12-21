@@ -12,12 +12,14 @@ import httpx
 import psycopg
 import pytest
 import respx
+from typer.testing import CliRunner
 
+from wikiwoowoo.cli.main import app
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.pools import create_app_pool
 from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
-from wikiwoowoo.indexing.purge import purge_article, purge_expired_articles
+from wikiwoowoo.indexing.purge import purge_expired_articles
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.retrieval.snapshots import EvidenceSnapshotter, load_run_evidence
 from wikiwoowoo.retrieval.strategies import build_retriever
@@ -337,7 +339,7 @@ async def test_article_finishing_between_reads_is_reused(
             poll_interval_seconds=0.05,
         )
         result, _ = await pipe._wait_for_owner(
-            page_id=1, run_id=new_uuid7(), title="T", canonical_url="u"
+            page_id=1, run_id=new_uuid7()
         )
         assert result == "reused"
         assert reads == 2
@@ -461,9 +463,13 @@ async def test_ttl_filter_purge_active_run_survival_and_run_evidence(
         assert row_8001 is not None and row_8001["status"] == "ready"
 
         # Single-article purge refuses 8001 (active run), succeeds on 8002 (completed run)
-        assert await purge_article(pool, 8001) == "active_run"
-        assert await purge_article(pool, 8002) == "purged"
-        assert await purge_article(pool, 999999) == "not_found"
+        def purge(page_id: int) -> str:
+            command = ["article", "purge", str(page_id), "--yes", "--db-url", test_db_url]
+            return CliRunner().invoke(app, command).output
+
+        assert "active run" in purge(8001)
+        assert "Purged article" in purge(8002)
+        assert "not found" in purge(999999)
 
         # run_evidence survives purge of 8002 completely intact
         async with pool.connection() as conn:
