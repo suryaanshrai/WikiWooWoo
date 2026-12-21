@@ -45,6 +45,7 @@ wikiwoowoo = "wikiwoowoo.cli.main:app"
 dev = [
     "pytest>=8.3,<9",
     "pytest-asyncio>=0.25,<1",
+    "pytest-cov>=6,<8",
     "hypothesis>=6.120,<7",
     "testcontainers[postgres]>=4.9,<5",
     "respx>=0.22,<1",
@@ -86,3 +87,11 @@ strict = true
 mypy_path = "src"
 plugins = ["pydantic.mypy"]
 ignore_missing_imports = true
+
+[tool.coverage.run]
+source = ["wikiwoowoo"]
+branch = true
+concurrency = ["thread", "greenlet"]
+
+[tool.coverage.report]
+exclude_also = ["if TYPE_CHECKING:"]
