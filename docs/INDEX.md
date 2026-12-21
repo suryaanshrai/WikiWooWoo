@@ -31,7 +31,7 @@ Rules: `decisions-log.md` overrides everything older. Never read a whole folder.
 **00-frd/** (outline: `00-frd/_OUTLINE.md`)
 - `00-frd/checkpoint-3-questions.md` 33K: Consolidated open decisions from wave-3 documentation folders. Resolved at checkpoint 3: see decisions-log D-7
 - `00-frd/consistency-review.md` 39K: Status: completed (2026-12-21). Scope: cross-doc consistency pass across docs/ against docs/00-frd/decisions-l
-- `00-frd/decisions-log.md` 19K: Append-only. Each entry: date, decision, reason or source. Later entries override earlier ones; mark overridde
+- `00-frd/decisions-log.md` 20K: Append-only. Each entry: date, decision, reason or source. Later entries override earlier ones; mark overridde
 - `00-frd/FRD.md` 10K: Status: draft v0.1 (2026-12-21). Source: problem_statement.md, user's Excalidraw design (proposed-design.md), 
 - `00-frd/proposed-design.md` 5K: Source: C:\Users\USER\Desktop\Untitled-2025-10-14-1445.excalidraw. Deleted elements omitted. Text kept as writ
 

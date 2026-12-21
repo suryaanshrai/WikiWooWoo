@@ -57,7 +57,8 @@ describe('finish notification', () => {
   it.each([
     ['delivered_browser', 0, 'Notification delivered in the browser'],
     ['delivered_email', 1, 'Notification delivered by email'],
-    ['pending_email', 2, 'Notification not delivered yet, trying again'],
+    ['pending_email', 0, 'Notification email on its way'],
+    ['pending_retry', 2, 'Notification not delivered yet, trying again'],
     ['failed', 5, 'Notification could not be delivered'],
   ])('shows %s after %i attempts', async (status, attempts, text) => {
     authed()

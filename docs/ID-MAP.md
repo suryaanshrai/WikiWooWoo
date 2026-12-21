@@ -101,6 +101,8 @@ Where each ID is defined. For every mention use Grep, e.g. `rg -n "D-61" docs`.
 - D-82: 00-frd/decisions-log.md:120
 - D-83: 00-frd/decisions-log.md:121
 - D-84: 00-frd/decisions-log.md:122
+- D-85: 00-frd/decisions-log.md:123
+- D-86: 00-frd/decisions-log.md:124
 - EVAL-1: 00-frd/FRD.md:88
 - EVAL-2: 00-frd/FRD.md:89
 - EVAL-3: 00-frd/FRD.md:90

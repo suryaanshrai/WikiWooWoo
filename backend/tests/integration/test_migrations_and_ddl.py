@@ -12,6 +12,7 @@ from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.migrate import run_migrations
 from wikiwoowoo.db.pools import DatabasePools, create_app_pool, create_checkpointer_pool
 
+HEAD_REVISION = "0002_sources_section_index"
 EXPECTED_V1_TABLES: frozenset[str] = frozenset(
     {
         "users",
@@ -59,8 +60,8 @@ EXPECTED_V1_TABLES: frozenset[str] = frozenset(
 def test_migrate_is_idempotent_via_cli_and_python(test_db_url: str) -> None:
     first = run_migrations(test_db_url)
     second = run_migrations(test_db_url)
-    assert first.alembic_head == "0001_initial_schema"
-    assert second.alembic_head == "0001_initial_schema"
+    assert first.alembic_head == HEAD_REVISION
+    assert second.alembic_head == HEAD_REVISION
     assert first.extensions_verified == ("citext", "vector")
     assert second.extensions_verified == ("citext", "vector")
     assert set(second.checkpointer_tables) >= {
@@ -73,7 +74,7 @@ def test_migrate_is_idempotent_via_cli_and_python(test_db_url: str) -> None:
     runner = CliRunner()
     cli_res = runner.invoke(app, ["migrate", "--db-url", test_db_url])
     assert cli_res.exit_code == 0, cli_res.output
-    assert "0001_initial_schema" in cli_res.output
+    assert HEAD_REVISION in cli_res.output
 
 
 @pytest.mark.integration

@@ -26,7 +26,10 @@ function notificationText(n: { status: string; attempts: number }): string | nul
       return 'Notification delivered by email'
     case 'pending_browser':
       return 'Notification waiting for an open tab'
+    case 'pending_retry':
+      return 'Notification not delivered yet, trying again'
     case 'pending_email':
+    case 'sending':
       return n.attempts > 0 ? 'Notification not delivered yet, trying again' : 'Notification email on its way'
     case 'failed':
       return 'Notification could not be delivered'
