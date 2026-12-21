@@ -14,6 +14,8 @@ dist/
 .env
 .env.*
 !.env.example
+/secrets/
+/config/app.env
 
 # Eval outputs
 evals/reports/

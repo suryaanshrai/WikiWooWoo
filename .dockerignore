@@ -1,0 +1,12 @@
+# Send only what the Dockerfile copies.
+*
+!frontend
+!backend
+!config
+backend/tests
+config/app.env
+**/node_modules
+**/dist
+**/test-results
+**/__pycache__
+**/.*

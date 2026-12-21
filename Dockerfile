@@ -1,16 +1,12 @@
 # syntax=docker/dockerfile:1.7
 
-# Stage 1: Frontend SPA build (builds empty placeholder when frontend/ is not yet scaffolded)
+# Stage 1: build the browser app
 FROM node:24-slim AS frontend-builder
-WORKDIR /build/frontend
-COPY . /build/repo
-RUN mkdir -p /build/dist && \
-    if [ -f /build/repo/frontend/package.json ]; then \
-      cp -r /build/repo/frontend/. /build/frontend/ && \
-      npm ci && \
-      npm run build && \
-      cp -r dist/. /build/dist/; \
-    fi
+WORKDIR /build
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
 
 # Stage 2: Python dependency install with uv
 FROM python:3.12-slim AS python-builder

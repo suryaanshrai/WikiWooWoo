@@ -1,4 +1,25 @@
+# Local use.
+#   Postgres and mail catcher only:           docker compose -f compose.dev.yaml up -d
+#   The whole app on http://localhost:8080:   docker compose -f compose.dev.yaml --profile app up --build
 name: wikiwoowoo-dev
+
+x-app: &app
+  image: wikiwoowoo:dev
+  build: .
+  profiles: ["app"]
+  environment:
+    PUBLIC_BASE_URL: http://localhost:8080
+    WIKIMEDIA_USER_AGENT_CONTACT: ${WIKIMEDIA_USER_AGENT_CONTACT:-local development}
+    GLOBAL_DAILY_SPEND_CAP_USD: ${GLOBAL_DAILY_SPEND_CAP_USD:-5.00}
+    SMTP_HOST: mailpit
+    SMTP_PORT: "1025"
+    SMTP_FROM: noreply@example.com
+    SMTP_TLS_MODE: none
+    CAPTCHA_ENABLED: "false"
+    LANGFUSE_ENABLED: "false"
+    TAVILY_FALLBACK_ENABLED: "false"
+  volumes:
+    - app_secrets:/run/secrets:ro
 
 services:
   postgres:
@@ -23,5 +44,41 @@ services:
       - "127.0.0.1:1025:1025"
       - "127.0.0.1:8025:8025"
 
+  secrets:
+    image: python:3.12-slim
+    profiles: ["app"]
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      DB_APP_URL: &db_url postgresql://wk_dev:wk_dev_password@postgres:5432/wikiwoowoo
+      DB_MIGRATE_URL: *db_url
+    volumes:
+      - app_secrets:/secrets
+      - ./deploy/scripts/dev-secrets.py:/dev-secrets.py:ro
+    command: ["python", "/dev-secrets.py"]
+
+  migrate:
+    <<: *app
+    command: ["migrate"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      secrets: { condition: service_completed_successfully }
+
+  api:
+    <<: *app
+    command: ["api", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
 volumes:
   pg_dev_data:
+  app_secrets:
