@@ -82,7 +82,7 @@ class PresetConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    mode: Literal["fast", "detailed", "research_map"]
+    mode: Literal["fast", "detailed"]
     stages: dict[str, StageConfig] = Field(min_length=1)
 
     def freeze_models(self) -> dict[str, list[str]]:
@@ -99,7 +99,7 @@ class ModelPresetsConfig(BaseModel):
     presets: dict[str, PresetConfig] = Field(min_length=1)
 
     def get_active_preset(self, mode: str) -> tuple[str, PresetConfig]:
-        """Look up ``(preset_id, PresetConfig)`` for ``fast`` / ``detailed`` / ``research_map``."""
+        """Look up ``(preset_id, PresetConfig)`` for ``fast`` or ``detailed``."""
         preset_id = self.active_presets.get(mode)
         if not preset_id:
             raise ConfigError(f"No active preset configured for mode {mode!r}")

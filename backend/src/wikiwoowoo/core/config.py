@@ -142,7 +142,6 @@ class Settings(BaseSettings):
     secrets: SecretsBundle = Field(default_factory=SecretsBundle)
 
     # Optional settings with spec defaults (00-core.md §16, D-79)
-    LANGGRAPH_STRICT_MSGPACK: bool = True
     # Problem statement NFR-1: "At most two research runs may be active at once" (D-84).
     GLOBAL_MAX_ACTIVE_RUNS: int = Field(default=2, ge=1, le=2)
     PER_USER_MAX_ACTIVE_RUNS: int = Field(default=2, ge=1)
@@ -176,13 +175,11 @@ class Settings(BaseSettings):
     FAST_VALIDATOR_ENABLED: bool = True
     FAST_LIGHT_JUDGE_ENABLED: bool = False
 
-    WIKIMEDIA_MAX_CONCURRENCY: int = Field(default=3, ge=1)
     WIKIMEDIA_RATE_PER_MIN: int = Field(default=150, ge=1)
     SEARCH_CANDIDATES: int = Field(default=10, ge=1)
     OVERVIEW_CHARS: int = Field(default=600, ge=100)
     MAX_ARTICLE_WIKITEXT_BYTES: int = Field(default=1_000_000, ge=1024)
     MAX_ARTICLE_HTML_BYTES: int = Field(default=10_000_000, ge=1024)
-    MAX_LOOKUPS_PER_RUN: int = Field(default=3, ge=1)
 
     TAVILY_FALLBACK_ENABLED: bool = True
     TAVILY_FALLBACK_WAIT_SECONDS: int = Field(default=5, ge=1)
@@ -207,10 +204,6 @@ class Settings(BaseSettings):
     OPS_ALERT_EMAIL: str = ""
     OPS_WEBHOOK_URL: str = ""
     HEARTBEAT_URL: str = ""
-    BACKUP_HEARTBEAT_URL: str = ""
-
-    RESEARCH_MAP_ENABLED: bool = False
-    RESEARCH_MAP_INSIGHTS_ENABLED: bool = False
 
     @field_validator(
         "CLARIFICATION_TTL", "CLARIFICATION_REMINDER_BEFORE", "INDEX_TTL", mode="before"

@@ -20,11 +20,6 @@ wk_sse_connections_active = Gauge(
     "Active open SSE connections",
     ["stream_type"],
 )
-wk_sse_reconnects_total = Counter(
-    "wk_sse_reconnects_total",
-    "Total SSE reconnects",
-    ["stream_type", "reason"],
-)
 wk_sse_event_lag_seconds = Histogram(
     "wk_sse_event_lag_seconds",
     "Lag between run_events.created_at and SSE socket write",
@@ -64,41 +59,6 @@ wk_runs_queued = Gauge(
 wk_runs_awaiting_clarification = Gauge(
     "wk_runs_awaiting_clarification",
     "Runs currently awaiting user clarification",
-)
-wk_runs_terminal_total = Counter(
-    "wk_runs_terminal_total",
-    "Terminal runs by mode, status, and end_reason",
-    ["mode", "status", "end_reason"],
-)
-wk_run_active_duration_seconds = Histogram(
-    "wk_run_active_duration_seconds",
-    "Active execution duration excluding queue and pause time",
-    ["mode", "revised"],
-)
-wk_run_queue_wait_seconds = Histogram(
-    "wk_run_queue_wait_seconds",
-    "Time spent queued before admission",
-    ["mode", "queued_reason"],
-)
-wk_run_first_event_seconds = Histogram(
-    "wk_run_first_event_seconds",
-    "Time from admission to first event",
-    ["mode"],
-)
-wk_run_stage_duration_seconds = Histogram(
-    "wk_run_stage_duration_seconds",
-    "Duration of individual pipeline phases",
-    ["mode", "phase"],
-)
-wk_run_budget_used = Histogram(
-    "wk_run_budget_used",
-    "Per-run NFR-3 budget consumption",
-    ["mode", "kind"],
-)
-wk_run_resumes_total = Counter(
-    "wk_run_resumes_total",
-    "Run resumes by reason",
-    ["reason"],
 )
 
 # LLM, embeddings, Wikipedia & Tavily
@@ -164,11 +124,6 @@ wk_tavily_fallback_total = Counter(
     "Tavily fallback search invocations",
     ["outcome"],
 )
-wk_collection_articles_total = Gauge(
-    "wk_collection_articles_total",
-    "Shared collection articles by status",
-    ["status"],
-)
 wk_article_reuse_total = Counter(
     "wk_article_reuse_total",
     "Collection article reuse vs fetch outcomes",
@@ -181,16 +136,6 @@ wk_retrieval_duration_seconds = Histogram(
 )
 
 # Postgres, notifications & maintenance
-wk_db_pool_connections = Gauge(
-    "wk_db_pool_connections",
-    "Postgres pool connection counts",
-    ["process", "pool", "state"],
-)
-wk_db_pool_wait_seconds = Histogram(
-    "wk_db_pool_wait_seconds",
-    "Postgres pool connection acquisition wait",
-    ["process", "pool"],
-)
 wk_notifications_total = Counter(
     "wk_notifications_total",
     "Run completion notification outcomes",
@@ -210,11 +155,6 @@ wk_maintenance_job_last_success_timestamp = Gauge(
     "wk_maintenance_job_last_success_timestamp",
     "Unix timestamp of last successful maintenance leader job",
     ["job"],
-)
-wk_invariant_violations_total = Counter(
-    "wk_invariant_violations_total",
-    "Detected invariant violations I1..I11",
-    ["invariant"],
 )
 
 
