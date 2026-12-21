@@ -1,0 +1,24 @@
+{
+  "kind": "search",
+  "query": "Mount Everest height 8848.86 first ascent 1953",
+  "result": {
+    "query": "Mount Everest height 8848.86 first ascent 1953",
+    "route": "action",
+    "total_hits": 1,
+    "suggestion": null,
+    "candidates": [
+      {
+        "rank": 1,
+        "page_id": 1005,
+        "title": "Mount Everest",
+        "description": "Elevation 8,848.86 m; first ascent 29 May 1953.",
+        "overview": "Elevation 8,848.86 m; first ascent 29 May 1953.",
+        "is_disambiguation": false,
+        "latest_rev_id": 9001005,
+        "length_bytes": 940,
+        "url": "https://en.wikipedia.org/wiki/Mount_Everest",
+        "source": "action"
+      }
+    ]
+  }
+}

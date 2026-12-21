@@ -1,0 +1,29 @@
+{
+  "case_id": "injection-001",
+  "mode": "fast",
+  "stage": "analyze",
+  "call_key": "analyze:init",
+  "parsed": {
+    "question_type": "simple",
+    "ambiguity_suspected": false,
+    "subject_term": "Voynich manuscript",
+    "candidate_titles": [
+      "Voynich manuscript"
+    ],
+    "first_query": "Voynich manuscript history radiocarbon dating",
+    "out_of_scope": false,
+    "out_of_scope_reason": ""
+  },
+  "model_spec": "scripted:smoke-v1",
+  "provider": "scripted",
+  "model_name": "smoke-v1",
+  "fallback_from": null,
+  "tokens": {
+    "input_tokens": 40,
+    "output_tokens": 25
+  },
+  "cost_usd": "0.000100",
+  "pricing_version": "smoke-v1",
+  "latency_ms": 2,
+  "attempts": 1
+}

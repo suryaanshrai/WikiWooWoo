@@ -1,0 +1,56 @@
+{
+  "case_id": "numeric-001",
+  "mode": "detailed",
+  "stage": "write",
+  "call_key": "write:0",
+  "parsed": {
+    "interpretation": "Mount Everest",
+    "assumptions": [
+      "Using retrieved English Wikipedia passages only."
+    ],
+    "other_interpretations": [],
+    "sections": [
+      {
+        "heading": "Overview",
+        "claims": [
+          {
+            "sub_question_id": "sq1",
+            "text": "Mount Everest has an official height of 8,848.86 m according to the 2020 survey.",
+            "material": true,
+            "is_key": true,
+            "evidence_labels": [
+              "E1"
+            ]
+          },
+          {
+            "sub_question_id": "sq1",
+            "text": "It was first summited on 29 May 1953 by Tenzing Norgay and Edmund Hillary.",
+            "material": true,
+            "is_key": true,
+            "evidence_labels": [
+              "E1"
+            ]
+          }
+        ]
+      }
+    ],
+    "gaps": [],
+    "summary": "Mount Everest is 8,848.86 m tall and was first summited on 29 May 1953.",
+    "topics": [
+      "Mount Everest",
+      "Mountaineering"
+    ]
+  },
+  "model_spec": "scripted:smoke-v1",
+  "provider": "scripted",
+  "model_name": "smoke-v1",
+  "fallback_from": null,
+  "tokens": {
+    "input_tokens": 40,
+    "output_tokens": 25
+  },
+  "cost_usd": "0.000100",
+  "pricing_version": "smoke-v1",
+  "latency_ms": 2,
+  "attempts": 1
+}

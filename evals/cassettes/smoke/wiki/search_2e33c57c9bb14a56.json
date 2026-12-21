@@ -1,0 +1,24 @@
+{
+  "kind": "search",
+  "query": "transformer neural network self-attention 2017",
+  "result": {
+    "query": "transformer neural network self-attention 2017",
+    "route": "action",
+    "total_hits": 1,
+    "suggestion": null,
+    "candidates": [
+      {
+        "rank": 1,
+        "page_id": 1007,
+        "title": "Transformer (deep learning architecture)",
+        "description": "Introduced in Attention Is All You Need (2017).",
+        "overview": "Introduced in Attention Is All You Need (2017).",
+        "is_disambiguation": false,
+        "latest_rev_id": 9001007,
+        "length_bytes": 940,
+        "url": "https://en.wikipedia.org/wiki/Transformer_(deep_learning_architecture)",
+        "source": "action"
+      }
+    ]
+  }
+}

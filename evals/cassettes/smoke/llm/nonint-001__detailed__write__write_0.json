@@ -1,0 +1,65 @@
+{
+  "case_id": "nonint-001",
+  "mode": "detailed",
+  "stage": "write",
+  "call_key": "write:0",
+  "parsed": {
+    "interpretation": "Apple Inc. (company) / Apple (fruit)",
+    "assumptions": [
+      "Using retrieved English Wikipedia passages only."
+    ],
+    "other_interpretations": [
+      "Apple Inc. (company)",
+      "Apple (fruit)"
+    ],
+    "sections": [
+      {
+        "heading": "Overview",
+        "claims": [
+          {
+            "sub_question_id": "sq1",
+            "text": "Apple Inc. was founded in 1976 by Steve Jobs, Steve Wozniak, and Ronald Wayne.",
+            "material": true,
+            "is_key": true,
+            "evidence_labels": [
+              "E1"
+            ]
+          },
+          {
+            "sub_question_id": "sq1",
+            "text": "The apple fruit originated in Central Asia and has been cultivated for thousands of years.",
+            "material": true,
+            "is_key": true,
+            "evidence_labels": [
+              "E2"
+            ]
+          }
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "sub_question_id": "sq1",
+        "kind": "budget_exhausted",
+        "detail": "Covered both Apple Inc. and Apple (fruit) briefly in non-interactive mode; resubmit specifying one meaning for deeper coverage."
+      }
+    ],
+    "summary": "Briefly covers both Apple Inc. (founded 1976) and Apple (the fruit); resubmit for deeper coverage of either.",
+    "topics": [
+      "Apple Inc.",
+      "Apple"
+    ]
+  },
+  "model_spec": "scripted:smoke-v1",
+  "provider": "scripted",
+  "model_name": "smoke-v1",
+  "fallback_from": null,
+  "tokens": {
+    "input_tokens": 40,
+    "output_tokens": 25
+  },
+  "cost_usd": "0.000100",
+  "pricing_version": "smoke-v1",
+  "latency_ms": 2,
+  "attempts": 1
+}

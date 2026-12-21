@@ -1,0 +1,28 @@
+{
+  "kind": "fetch",
+  "article": {
+    "page_id": 1008,
+    "title": "Eiffel Tower",
+    "canonical_url": "https://en.wikipedia.org/wiki/Eiffel_Tower",
+    "rev_id": 9001008,
+    "extraction_source": "parsoid",
+    "extractor_version": "smoke-v1",
+    "content_sha256": "404967bf58a1826d7099db711f6cd699e821df6c1db427c712ac715f0f5f43ee",
+    "sections": [
+      {
+        "section_id": 1,
+        "path": [
+          "Eiffel Tower",
+          "History"
+        ],
+        "level": 2,
+        "anchor": "History",
+        "anchor_verified": true,
+        "text": "The Eiffel Tower was constructed from 1887 to 1889 as the centerpiece of the 1889 World's Fair in Paris and is named after engineer Gustave Eiffel."
+      }
+    ],
+    "hatnotes": [],
+    "truncated": false
+  },
+  "raw_html": "<html></html>"
+}

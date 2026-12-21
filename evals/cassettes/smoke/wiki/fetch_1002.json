@@ -1,0 +1,28 @@
+{
+  "kind": "fetch",
+  "article": {
+    "page_id": 1002,
+    "title": "Photosynthesis",
+    "canonical_url": "https://en.wikipedia.org/wiki/Photosynthesis",
+    "rev_id": 9001002,
+    "extraction_source": "parsoid",
+    "extractor_version": "smoke-v1",
+    "content_sha256": "c5eada7d5a5b21b0b5280381ec3d7f0d48a5652c16dc08ddbd19f501898aee9b",
+    "sections": [
+      {
+        "section_id": 1,
+        "path": [
+          "Photosynthesis",
+          "Overview"
+        ],
+        "level": 2,
+        "anchor": "Overview",
+        "anchor_verified": true,
+        "text": "Photosynthesis uses chlorophyll to absorb light energy in light-dependent reactions, producing ATP and NADPH and releasing oxygen from water. In the Calvin cycle, CO2 is converted into glucose and other carbohydrates."
+      }
+    ],
+    "hatnotes": [],
+    "truncated": false
+  },
+  "raw_html": "<html></html>"
+}

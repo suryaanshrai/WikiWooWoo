@@ -1,0 +1,36 @@
+{
+  "kind": "search",
+  "query": "Eiffel Tower history Gustave Eiffel",
+  "result": {
+    "query": "Eiffel Tower history Gustave Eiffel",
+    "route": "action",
+    "total_hits": 2,
+    "suggestion": null,
+    "candidates": [
+      {
+        "rank": 1,
+        "page_id": 1008,
+        "title": "Eiffel Tower",
+        "description": "Wrought-iron lattice tower built for the 1889 World's Fair.",
+        "overview": "Wrought-iron lattice tower built for the 1889 World's Fair.",
+        "is_disambiguation": false,
+        "latest_rev_id": 9001008,
+        "length_bytes": 1180,
+        "url": "https://en.wikipedia.org/wiki/Eiffel_Tower",
+        "source": "action"
+      },
+      {
+        "rank": 2,
+        "page_id": 1009,
+        "title": "Gustave Eiffel",
+        "description": "French civil engineer behind the Eiffel Tower.",
+        "overview": "French civil engineer behind the Eiffel Tower.",
+        "is_disambiguation": false,
+        "latest_rev_id": 9001009,
+        "length_bytes": 920,
+        "url": "https://en.wikipedia.org/wiki/Gustave_Eiffel",
+        "source": "action"
+      }
+    ]
+  }
+}

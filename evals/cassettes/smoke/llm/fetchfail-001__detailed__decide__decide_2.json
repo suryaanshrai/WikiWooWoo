@@ -1,0 +1,33 @@
+{
+  "case_id": "fetchfail-001",
+  "mode": "detailed",
+  "stage": "decide",
+  "call_key": "decide:2",
+  "parsed": {
+    "action": "finish",
+    "unit_id": "sq1",
+    "query": "",
+    "page_ids": [],
+    "k": 0,
+    "coverage": [
+      {
+        "sq_id": "sq1",
+        "status": "covered"
+      }
+    ],
+    "note": "Ready to write.",
+    "reason": "Sufficient evidence collected or none available."
+  },
+  "model_spec": "scripted:smoke-v1",
+  "provider": "scripted",
+  "model_name": "smoke-v1",
+  "fallback_from": null,
+  "tokens": {
+    "input_tokens": 40,
+    "output_tokens": 25
+  },
+  "cost_usd": "0.000100",
+  "pricing_version": "smoke-v1",
+  "latency_ms": 2,
+  "attempts": 1
+}

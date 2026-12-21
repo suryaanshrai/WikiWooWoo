@@ -1,0 +1,28 @@
+{
+  "kind": "fetch",
+  "article": {
+    "page_id": 1001,
+    "title": "Berlin Wall",
+    "canonical_url": "https://en.wikipedia.org/wiki/Berlin_Wall",
+    "rev_id": 9001001,
+    "extraction_source": "parsoid",
+    "extractor_version": "smoke-v1",
+    "content_sha256": "efcef4760adbd8df91774eb11683cbcc7aa8909aa71d138d94b03f3100d71efb",
+    "sections": [
+      {
+        "section_id": 1,
+        "path": [
+          "Berlin Wall",
+          "History"
+        ],
+        "level": 2,
+        "anchor": "History",
+        "anchor_verified": true,
+        "text": "The Berlin Wall was a guarded concrete barrier built by East Germany in 1961 to stop mass emigration and defection to West Berlin and West Germany. It fell on 9 November 1989 amid political unrest across the Eastern Bloc."
+      }
+    ],
+    "hatnotes": [],
+    "truncated": false
+  },
+  "raw_html": "<html></html>"
+}

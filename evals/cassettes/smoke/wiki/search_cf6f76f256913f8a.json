@@ -1,0 +1,24 @@
+{
+  "kind": "search",
+  "query": "Voynich manuscript history radiocarbon dating",
+  "result": {
+    "query": "Voynich manuscript history radiocarbon dating",
+    "route": "action",
+    "total_hits": 1,
+    "suggestion": null,
+    "candidates": [
+      {
+        "rank": 1,
+        "page_id": 1010,
+        "title": "Voynich manuscript",
+        "description": "Illustrated codex hand-written in an unknown writing system.",
+        "overview": "Illustrated codex hand-written in an unknown writing system.",
+        "is_disambiguation": false,
+        "latest_rev_id": 9001010,
+        "length_bytes": 1200,
+        "url": "https://en.wikipedia.org/wiki/Voynich_manuscript",
+        "source": "action"
+      }
+    ]
+  }
+}

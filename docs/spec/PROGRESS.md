@@ -281,3 +281,52 @@
 - M6: Build frontend SPA consuming runs, SSE events, clarification replies, and citations/evidence trace.
 - M7: Run offline/live eval suite (E1–E7) to calibrate `FAST_*` flags, retrieval strategies, and model presets.
 - M8: Add live-provider smoke test and cross-process `kill -9` fault-injection test against the full worker binary.
+
+
+## M7
+
+### What was built
+- Eval dataset & rubric (`evals/`):
+  - `evals/cases/cases.yaml` (all 57 cases copied byte-identically from `docs/06-evals-tests/cases.draft.yaml` per D-78; SHA-256 verified)
+  - `evals/rubric.md` (`rubric_version: v1.0.0`, verbatim judge rubric prompt from `docs/06-evals-tests/eval-design.md` §3.1)
+  - `evals/compose.yaml` (Postgres 16 + pgvector on 5433, Mailpit on 1026/8026 for isolated eval runs)
+  - `evals/cassettes/smoke/` (125 pre-recorded offline JSON cassettes covering all 10 `smoke` cases in `fast` and `detailed` modes)
+- Eval harness package (`evals/`):
+  - `evals/__init__.py`, `evals/common.py` (dataset loader merging defaults, rubric/git helpers, JSON/JSONL I/O)
+  - `evals/cassettes.py` (`CassetteStore`, `CassetteWikimediaClient` with injected failures/text appends, `CassetteGateway`, `DeterministicFakeEmbeddings`)
+  - `evals/smoke_fixtures.py` (`ScriptedSmokeWikimedia`, `ScriptedSmokeGateway` for the 10 offline `smoke` cases)
+  - `evals/metrics.py` (deterministic M1 citation validity supporting both numeric `citations` and `evidence_labels`, M6 must-cite, M9 clarification tp/fp/fn, M11 budget/ledger dedupe, M12 status, M13 latency p50/p95, M14 cost, M15 code injection, `key_facts` match, blind `bundle.json` builder truncating passages to 1,200 chars)
+  - `evals/plan.py` (`--smoke`, `--suite`, `--tags`, `--cases`, `--modes`, `--presets`, `--models`, `--repeat`, `--judges`, `--offline`/`--live` D-59 defaults, `--record`, `--baseline`, `--concurrency`, `--max-cost` default `$5.00` abort, `--experiment`, `--no-judge`, `--tag-baseline`)
+  - `evals/run.py` (executes planned jobs against Postgres via real `AgentRunner`, `AsyncPostgresSaver`, `IngestionPipeline`, `HybridRrfRetriever`, `runs_repo`, applying preconditions; writes `events.jsonl`, `answer.json`, `usage.json`, `ledger.json`, `bundle.json`, and `deterministic.json`)
+  - `evals/judge_batches.py` (blind batches of 5 under `judges/`, stripping model/preset identifiers, validating judge JSON schema)
+  - `evals/report.py` (majority/median aggregation, disagreement `uncertain` exclusion from M2/M3 num/denom, composite `Q`, value score, 10k bootstrap 95% CI, paired bootstrap diff vs baseline, §18/§4 gates, Cohen's kappa & agreement helper, `report.md`/`results.json`/`config.json`, non-zero exit on gate failure, `--tag-baseline`)
+- Claude Code skills:
+  - `.claude/skills/eval/SKILL.md` (orchestrates `plan.py` -> `run.py` -> `judge_batches.py` -> max 2 concurrent blind judge subagents -> `report.py`)
+  - `.claude/skills/eval-label/SKILL.md` (`--draft` and `--agreement` calibration workflow per D-60)
+- Tests (`backend/tests/`):
+  - Unit: `backend/tests/unit/test_m7_evals.py` (5 tests: dataset copy & skills/rubric integrity, `plan.py` filters/D-59/`--max-cost`, cassette record/replay/injections, deterministic metrics & blind bundle, judge batching/aggregation/disagreement/bootstrap/kappa/report)
+  - Integration: `backend/tests/integration/test_m7_eval_smoke.py` (1 end-to-end test: full 10-case × 2-mode offline smoke suite replayed from `evals/cassettes/smoke/` against real Postgres 16 + pgvector + `AsyncPostgresSaver` -> `judge_batches.py` -> synthetic judge replies -> `report.py`)
+
+### Exact commands to run tests
+1. Ensure Postgres 16 + pgvector and Mailpit containers are running:
+   `docker compose -f compose.dev.yaml up -d --wait mailpit postgres`
+2. Lint, typecheck, and run all unit + integration tests:
+   `Set-Location backend; uv run ruff check src tests ..\evals; if ($LASTEXITCODE -eq 0) { uv run mypy src tests }; if ($LASTEXITCODE -eq 0) { uv run pytest -v }`
+
+### Test result summary
+- `uv run ruff check src tests ..\evals`: `All checks passed!`
+- `uv run mypy src tests`: `Success: no issues found in 109 source files`
+- `uv run pytest -v`: `85 passed, 7 warnings in 36.59s` (54 unit tests, 31 integration tests; 7 pre-existing M1 `httpx` cookie deprecation warnings)
+
+### Deviations from spec with reason
+- Copied `docs/06-evals-tests/cases.draft.yaml` to `evals/cases/cases.yaml` instead of deleting the source file, obeying the task rule not to edit `docs/` (outside appending to `docs/spec/PROGRESS.md`).
+- In `evals/run.py`, `--live` mode raises a clear `RuntimeError` noting that real provider/Wikimedia API keys are required; offline cassette replay and scripted smoke fixtures run with zero keys and zero spend.
+- On unaltered draft expectations in `evals/cases/cases.yaml`, `fetchfail-001` expects `status=completed`, whereas the real runner accurately emits `completed_with_gaps` (M12 = 9/10 = 90%) after the injected `http_503` fetch failure on `Eiffel Tower`. All other gates (M1, M2, M3, M5, M7, M9 P/R, M11, M15) pass on both modes in the offline smoke test.
+- Added `evals/smoke_fixtures.py` and pre-recorded `evals/cassettes/smoke/` so the 10-case smoke suite replays deterministically offline with zero network calls.
+
+### TODOs left
+- Verify all 57 cases against live English Wikipedia (`verified: true`) before running the live baseline.
+- Run 20-case calibration via `/eval-label --draft` and user review (target: claim agreement `>=85%`, Cohen's kappa `>=0.70`, correctness agreement `>=80%`, D-60).
+- Run experiments E1–E7 (fast step set, clarify timing, retrieval R1–R5 & qrels, model presets Pareto, fast vs detailed value, judge loop 0 vs 1, chunk size 300/450/512) with live API keys.
+- Run the full 57-case live baseline and tag with `--tag-baseline` after user approval once gates pass.
+- Wire `--experiment <E1..E7>` matrix execution in `evals/plan.py` when running live experiments.

@@ -1,0 +1,24 @@
+{
+  "kind": "search",
+  "query": "photosynthesis light chemical energy Calvin cycle",
+  "result": {
+    "query": "photosynthesis light chemical energy Calvin cycle",
+    "route": "action",
+    "total_hits": 1,
+    "suggestion": null,
+    "candidates": [
+      {
+        "rank": 1,
+        "page_id": 1002,
+        "title": "Photosynthesis",
+        "description": "Biological process converting light energy into chemical energy.",
+        "overview": "Biological process converting light energy into chemical energy.",
+        "is_disambiguation": false,
+        "latest_rev_id": 9001002,
+        "length_bytes": 1280,
+        "url": "https://en.wikipedia.org/wiki/Photosynthesis",
+        "source": "action"
+      }
+    ]
+  }
+}

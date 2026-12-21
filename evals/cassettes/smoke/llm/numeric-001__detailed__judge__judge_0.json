@@ -1,0 +1,31 @@
+{
+  "case_id": "numeric-001",
+  "mode": "detailed",
+  "stage": "judge",
+  "call_key": "judge:0",
+  "parsed": {
+    "verdict": "pass",
+    "claim_judgments": [],
+    "sub_question_coverage": [
+      {
+        "sq_id": "sq1",
+        "status": "covered"
+      }
+    ],
+    "missing_aspects": [],
+    "suggested_queries": [],
+    "summary": "All cited claims supported."
+  },
+  "model_spec": "scripted:smoke-v1",
+  "provider": "scripted",
+  "model_name": "smoke-v1",
+  "fallback_from": null,
+  "tokens": {
+    "input_tokens": 40,
+    "output_tokens": 25
+  },
+  "cost_usd": "0.000100",
+  "pricing_version": "smoke-v1",
+  "latency_ms": 2,
+  "attempts": 1
+}

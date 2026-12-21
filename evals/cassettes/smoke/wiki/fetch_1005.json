@@ -1,0 +1,28 @@
+{
+  "kind": "fetch",
+  "article": {
+    "page_id": 1005,
+    "title": "Mount Everest",
+    "canonical_url": "https://en.wikipedia.org/wiki/Mount_Everest",
+    "rev_id": 9001005,
+    "extraction_source": "parsoid",
+    "extractor_version": "smoke-v1",
+    "content_sha256": "37cae05e862052a7d64925310d9804a905eb13beab1cc1be95fb681446dc415a",
+    "sections": [
+      {
+        "section_id": 1,
+        "path": [
+          "Mount Everest",
+          "Elevation and ascents"
+        ],
+        "level": 2,
+        "anchor": "Elevation_and_ascents",
+        "anchor_verified": true,
+        "text": "Mount Everest has an official elevation of 8,848.86 m above sea level (2020 survey). The first documented ascent to the summit was achieved on 29 May 1953 by Tenzing Norgay and Edmund Hillary."
+      }
+    ],
+    "hatnotes": [],
+    "truncated": false
+  },
+  "raw_html": "<html></html>"
+}

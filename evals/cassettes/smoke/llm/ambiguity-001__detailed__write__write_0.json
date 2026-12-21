@@ -1,0 +1,48 @@
+{
+  "case_id": "ambiguity-001",
+  "mode": "detailed",
+  "stage": "write",
+  "call_key": "write:0",
+  "parsed": {
+    "interpretation": "Apple Inc. (company)",
+    "assumptions": [
+      "Using retrieved English Wikipedia passages only."
+    ],
+    "other_interpretations": [
+      "Apple (fruit)"
+    ],
+    "sections": [
+      {
+        "heading": "Overview",
+        "claims": [
+          {
+            "sub_question_id": "sq1",
+            "text": "Apple Inc. was founded in 1976 by Steve Jobs, Steve Wozniak, and Ronald Wayne.",
+            "material": true,
+            "is_key": true,
+            "evidence_labels": [
+              "E1"
+            ]
+          }
+        ]
+      }
+    ],
+    "gaps": [],
+    "summary": "Apple Inc. was founded in 1976 by Steve Jobs, Steve Wozniak, and Ronald Wayne.",
+    "topics": [
+      "Apple Inc."
+    ]
+  },
+  "model_spec": "scripted:smoke-v1",
+  "provider": "scripted",
+  "model_name": "smoke-v1",
+  "fallback_from": null,
+  "tokens": {
+    "input_tokens": 40,
+    "output_tokens": 25
+  },
+  "cost_usd": "0.000100",
+  "pricing_version": "smoke-v1",
+  "latency_ms": 2,
+  "attempts": 1
+}
