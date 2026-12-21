@@ -1,5 +1,7 @@
 """LLM gateway, presets, pricing, usage normalization, circuit breaker, and tracing."""
 
+from typing import TYPE_CHECKING, Any
+
 from wikiwoowoo.llm.breaker import CircuitBreaker
 from wikiwoowoo.llm.embeddings import EmbeddingClient, EmbeddingError
 from wikiwoowoo.llm.errors import (
@@ -20,11 +22,13 @@ from wikiwoowoo.llm.factory import (
     parse_model_spec,
     prepare_messages_for_provider,
 )
-from wikiwoowoo.llm.gateway import (
-    GatewayResult,
-    ModelGateway,
-    make_embedding_usage_recorder,
-)
+
+if TYPE_CHECKING:
+    from wikiwoowoo.llm.gateway import (
+        GatewayResult,
+        ModelGateway,
+        make_embedding_usage_recorder,
+    )
 from wikiwoowoo.llm.presets import (
     ModelPresetsConfig,
     PresetConfig,
@@ -84,3 +88,12 @@ __all__ = [
     "validate_presets_startup",
     "validate_structured_schema",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy-load gateway symbols to avoid circular imports with ``db.repos.ledger``."""
+    if name in ("GatewayResult", "ModelGateway", "make_embedding_usage_recorder"):
+        from wikiwoowoo.llm import gateway
+
+        return getattr(gateway, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

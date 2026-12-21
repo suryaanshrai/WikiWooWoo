@@ -189,3 +189,53 @@
 - M4: Wire `raise_if_daily_spend_capped` into run submission (`POST /v1/runs`), schedule `sweep_orphaned_reservations` on the maintenance leader sweep, and run `daily_spend` midnight UTC rollover clearing `service_flags.spend_capped`.
 - M5: Connect `ModelGateway`, `make_embedding_usage_recorder`, and `budget_ledger` (`reserve_search`/`reserve_lookup`/`reserve_fetch`) into the LangGraph fast/detailed nodes and tools.
 - M5/M7: Wire `LangfuseTracer.create_callback_handler` into graph `astream` config and run live-provider contract smoke tests before enabling presets in production.
+
+
+## M4
+
+### What was built
+- Repositories (`backend/src/wikiwoowoo/db/repos/`):
+  - `events.py` (gap-free `seq` under run row lock, `event_key` idempotency, 16 KB payload check, `pg_notify('wk_events')`/`wk_user`, SEC-3 headline templates)
+  - `notifications.py` (terminal notification creation with `user_cancelled` -> `skipped` per D-70, atomic browser ACK superseding unsent queued emails, `pending_browser` escalation, Jinja2 rendering with `select_autoescape(("html.j2", "html", "xml"))`)
+  - `runs.py` (SEC-2 validation, T1..T10 state machine transitions: advisory-locked idempotent submit, T2 admission under `pg_advisory_xact_lock(7001)`, T3/T4 clarification pause/reply keeping `queue_ts`, T5a/T5b lease/drain requeue, T6/T7 complete/fail, T8/T9/T10a cancel, T10b 3h expiry + checkpoint deletion, REL-5 active-time sweep, 30m browser-only reminder, cursor-paginated list & `RunDetail`)
+- Email templates & dispatcher:
+  - `backend/src/wikiwoowoo/templates/emails/{run_finished,operator_alert}.{txt,html}.j2`
+  - `backend/src/wikiwoowoo/worker/emails.py` (`EmailDispatcher`, D-78 5-attempt backoff `+1m, +5m, +30m, +6h`, permanent 5xx fail, 60s lease reclaim, auth>alert>run priority, post-send auth secret scrub, direct-SMTP + webhook bypass for `EmailOutboxStalled`, `wk_email_outbox_backlog{status}` gauge)
+- SSE streaming & selftest:
+  - `backend/src/wikiwoowoo/api/sse.py` (`EventHub` with dedicated `LISTEN wk_events`/`wk_user`, auto-reconnect, per-user 6-stream cap `429 too_many_streams`)
+  - `backend/src/wikiwoowoo/api/selftest.py` (`GET /v1/_selftest/stream`, HMAC + 60s window + single-use nonce, 404 on invalid HMAC, 3 ticks at 0/2/4s per D-79 C-3, CLI entrypoint)
+- HTTP API routes & wiring:
+  - `backend/src/wikiwoowoo/api/run_schemas.py`
+  - `backend/src/wikiwoowoo/api/routes/{runs,notifications,streams}.py`
+  - Wired `EventHub`, `listen_health_check`, and routers into `api/{app,deps}.py`
+- Worker & maintenance leader:
+  - `backend/src/wikiwoowoo/worker/runner.py` (`RunWorker` with `LISTEN wk_queue`/`wk_cancel`, pluggable `RunExecutor`, lease heartbeats, cooperative cancel, 30s drain requeue, `/tmp/heartbeat` + `worker_heartbeats`)
+  - `backend/src/wikiwoowoo/worker/leader.py` (`MaintenanceLeader` on session advisory lock `7002`: 5s notif escalate + `queue.position`, 10s lease/REL-5/orphan LLM sweeps, 15s DB gauges, 60s clarify reminder/expiry/outbox-stall alert, 00:00 UTC rollover, 03:00 UTC TTL purge + 30d checkpoint prune)
+  - `backend/src/wikiwoowoo/worker/main.py` (`wikiwoowoo worker` entrypoint, metrics port `9091` per D-79 C-4, SIGTERM 30s drain)
+- Circular import fix:
+  - `backend/src/wikiwoowoo/llm/__init__.py` (lazy `__getattr__` for `GatewayResult`/`ModelGateway`/`make_embedding_usage_recorder` to prevent `db.repos.ledger` -> `llm` -> `llm.gateway` cycle)
+- Tests (`backend/tests/`):
+  - Unit: `tests/unit/test_m4_units.py` (6 tests: validation, templates, HTML autoescape/XSS, D-78 backoff/5xx, EventHub 6-stream cap, selftest HMAC/replay)
+  - Integration: `tests/integration/test_m4_runs_worker_sse_notif.py` (6 tests against Postgres 16 + Mailpit: 20x dup `request_id`/403/404/409/429/503, 2-worker caps + drain, SSE `Last-Event-ID` + 6-stream 429 + selftest, cancel + ACK vs 30s Mailpit + 5-try backoff + 550 + scrub, 3h expiry + 30m reminder + REL-5 + crash_loop, `schemathesis` OpenAPI conformance)
+
+### Exact commands to run tests
+1. Start Postgres 16 + pgvector and Mailpit containers:
+   `docker compose -f compose.dev.yaml up -d --wait mailpit postgres`
+2. Lint, typecheck, and run all unit + integration tests:
+   `Set-Location backend; uv run ruff check src tests; if ($LASTEXITCODE -eq 0) { uv run mypy src tests }; if ($LASTEXITCODE -eq 0) { uv run pytest -v }`
+
+### Test result summary
+- `uv run ruff check src tests`: `All checks passed!`
+- `uv run mypy src tests`: `Success: no issues found in 97 source files`
+- `uv run pytest -v`: `67 passed, 7 warnings in 19.32s` (42 unit tests, 25 integration tests; 7 pre-existing M1 `httpx` cookie deprecation warnings)
+
+### Deviations from spec with reason
+- Assigned `LEADER_LOCK_KEY = 7002` (session-level `pg_try_advisory_lock`) in `worker/leader.py` since §20.10 left the exact integer key TBD.
+- `submit_run` uses `pg_advisory_xact_lock(hashtextextended('submit:' || user_id || ':' || request_id, 0))` to serialize 20x concurrent duplicate `request_id` requests cleanly without savepoint retry races.
+- `RunWorker` accepts a pluggable `RunExecutor` (defaulting to a clean `internal_error` stub) until M5 wires the LangGraph fast/detailed graphs.
+- `schemathesis` test validates `/openapi.json` schema and live responses for `/healthz`, `/readyz`, `GET /v1/runs`, and `POST /v1/runs` in-process via `ASGITransport` without fuzzing destructive auth endpoints.
+
+### TODOs left
+- M5: Wire LangGraph fast/detailed runner into `worker/main.py` (`RunExecutor`) and emit full stage/tool events during execution.
+- M6: Build SPA consumers for `POST /v1/runs`, `/v1/runs/{id}/events`, `/v1/stream`, and multi-tab notification ACK.
+- M8: Run Locust S1–S7 load tests against the M4 worker/queue/SSE stack and deploy `selftest stream --long` validation behind the production proxy.

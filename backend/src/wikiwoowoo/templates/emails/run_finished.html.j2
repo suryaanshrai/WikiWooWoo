@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+  <body>
+    <h2>{{ headline }}</h2>
+    <p><strong>Question:</strong> {{ question_preview }}</p>
+    {% if summary_text %}
+    <p>{{ summary_text }}</p>
+    {% endif %}
+    <p><a href="{{ target_url }}">Open research run</a></p>
+    <hr>
+    <p><small>WikiWooWoo live Wikipedia research agent</small></p>
+  </body>
+</html>

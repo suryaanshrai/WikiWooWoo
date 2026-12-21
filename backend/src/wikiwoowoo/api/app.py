@@ -11,10 +11,12 @@ from alembic.config import Config as AlembicConfig
 from alembic.script import ScriptDirectory
 from fastapi import FastAPI
 
+from wikiwoowoo.api import selftest
 from wikiwoowoo.api.deps import AppState
 from wikiwoowoo.api.errors import register_exception_handlers
 from wikiwoowoo.api.middleware import SecurityAndObservabilityMiddleware
-from wikiwoowoo.api.routes import auth, chats, health, me
+from wikiwoowoo.api.routes import auth, chats, health, me, notifications, runs, streams
+from wikiwoowoo.api.sse import EventHub
 from wikiwoowoo.auth.tokens import JWTManager, RevocationCache
 from wikiwoowoo.auth.turnstile import TurnstileVerifier
 from wikiwoowoo.core.config import Settings, load_settings
@@ -63,6 +65,11 @@ def create_app(
         pools = DatabasePools(app_pool=app_pool)
         await pools.open()
 
+        event_hub = EventHub(db_url, process_label="api")
+        event_hub.start()
+        if listen_health_check is None:
+            await event_hub.wait_ready(wait_seconds=2.0)
+
         owned_client = turnstile_client is None
         http_client = turnstile_client or httpx.AsyncClient(timeout=5.0)
         app.state.wk = AppState(
@@ -77,11 +84,17 @@ def create_app(
             ),
             read_limiter=TokenBucketLimiter(capacity=120, window_seconds=60),
             expected_alembic_head=_resolve_alembic_head(),
-            listen_health_check=listen_health_check,
+            listen_health_check=(
+                listen_health_check
+                if listen_health_check is not None
+                else event_hub.is_listen_connected
+            ),
+            event_hub=event_hub,
         )
         try:
             yield
         finally:
+            await event_hub.stop()
             if owned_client:
                 await http_client.aclose()
             await pools.close()
@@ -100,4 +113,8 @@ def create_app(
     app.include_router(auth.router)
     app.include_router(me.router)
     app.include_router(chats.router)
+    app.include_router(runs.router)
+    app.include_router(notifications.router)
+    app.include_router(streams.router)
+    app.include_router(selftest.router)
     return app

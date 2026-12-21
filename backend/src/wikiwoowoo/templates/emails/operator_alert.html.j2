@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+  <body>
+    <h2>ALERT: {{ alert_name }}</h2>
+    <p>{{ summary }}</p>
+    {% if details %}
+    <ul>
+      {% for key, value in details.items() %}
+      <li><strong>{{ key }}:</strong> {{ value }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </body>
+</html>

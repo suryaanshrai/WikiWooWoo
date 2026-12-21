@@ -1,0 +1,8 @@
+ALERT: {{ alert_name }}
+
+{{ summary }}
+{% if details %}
+
+Details:
+{% for key, value in details.items() %}- {{ key }}: {{ value }}
+{% endfor %}{% endif %}

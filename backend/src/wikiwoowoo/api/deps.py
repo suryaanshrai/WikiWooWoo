@@ -36,6 +36,7 @@ class AppState:
     read_limiter: TokenBucketLimiter
     expected_alembic_head: str | None = None
     listen_health_check: Any = None
+    event_hub: Any = None
 
 
 def get_app_state(request: Request) -> AppState:
