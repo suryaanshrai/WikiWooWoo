@@ -239,3 +239,45 @@
 - M5: Wire LangGraph fast/detailed runner into `worker/main.py` (`RunExecutor`) and emit full stage/tool events during execution.
 - M6: Build SPA consumers for `POST /v1/runs`, `/v1/runs/{id}/events`, `/v1/stream`, and multi-tab notification ACK.
 - M8: Run Locust S1–S7 load tests against the M4 worker/queue/SSE stack and deploy `selftest stream --long` validation behind the production proxy.
+
+
+## M5
+
+### What was built
+- Agent package (`backend/src/wikiwoowoo/agent/`):
+  - `__init__.py` (public exports)
+  - `state.py` (`FLOW_VERSION = 1`, primitive-only `ResearchState` TypedDict with `NotRequired` optionals, `RemainingSteps`, `operator.add` and `merge_unique_str` reducers, `revision_triggered` crash-safe bool)
+  - `schemas.py` (flat, all-required `StrictLLMOutput` models: `AnalyzeInitialOutput`, `InterpretationCandidate`, `AmbiguityScoreOutput`, `PickArticlesOutput`, `SubQuestionDraft`, `DecomposeOutput`, `CoverageItem`, `DecideActionOutput`, `ClaimDraft`, `SectionDraft`, `GapItem`, `AnswerDraft`, `ClaimJudgment`, `JudgeVerdict`, plus `ClarificationReply` for LangGraph `interrupt`)
+  - `prompts.py` (SEC-3 `neutralize_untrusted_xml` escaping `<passage>`, `<wikipedia_overview>`, `<hatnote>` breakouts + control chars, verbatim `UNTRUSTED_DATA_CLAUSE`, cacheable two-layer prompt builders for all nodes)
+  - `validator.py` (deterministic `validate_citations` enforcing unknown-label drop, uncited material claim -> `unverified_claim` gap, lexical drift warnings, `>30%` writer retry once, `is_key <= 5` cap, sequential `1..N` numbering, D-52 `CitationSnapshot` URL/permalink builder, `enforce_rejection=False` eval-arm mode, `append_systemic_gaps`, `decide_terminal_status`)
+  - `tools.py` (`AgentDeps`, SEC-3 `is_candidate_allowed` + query/title validation, `exec_search_wikipedia` with `budget_ledger` replay + waiting/Tavily callbacks + `in_collection` lookup, `exec_lookup_titles`, non-raising Send-safe `exec_fetch_article` resolving Tavily titles at fetch time per D-79 C-7, `exec_retrieve_passages` with `READ ONLY` tx + `EvidenceSnapshotter`, `persist_phase0_metadata` for `sub_questions`/`run_articles(cited)`/`topics`/`run_topics`)
+  - `graphs.py` (`build_fast_graph` honoring `FAST_CLARIFY_POSITION`/`FAST_VALIDATOR_ENABLED`/`FAST_LIGHT_JUDGE_ENABLED`, `build_detailed_graph` with D-35 pre-search lookup ambiguity, FR-8/D-46 non-interactive winner vs dual top-2, `decide` budget/step guards, `Send` fan-out + `defer=True` collect, `judge` `<=1` revision loop + `rewrite`, atomic single-tx `finalize` with `worker_id` lease fencing and `aprune("keep_latest")`)
+  - `runner.py` (`AgentRunner` implementing M4 `RunExecutor` with `AsyncPostgresSaver`, `durability="sync"`, top-level `recursion_limit=60`, `version="v2"` interrupt detection, `resume_clarification` deploy-incompatible fallback, `resume_crash`/`resume_drain` checkpoint resume, `LangfuseTracer` fault-isolated hooks, `build_default_agent_runner`)
+- Worker wiring:
+  - `backend/src/wikiwoowoo/worker/main.py` (creates `cp_pool`, builds `AgentRunner` via `build_default_agent_runner` when `executor is None`, closes `WikimediaClient` and pools on shutdown)
+- Tests (`backend/tests/`):
+  - Unit: `tests/unit/test_m5_agent.py` (7 tests: strict schema validation for all LLM outputs, `validator.py` branch coverage, systemic gaps + terminal status priority, SEC-3 XML escaping + prompt builders, allowlist + input validation, ambiguity/FR-8 helpers + retry predicate)
+  - Integration: `tests/integration/test_m5_agent_graphs.py` (5 tests against Postgres 16 + pgvector + `AsyncPostgresSaver`: fast graph happy path + Phase 0 post-purge survival, detailed `judge <= 1` revision loop + `rewrite`, clarify pause/resume + deploy fallback, FR-8 non-interactive dual + `Send` branch isolation, simulated crash resume without double search)
+
+### Exact commands to run tests
+1. Start Postgres 16 + pgvector and Mailpit containers:
+   `docker compose -f compose.dev.yaml up -d --wait mailpit postgres`
+2. Lint, typecheck, and run full unit + integration test suite:
+   `Set-Location backend; uv run ruff check src tests; if ($LASTEXITCODE -eq 0) { uv run mypy src tests }; if ($LASTEXITCODE -eq 0) { uv run pytest -v }`
+
+### Test result summary
+- `uv run ruff check src tests`: `All checks passed!`
+- `uv run mypy src tests`: `Success: no issues found in 107 source files`
+- `uv run pytest -v`: `79 passed, 7 warnings in 23.64s` (49 unit tests, 30 integration tests; 7 pre-existing M1 `httpx` cookie deprecation warnings)
+
+### Deviations from spec with reason
+- Added `revision_triggered: NotRequired[bool]` to `ResearchState` so the detailed-mode `judge -> decide` single-loop decision is checkpointed in Postgres instead of using in-memory worker state.
+- `run_articles(relation='cited')` strips `#anchor` from `citations.url` so `get_run_detail` groups `added`/`retrieved`/`cited` cleanly per article while `citations.url` retains the full D-52 deep-link anchor.
+- `pick_articles` in fast mode skips the LLM call when `<= 3` eligible candidates exist and falls back to top-3 if the active preset omits the `pick_articles` stage.
+- Simulated crash/resume integration test raises `RuntimeError` inside the runner and requeues via `requeue_run_on_drain` rather than spawning a separate OS process for `kill -9`; Postgres checkpoint and ledger replay execute across two distinct `AgentRunner` instances.
+- `coverage` is not installed in `pyproject.toml`, so `validator.py` branch coverage was manually audited and every branch exercised directly in `test_m5_agent.py`.
+
+### TODOs left
+- M6: Build frontend SPA consuming runs, SSE events, clarification replies, and citations/evidence trace.
+- M7: Run offline/live eval suite (E1–E7) to calibrate `FAST_*` flags, retrieval strategies, and model presets.
+- M8: Add live-provider smoke test and cross-process `kill -9` fault-injection test against the full worker binary.

@@ -8,10 +8,16 @@ from contextlib import suppress
 
 import structlog
 
+from wikiwoowoo.agent.runner import build_default_agent_runner
 from wikiwoowoo.core.config import Settings, load_settings
 from wikiwoowoo.core.logging import configure_logging
 from wikiwoowoo.core.metrics import start_metrics_server
-from wikiwoowoo.db.pools import DatabasePools, configure_windows_event_loop, create_app_pool
+from wikiwoowoo.db.pools import (
+    DatabasePools,
+    configure_windows_event_loop,
+    create_app_pool,
+    create_checkpointer_pool,
+)
 from wikiwoowoo.worker.emails import EmailDispatcher
 from wikiwoowoo.worker.leader import MaintenanceLeader
 from wikiwoowoo.worker.runner import RunExecutor, RunWorker
@@ -39,10 +45,30 @@ async def run_worker_service(
         start_metrics_server(metrics_port)
 
     pool = create_app_pool(db_url, max_size=settings.DB_WORKER_APP_POOL_MAX, name="wk-worker-app")
-    pools = DatabasePools(app_pool=pool)
+    cp_pool = (
+        create_checkpointer_pool(
+            db_url, max_size=settings.DB_WORKER_CP_POOL_MAX, name="wk-worker-cp"
+        )
+        if executor is None
+        else None
+    )
+    pools = DatabasePools(app_pool=pool, cp_pool=cp_pool)
     await pools.open()
 
-    worker = RunWorker(pool=pools.app_pool, db_url=db_url, settings=settings, executor=executor)
+    wikimedia_client = None
+    active_executor: RunExecutor | None = executor
+    if active_executor is None:
+        assert pools.cp_pool is not None
+        active_executor, wikimedia_client = build_default_agent_runner(
+            app_pool=pools.app_pool,
+            cp_pool=pools.cp_pool,
+            db_url=db_url,
+            settings=settings,
+        )
+
+    worker = RunWorker(
+        pool=pools.app_pool, db_url=db_url, settings=settings, executor=active_executor
+    )
     emails = EmailDispatcher(
         pool=pools.app_pool,
         settings=settings,
@@ -68,6 +94,8 @@ async def run_worker_service(
         await leader.stop()
         await emails.stop()
         requeued = await worker.drain(timeout_seconds=30.0)
+        if wikimedia_client is not None:
+            await wikimedia_client.aclose()
         logger.info("worker_stopped", worker_id=worker.worker_id, requeued=requeued)
         await pools.close()
 
@@ -76,9 +104,5 @@ def main() -> None:
     configure_windows_event_loop()
     settings = load_settings()
     settings.validate_for_role("worker")
-    port = (
-        DEFAULT_WORKER_METRICS_PORT
-        if settings.METRICS_PORT == 9090
-        else settings.METRICS_PORT
-    )
+    port = DEFAULT_WORKER_METRICS_PORT if settings.METRICS_PORT == 9090 else settings.METRICS_PORT
     asyncio.run(run_worker_service(settings, metrics_port=port))
