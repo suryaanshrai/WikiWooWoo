@@ -53,6 +53,7 @@ from wikiwoowoo.agent.tools import (
 from wikiwoowoo.agent.validator import (
     append_systemic_gaps,
     decide_terminal_status,
+    extract_numbers_years_and_proper_nouns,
     validate_citations,
 )
 from wikiwoowoo.core.logging import get_logger
@@ -73,6 +74,7 @@ MAX_RESEARCH_TURNS = 10
 MIN_REMAINING_STEPS_TO_CONTINUE = 12
 MIN_REMAINING_STEPS_FOR_REVISION = 16
 FAST_EVIDENCE_LIMIT = 16
+FAST_EXTRA_EVIDENCE = 8  # for the part that the first draft could not answer
 DETAILED_EVIDENCE_LIMIT = 20
 # Keeps the answer JSON well below the write stage's max_output_tokens.
 FAST_MAX_CLAIMS = 12
@@ -286,6 +288,49 @@ def _unsupported_texts(state: ResearchState) -> set[str]:
         for cl in sec["claims"]
         if support.get(cl["text"]) == "unsupported"
     }
+
+
+def _unread(
+    candidates: Sequence[Mapping[str, Any]], outcomes: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """Candidates the run has not tried to read yet, whether that worked or not."""
+    tried = {o.get("page_id") for o in outcomes} | {o.get("title") for o in outcomes}
+    return [c for c in _addressable(candidates) if not tried & {c["page_id"], c["title"]}]
+
+
+def _missing_parts(state: ResearchState) -> list[str]:
+    """What the draft says the question asked for but no passage answers."""
+    draft = state.get("draft") or {}
+    missing = [
+        str(g["detail"])
+        for g in draft.get("gaps") or []
+        if g["kind"] in ("no_evidence", "fetch_failed")
+    ]
+    if not missing and not state.get("evidence_labels"):
+        return [state["question"]]
+    return missing
+
+
+def _needs_another_article(state: ResearchState) -> bool:
+    return (
+        bool(_missing_parts(state))
+        and not state.get("revision_round")
+        and not state.get("out_of_scope")
+        and not state.get("cost_cap_hit")
+        and int(state.get("searches_used") or 0) < 3
+        and int(state.get("fetches_used") or 0) < 3
+        and int(state.get("fetch_failures") or 0) < 3
+    )
+
+
+def _query_for(missing: str) -> str:
+    """The writer starts a gap with an article title; otherwise the names in it must do."""
+    title, colon, _ = missing.partition(":")
+    if colon and len(title) <= 80:
+        return title
+    names = extract_numbers_years_and_proper_nouns(missing)
+    words = [w.strip(".,;:!?()'\"") for w in missing.split()]
+    return " ".join(w for w in words if w.lower() in names) or missing
 
 
 def _merge_candidates_dedupe(
@@ -516,7 +561,10 @@ def _make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) ->
     async def write(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
         await set_run_phase(deps, run_id, "writing")
-        evidence = await load_evidence_for_write(deps, run_id=run_id, limit=evidence_limit)
+        limit = evidence_limit
+        if mode == "fast" and state.get("revision_round"):
+            limit += FAST_EXTRA_EVIDENCE
+        evidence = await load_evidence_for_write(deps, run_id=run_id, limit=limit)
         retries = int(state.get("writer_retries") or 0)
         attempt = _attempt_key(state)
         prev_report = state.get("validation_report") or {}
@@ -570,7 +618,7 @@ def _make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) ->
             headline=None,
             payload={"attempt": retries, "sections": len(res.parsed.sections)},
         )
-        return {"draft": res.parsed.model_dump()}
+        return {"draft": res.parsed.model_dump(), "dropped_claims_count": 0}
 
     async def validate_citations_node(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
@@ -593,6 +641,9 @@ def _make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) ->
             retry_count=retries,
             has_retry_budget=has_budget,
             enforce_rejection=enforce,
+            question=" ".join(
+                [_retrieval_query(state), *(state.get("other_interpretations") or [])]
+            ),
         )
         next_retries = retries + 1 if result.action == "retry_writer" else retries
         total_dropped = int(state.get("dropped_claims_count") or 0) + (
@@ -780,17 +831,22 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
     """Compile the fast-mode LangGraph pipeline (D-27, D-30, D-65)."""
     shared = _make_shared_nodes(deps, mode="fast")
 
-    async def first_search(state: ResearchState) -> dict[str, Any]:
+    async def search(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
-        query = str(state.get("first_query") or state["question"])[:300]
+        extra_round = 1 if state.get("draft") else 0
+        if extra_round:
+            query = _query_for(_missing_parts(state)[0])
+        else:
+            query = str(state.get("first_query") or state["question"])[:300]
         status, cands, snap = await exec_search_wikipedia(
-            deps, run_id=run_id, unit_key="fast_s1", query=query
+            deps, run_id=run_id, unit_key=f"fast_s{extra_round + 1}", query=query
         )
         new_cands = _merge_candidates_dedupe(state.get("candidates") or [], cands)
         updates: dict[str, Any] = {
             "candidates": new_cands,
             "search_log": [f"{query!r}: {status}, {len(cands)} results"],
             "searches_used": snap["searches_used"],
+            "revision_round": extra_round,
         }
         if status == "budget_exhausted":
             updates["budget_exhausted_flag"] = True
@@ -798,13 +854,17 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
 
     async def pick_articles(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
-        eligible = _addressable(state.get("candidates") or [])
+        eligible = _unread(state.get("candidates") or [], state.get("article_outcomes") or [])
         by_id = {int(c["page_id"]): c for c in eligible}
+        extra_round = int(state.get("revision_round") or 0)
+        max_picks = 3 - max(
+            int(state.get("fetches_used") or 0), int(state.get("fetch_failures") or 0)
+        )
         # Compared subjects and chosen meanings are always read; the model fills the rest.
-        picked = [pid for pid in state.get("pinned_page_ids") or [] if pid in by_id][:3]
-        if len(eligible) <= 3:
+        picked = [pid for pid in state.get("pinned_page_ids") or [] if pid in by_id][:max_picks]
+        if len(eligible) <= max_picks:
             return {"next_action": _fetch_action(list(by_id), eligible)}
-        if len(picked) < 3:
+        if len(picked) < max_picks:
             try:
                 res = await deps.gateway.invoke_structured(
                     stage="pick_articles",
@@ -813,11 +873,12 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                         question=state["question"],
                         interpretation=state.get("interpretation"),
                         candidates=eligible,
-                        max_picks=3,
+                        max_picks=max_picks,
+                        missing=" ".join(_missing_parts(state)) if extra_round else "",
                     ),
                     mode="fast",
                     run_id=run_id,
-                    call_key="pick_articles",
+                    call_key="pick_articles:r1" if extra_round else "pick_articles",
                     preset_id=state["preset_id"],
                     is_pre_write=True,
                     cost_cap_usd=_cost_cap_decimal(deps),
@@ -828,7 +889,9 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                 return {"cost_cap_hit": True, "next_action": _fetch_action([], eligible)}
             except InvalidModelOutputError:
                 logger.warning("pick_articles_failed_using_top_results", run_id=state["run_id"])
-        picked = list(dict.fromkeys(picked or by_id))[:3]
+        if not picked and not extra_round:
+            picked = list(by_id)
+        picked = list(dict.fromkeys(picked))[:max_picks]
         return {"next_action": _fetch_action(picked, eligible)}
 
     async def retrieve(state: ResearchState) -> dict[str, Any]:
@@ -844,6 +907,8 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
             (_retrieval_query(state), min(12, FAST_EVIDENCE_LIMIT - per_title * len(extra))),
             *((title, per_title) for title in extra),
         ]
+        if state.get("revision_round"):
+            queries = [(" ".join(_missing_parts(state)), FAST_EXTRA_EVIDENCE)]
         call_idx = int(state.get("retrieve_calls") or 0)
         labels: list[str] = []
         for query, k in queries:
@@ -905,9 +970,9 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
             and not state.get("clarification_answer")
         ):
             return "clarify"
-        return "first_search"
+        return "search"
 
-    def route_after_first_search(state: ResearchState) -> str:
+    def route_after_search(state: ResearchState) -> str:
         if (
             deps.settings.FAST_CLARIFY_POSITION == "after_search"
             and state.get("interactive")
@@ -920,29 +985,40 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
     def route_after_clarify(_state: ResearchState) -> str:
         if deps.settings.FAST_CLARIFY_POSITION == "after_search":
             return "pick_articles"
-        return "first_search"
+        return "search"
+
+    def finish() -> str:
+        return "light_judge" if deps.settings.FAST_LIGHT_JUDGE_ENABLED else "finalize"
 
     def route_after_pick(state: ResearchState) -> list[Send] | str:
-        return _fetch_sends(state) or "retrieve"
+        return _fetch_sends(state) or (finish() if state.get("revision_round") else "retrieve")
 
-    def route_after_write(_state: ResearchState) -> str:
+    def route_after_collect(state: ResearchState) -> str:
+        if not state.get("revision_round"):
+            return "retrieve"
+        read_now = state["article_outcomes"][-len(_fetch_sends(state)) :]
+        found_more = any(o["status"] in ("added", "reused") for o in read_now)
+        return "retrieve" if found_more else finish()
+
+    def route_after_draft(state: ResearchState) -> str:
+        return "search" if _needs_another_article(state) else finish()
+
+    def route_after_write(state: ResearchState) -> str:
         if deps.settings.FAST_VALIDATOR_ENABLED:
             return "validate_citations"
-        return "finalize"
+        return route_after_draft(state)
 
     def route_after_validate(state: ResearchState) -> str:
         report = state.get("validation_report") or {}
         if report.get("action") == "retry_writer":
             return "write"
-        if deps.settings.FAST_LIGHT_JUDGE_ENABLED:
-            return "light_judge"
-        return "finalize"
+        return route_after_draft(state)
 
     builder = StateGraph(ResearchState)
     builder.add_node("intake", shared["intake"])
     builder.add_node("analyze", shared["analyze"], retry_policy=_LLM_RETRY_POLICY)
     builder.add_node("clarify", shared["clarify"])  # NO RetryPolicy (pitfalls 6.7)
-    builder.add_node("first_search", first_search)  # NO RetryPolicy
+    builder.add_node("search", search)  # NO RetryPolicy
     builder.add_node("pick_articles", pick_articles, retry_policy=_LLM_RETRY_POLICY)
     builder.add_node("fetch_article", shared["fetch_article"])  # NO RetryPolicy
     builder.add_node("collect", shared["collect"], defer=True)
@@ -957,35 +1033,39 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
     builder.add_conditional_edges(
         "analyze",
         route_after_analyze,
-        ["clarify", "first_search", "retrieve", "write"],
+        ["clarify", "search", "retrieve", "write"],
     )
     builder.add_conditional_edges(
         "clarify",
         route_after_clarify,
-        ["first_search", "pick_articles"],
+        ["search", "pick_articles"],
     )
     builder.add_conditional_edges(
-        "first_search",
-        route_after_first_search,
+        "search",
+        route_after_search,
         ["clarify", "pick_articles"],
     )
     builder.add_conditional_edges(
         "pick_articles",
         route_after_pick,
-        ["fetch_article", "retrieve"],
+        ["fetch_article", "retrieve", "light_judge", "finalize"],
     )
     builder.add_edge("fetch_article", "collect")
-    builder.add_edge("collect", "retrieve")
+    builder.add_conditional_edges(
+        "collect",
+        route_after_collect,
+        ["retrieve", "light_judge", "finalize"],
+    )
     builder.add_edge("retrieve", "write")
     builder.add_conditional_edges(
         "write",
         route_after_write,
-        ["validate_citations", "finalize"],
+        ["validate_citations", "search", "light_judge", "finalize"],
     )
     builder.add_conditional_edges(
         "validate_citations",
         route_after_validate,
-        ["write", "light_judge", "finalize"],
+        ["write", "search", "light_judge", "finalize"],
     )
     builder.add_edge("light_judge", "finalize")
     builder.add_edge("finalize", END)
@@ -1131,11 +1211,10 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         elif chosen == "retrieve" and retrieves_left == 0:
             chosen = "finish"
 
-        tried = {o.get("page_id") for o in outcomes} | {o.get("title") for o in outcomes}
         wanted = [
             c["page_id"]
-            for c in candidates
-            if c["page_id"] in act.page_ids and not tried & {c["page_id"], c["title"]}
+            for c in _unread(state.get("candidates") or [], outcomes)
+            if c["page_id"] in act.page_ids
         ]
         next_action = {
             "action": chosen,

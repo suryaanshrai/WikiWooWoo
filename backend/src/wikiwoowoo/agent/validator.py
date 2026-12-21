@@ -15,6 +15,7 @@ MAX_KEY_CLAIMS = 5
 RETRY_FAILURE_RATE_THRESHOLD = 0.30
 
 _NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)?\b")
+_SENTENCE_END_RE = re.compile(r"(?<=[a-z0-9)\"'%][.!?])\s+(?=[A-Z0-9])")
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9'\-]*")
 _COMMON_CAPS = frozenset(
     {
@@ -67,6 +68,36 @@ _COMMON_CAPS = frozenset(
         "First",
         "Second",
         "Third",
+        "Also",
+        "Are",
+        "Below",
+        "Can",
+        "Did",
+        "Do",
+        "Does",
+        "Finally",
+        "He",
+        "Here",
+        "How",
+        "If",
+        "Is",
+        "Overall",
+        "Overview",
+        "She",
+        "Summary",
+        "Then",
+        "There",
+        "They",
+        "Together",
+        "Unlike",
+        "Was",
+        "We",
+        "Were",
+        "What",
+        "Which",
+        "Who",
+        "Why",
+        "You",
     }
 )
 
@@ -134,23 +165,35 @@ def _normalize_for_tokens(text: str) -> str:
 def _extract_tokens(text: str) -> set[str]:
     norm = _normalize_for_tokens(text)
     out = {m.group(0).replace(",", "") for m in _NUMBER_RE.finditer(norm)}
-    out.update(m.group(0) for m in _WORD_RE.finditer(norm))
+    out.update(m.group(0).removesuffix("'s") for m in _WORD_RE.finditer(norm))
     return out
 
 
 def extract_numbers_years_and_proper_nouns(text: str) -> set[str]:
-    """Extract numeric tokens and likely proper nouns for cheap lexical drift warnings."""
+    """Numbers and likely names: the parts of a sentence that can be checked word by word."""
     found: set[str] = {m.group(0).replace(",", "") for m in _NUMBER_RE.finditer(text)}
-    words = _WORD_RE.findall(text)
-    for idx, word in enumerate(words):
-        if not word[0].isupper():
-            continue
-        if idx == 0 and word in _COMMON_CAPS:
-            continue
-        if len(word) <= 1:
-            continue
-        found.add(word.lower())
+    for word in _WORD_RE.findall(text):
+        if word[0].isupper() and len(word) > 1 and word not in _COMMON_CAPS:
+            found.add(word.lower().removesuffix("'s"))
     return found
+
+
+def _unsupported_summary_sentences(summary: str, known: set[str]) -> list[dict[str, Any]]:
+    problems = []
+    for sentence in _SENTENCE_END_RE.split(summary):
+        first, _, rest = sentence.partition(" ")
+        # A lone capital at the start says nothing: "Visitors can ..." is not a name.
+        starts_with_fact = rest[:1].isupper() or first[:1].isdigit()
+        facts = extract_numbers_years_and_proper_nouns(sentence if starts_with_fact else rest)
+        if facts - known:
+            problems.append(
+                {
+                    "rule": "unsupported_summary",
+                    "claim": sentence,
+                    "missing": sorted(facts - known),
+                }
+            )
+    return problems
 
 
 def build_permalink(rev_id: int) -> str:
@@ -165,6 +208,7 @@ def validate_citations(
     *,
     has_retry_budget: bool = True,
     enforce_rejection: bool = True,
+    question: str = "",
 ) -> ValidationResult:
     """Validate claim-level evidence labels and build sequential citation snapshots (FR-4).
 
@@ -200,7 +244,10 @@ def validate_citations(
                     {"rule": "unknown_label", "claim": claim.text, "unknown": unknown}
                 )
 
-            if claim.material:
+            # The model's own "material" flag must not excuse an uncited fact.
+            if claim.material or (
+                not valid_labels and extract_numbers_years_and_proper_nouns(claim.text)
+            ):
                 material_total += 1
                 if not valid_labels:
                     material_failed += 1
@@ -235,9 +282,28 @@ def validate_citations(
 
     failure_rate = (material_failed / material_total) if material_total > 0 else 0.0
 
+    bad_summary: list[dict[str, Any]] = []
+    if enforce_rejection:
+        cited = [c for section in working.sections for c in section.claims if c.evidence_labels]
+        known = {"wikipedia", "english"} | _extract_tokens(
+            " ".join(
+                [
+                    question,
+                    *(claim.text for claim in cited),
+                    *(g.detail for g in working.gaps if g.kind != "unverified_claim"),
+                    *(
+                        f"{evidence_by_label[label].title} {evidence_by_label[label].text}"
+                        for label in used_labels_ordered
+                    ),
+                ]
+            )
+        )
+        bad_summary = _unsupported_summary_sentences(working.summary, known)
+        violations.extend(bad_summary)
+
     if (
         enforce_rejection
-        and failure_rate > RETRY_FAILURE_RATE_THRESHOLD
+        and (failure_rate > RETRY_FAILURE_RATE_THRESHOLD or bad_summary)
         and retry_count == 0
         and has_retry_budget
     ):
@@ -250,6 +316,13 @@ def validate_citations(
             material_failed=material_failed,
             dropped_claims=dropped_claims,
             failure_rate=failure_rate,
+        )
+
+    if bad_summary:
+        dropped = {problem["claim"] for problem in bad_summary}
+        kept = [s for s in _SENTENCE_END_RE.split(working.summary) if s not in dropped]
+        working.summary = " ".join(kept) or (
+            cited[0].text if cited else "The sources did not give a verified answer."
         )
 
     # Rule 5: enforce is_key cap (<=5) and assign sequential citation_no 1..N.

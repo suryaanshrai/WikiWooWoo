@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from langgraph.managed import RemainingSteps
 
-FLOW_VERSION = 1
+FLOW_VERSION = 2
 
 
 def merge_unique_str(left: list[str], right: list[str]) -> list[str]:

@@ -170,13 +170,15 @@ def build_pick_articles_messages(
     interpretation: str | None,
     candidates: Sequence[Mapping[str, Any]],
     max_picks: int = 3,
+    missing: str = "",
 ) -> list[BaseMessage]:
     system = (
         f"Pick up to {max_picks} English Wikipedia article page_ids most useful for "
         "answering the question. Never pick disambiguation pages. Prefer articles already "
         "marked in_collection=true when equally relevant. If the question involves several "
-        "subjects, pick an article for each. Return page_ids strictly from "
-        "the candidate list.\n\n" + UNTRUSTED_DATA_CLAUSE
+        "subjects, pick an article for each. Otherwise pick only what the question needs: an "
+        "unused pick can still be spent on a part that turns out to be missing. "
+        "Return page_ids strictly from the candidate list.\n\n" + UNTRUSTED_DATA_CLAUSE
     )
     lines: list[str] = []
     for c in candidates:
@@ -194,7 +196,9 @@ def build_pick_articles_messages(
     user = (
         f"Question: {_non_empty(question)}\n"
         f"Interpretation: {_non_empty(interpretation or '')}\n"
-        "Candidates:\n" + ("\n".join(lines) if lines else "(none)")
+        + (f"Earlier articles did not cover: {_quoted(missing)}\n" if missing else "")
+        + "Candidates:\n"
+        + ("\n".join(lines) if lines else "(none)")
     )
     return [SystemMessage(content=system), HumanMessage(content=user)]
 
@@ -316,6 +320,10 @@ def build_write_messages(
         "Use gaps only for something the question asked for that the passages do not answer, "
         "or a run note that left part of the question unanswered. Never list extra topics the "
         "question did not ask about; return an empty gaps list when it is fully answered. "
+        "For a missing part use kind='no_evidence' and start detail with the title of the "
+        "Wikipedia article most likely to have it, then a colon, for example 'Mount Everest: "
+        "the passages do not give its height.' "
+        "The summary may only repeat facts from cited claims. "
         "Provide a concise 2-sentence summary, 1 to 5 normalized topics, and "
         "flag at most 5 is_key claims. If non_interactive_dual=true, cover both top "
         "meanings briefly with citations and invite resubmission for a deeper dive.\n\n"
