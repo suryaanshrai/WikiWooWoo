@@ -14,11 +14,21 @@ from wikiwoowoo.retrieval.snapshots import EvidenceItem
 MAX_KEY_CLAIMS = 5
 RETRY_FAILURE_RATE_THRESHOLD = 0.30
 
-_NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)?\b")
+# A leading point counts only at the start of a word: ".035%" but not "No.5".
+_NUMBER_RE = re.compile(r"(?:(?<![\w.])\.)?\d+(?:[.,]\d+)*")
+_SHORT_RANGE_RE = re.compile(r"\b(\d\d)(\d\d)[-\u2013](\d\d)(?![\w-])")
 _SENTENCE_END_RE = re.compile(r"(?<=[a-z0-9)\"'%][.!?])\s+(?=[A-Z0-9])")
-_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9'\-]*")
-_NUMBER_WORDS = (
-    "zero one two three four five six seven eight nine ten eleven twelve".split()  # noqa: SIM905
+_WORD_RE = re.compile(r"[^\W\d_]\w*(?:['\-]\w+)*")
+_LABEL_RE = re.compile(r"\bE\d+\b")
+# Letters that Unicode does not split into a base letter and an accent.
+_PLAIN_LETTERS = str.maketrans("łŁøØđĐı", "lLoOdDi")
+_NUMBER_WORDS = dict(
+    zip(
+        "zero one two three four five six seven eight nine ten eleven twelve "
+        "twenty thirty forty fifty sixty seventy eighty ninety".split(),
+        map(str, [*range(13), *range(20, 100, 10)]),
+        strict=True,
+    )
 )
 _COMMON_CAPS = frozenset(
     {
@@ -157,66 +167,65 @@ class ValidationResult:
         }
 
 
-def _normalize_for_tokens(text: str) -> str:
-    return unicodedata.normalize("NFKC", text).lower()
+def _plain(text: str) -> str:
+    """The text without accents, so that "Dvorak" equals "Dvořák"."""
+    decomposed = unicodedata.normalize("NFKD", text.translate(_PLAIN_LETTERS))
+    return "".join(char for char in decomposed if not unicodedata.combining(char))
 
 
-def _extract_tokens(text: str) -> set[str]:
-    norm = _normalize_for_tokens(text)
-    out = {m.group(0).replace(",", "") for m in _NUMBER_RE.finditer(norm)}
-    out.update(m.group(0).removesuffix("'s") for m in _WORD_RE.finditer(norm))
-    return out
+def _numbers_in(plain: str) -> set[str]:
+    """Every number in one spelling: 1,234 is 1234, 3.50 is 3.5 and 1939-45 is 1939 and 1945."""
+    found = set()
+    for number in _NUMBER_RE.findall(_SHORT_RANGE_RE.sub(r"\1\2 \1\3", plain)):
+        number = number.replace(",", "")
+        if "." in number:
+            number = number.rstrip("0").rstrip(".")
+        found.add(f"0{number}" if number.startswith(".") else number)
+    return found
+
+
+def _numbers_to_check(plain: str) -> set[str]:
+    """The numbers of a sentence, without names such as K2 or 802.11b."""
+    return _numbers_in(
+        re.sub(r"[\w.,]+", lambda m: " " if any(c.isalpha() for c in m[0]) else m[0], plain)
+    )
+
+
+def _known_in(text: str) -> set[str]:
+    """Every word and number of a source, also as in "330m", "three" and "Viking-age"."""
+    plain = _plain(text)
+    words = {
+        part
+        for word in _WORD_RE.findall(plain.lower())
+        for part in word.removesuffix("'s").split("-")
+    }
+    return words | _numbers_in(plain) | {_NUMBER_WORDS[w] for w in words & _NUMBER_WORDS.keys()}
 
 
 def extract_numbers_years_and_proper_nouns(text: str) -> set[str]:
     """Numbers and likely names: the parts of a sentence that can be checked word by word."""
-    found: set[str] = {m.group(0).replace(",", "") for m in _NUMBER_RE.finditer(text)}
-    for word in _WORD_RE.findall(text):
-        if word[0].isupper() and len(word) > 1 and word not in _COMMON_CAPS:
-            found.add(word.lower().removesuffix("'s"))
+    plain = _plain(text)
+    found = _numbers_to_check(plain)
+    for word in _WORD_RE.findall(plain):
+        name = word.removesuffix("'s")
+        if name[0].isupper() and len(name) > 1 and name not in _COMMON_CAPS:
+            found.add(name.lower())
     return found
 
 
 def _missing_from(known: set[str], facts: set[str]) -> set[str]:
     """The facts that ``known`` lacks; "Viking-age" is there if "Viking" and "age" are."""
-    return {f for f in facts if f not in known and not ("-" in f and set(f.split("-")) <= known)}
+    return {fact for fact in facts if not set(fact.split("-")) <= known}
 
 
-def _numbers_in(text: str) -> set[str]:
-    """Every number of a source, also as in "330m", ".035%", "1939-45" and "three"."""
-    text = _normalize_for_tokens(text)
-    found = {n.replace(",", "") for n in re.findall(r"\d+(?:[.,]\d+)*", text)}
-    found |= {f"0{n}" for n in re.findall(r"(?<!\d)\.\d+", text)}
-    found |= {century + end for century, end in re.findall(r"\b(\d\d)\d\d[-\u2013](\d\d)\b", text)}
-    words = set(_WORD_RE.findall(text))
-    return found | {str(n) for n, word in enumerate(_NUMBER_WORDS) if word in words}
-
-
-def _numbers_to_check(claim: str, cited: Sequence[EvidenceItem], question: str) -> list[str]:
-    """Numbers of a claim that are neither in its cited passages nor in the question."""
-    sources = [f"{e.title} {' '.join(e.section_path)} {e.text}" for e in cited]
-    # A name such as 802.11b is not a number.
-    found = re.findall(r"(?<![\w.])\d+(?:[.,]\d+)*(?!\w|[.,]\d)", claim)
-    numbers = {n.replace(",", "") for n in found}
-    return sorted(numbers - _numbers_in(" ".join([question, *sources])))
-
-
-def _unsupported_summary_sentences(summary: str, known: set[str]) -> list[dict[str, Any]]:
-    problems = []
-    for sentence in _SENTENCE_END_RE.split(summary):
+def _facts_of_summary(summary: str) -> set[str]:
+    facts = set()
+    for sentence in _SENTENCE_END_RE.split(_plain(summary)):
         first, _, rest = sentence.partition(" ")
         # A lone capital at the start says nothing: "Visitors can ..." is not a name.
         starts_with_fact = rest[:1].isupper() or first[:1].isdigit()
-        facts = extract_numbers_years_and_proper_nouns(sentence if starts_with_fact else rest)
-        if missing := _missing_from(known, facts):
-            problems.append(
-                {
-                    "rule": "unsupported_summary",
-                    "claim": sentence,
-                    "missing": sorted(missing),
-                }
-            )
-    return problems
+        facts |= extract_numbers_years_and_proper_nouns(sentence if starts_with_fact else rest)
+    return facts
 
 
 def build_permalink(rev_id: int) -> str:
@@ -233,14 +242,15 @@ def validate_citations(
     enforce_rejection: bool = True,
     question: str = "",
     judged: bool = True,
+    out_of_scope: bool = False,
 ) -> ValidationResult:
     """Turn evidence labels into citations and reject facts that cite nothing.
 
     With ``enforce_rejection=False`` uncited facts are kept, but unknown labels are still dropped:
     the last step only numbers the citations of a draft that was already checked. With
     ``judged=False`` no model reviews the draft after this: a number that the cited passages lack
-    is reported as a gap, and an unsupported summary sentence is removed without asking the writer
-    again.
+    is reported as a gap, and an unsupported summary is replaced without asking the writer again.
+    The summary of an ``out_of_scope`` run explains why there is no answer, so no source backs it.
     """
     checked = draft.model_copy(deep=True)
     checked.gaps = [gap for gap in checked.gaps if gap.detail.strip()]
@@ -255,26 +265,35 @@ def validate_citations(
         for claim in section.claims:
             if not claim.text.strip():
                 continue
-            unknown = [label for label in claim.evidence_labels if label not in evidence_by_label]
+            # Models also write "[E1]", "e1" or "E1, E2" in one string.
+            labels = [
+                found
+                for label in claim.evidence_labels
+                for found in _LABEL_RE.findall(label.upper()) or [label]
+            ]
+            unknown = [label for label in labels if label not in evidence_by_label]
             if unknown:
                 violations.append(
                     {"rule": "unknown_label", "claim": claim.text, "unknown": unknown}
                 )
             claim.evidence_labels = [
-                label
-                for label in dict.fromkeys(claim.evidence_labels)
-                if label in evidence_by_label
+                label for label in dict.fromkeys(labels) if label in evidence_by_label
             ]
             facts = extract_numbers_years_and_proper_nouns(claim.text)
             cited = [evidence_by_label[label] for label in claim.evidence_labels]
             if cited:
                 # Often only the format differs, so the claim stays and the reader is told.
-                if not judged and (numbers := _numbers_to_check(claim.text, cited, question)):
-                    checked.gaps.append(_check_number_gap(claim, numbers))
+                if not judged:
+                    sources = [f"{e.title} {' '.join(e.section_path)} {e.text}" for e in cited]
+                    known = _known_in(" ".join([question, *sources]))
+                    numbers = sorted(_numbers_to_check(_plain(claim.text)) - known)
+                    # A draft that is checked twice already has the gap.
+                    if numbers and (gap := _check_number_gap(claim, numbers)) not in checked.gaps:
+                        checked.gaps.append(gap)
                 if claim.material:
                     material_total += 1
                     cited_text = " ".join(evidence.text for evidence in cited)
-                    missing = _missing_from(_extract_tokens(cited_text), facts)
+                    missing = _missing_from(_known_in(cited_text), facts)
                     if missing:
                         drift_warnings.append({"claim": claim.text, "missing": sorted(missing)})
             # The model's own "material" flag must not excuse an uncited fact.
@@ -293,8 +312,8 @@ def validate_citations(
     cited_claims = [c for section in checked.sections for c in section.claims if c.evidence_labels]
     used_labels = list(dict.fromkeys(label for c in cited_claims for label in c.evidence_labels))
 
-    bad_summary: list[dict[str, Any]] = []
-    if enforce_rejection:
+    unbacked: set[str] = set()
+    if enforce_rejection and not out_of_scope:
         used_evidence = [evidence_by_label[label] for label in used_labels]
         backed_text = [
             question,
@@ -302,9 +321,16 @@ def validate_citations(
             *(gap.detail for gap in checked.gaps if gap.kind != "unverified_claim"),
             *(f"{evidence.title} {evidence.text}" for evidence in used_evidence),
         ]
-        known = {"wikipedia", "english"} | _extract_tokens(" ".join(backed_text))
-        bad_summary = _unsupported_summary_sentences(checked.summary, known)
-        violations.extend(bad_summary)
+        known = {"wikipedia", "english"} | _known_in(" ".join(backed_text))
+        unbacked = _missing_from(known, _facts_of_summary(checked.summary))
+    if unbacked:
+        violations.append(
+            {
+                "rule": "unsupported_summary",
+                "claim": checked.summary,
+                "missing": sorted(unbacked),
+            }
+        )
 
     result = ValidationResult(
         action="proceed",
@@ -317,18 +343,17 @@ def validate_citations(
         failure_rate=failure_rate,
     )
     too_many_failed = enforce_rejection and failure_rate > RETRY_FAILURE_RATE_THRESHOLD
-    needs_rewrite = too_many_failed or (bool(bad_summary) and judged)
+    needs_rewrite = too_many_failed or (bool(unbacked) and judged)
     if needs_rewrite and retry_count == 0 and has_retry_budget:
         result.action = "retry_writer"
         return result
 
-    if bad_summary:
-        dropped = {problem["claim"] for problem in bad_summary}
-        kept = [s for s in _SENTENCE_END_RE.split(checked.summary) if s not in dropped]
-        checked.summary = " ".join(kept)
-    if not checked.summary.strip():
+    if unbacked or not checked.summary.strip():
+        # Cited claims are already checked, so they are a safe summary.
+        best = [claim for claim in cited_claims if claim.is_key] or cited_claims
         checked.summary = (
-            cited_claims[0].text if cited_claims else "The sources did not give a verified answer."
+            " ".join(claim.text for claim in best[:2])
+            or "The sources did not give a verified answer."
         )
     _limit_key_claims(checked)
     # Citations are numbered in reading order.

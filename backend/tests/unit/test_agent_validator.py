@@ -352,16 +352,17 @@ def test_summary_backed_by_the_sources_or_the_question_is_untouched(summary: str
 
 
 @pytest.mark.parametrize("bad", ["It has 9 million visitors.", "Its owner is Stephen Sauvestre."])
-def test_unbacked_summary_sentence_is_retried_then_dropped(bad: str) -> None:
+def test_unbacked_summary_is_retried_then_replaced_by_cited_claims(bad: str) -> None:
     summary = f"The tower opened in 1889. {bad}"
     first = _validate(summary, retry_count=0)
     assert first.action == "retry_writer"
     assert first.violations[0]["rule"] == "unsupported_summary"
-    assert first.violations[0]["claim"] == bad
+    assert first.violations[0]["claim"] == summary
+    assert set(first.violations[0]["missing"]) <= {"9", "stephen", "sauvestre"}
     assert _validate(summary).validated_draft.summary == "The tower opened in 1889."
 
 
-def test_summary_without_any_backed_sentence_becomes_the_first_claim() -> None:
+def test_summary_of_one_unbacked_sentence_becomes_the_first_claim() -> None:
     result = _validate("It has 9 million visitors.")
     assert result.validated_draft.summary == "The tower opened in 1889."
 
@@ -408,6 +409,12 @@ def test_reader_is_asked_to_check_a_number_when_no_judge_follows(text: str, foun
         ("Wi-Fi uses the same band.", "Wi-Fi 802.11b uses the same band.", True),
         ("It sold 1,234,567 copies.", "It sold 1,234,568 copies.", False),
         ("It would be .035% better.", "It would be 0.35% better.", False),
+        ("It costs 3.5 dollars.", "It costs 3.50 dollars.", True),
+        ("The war lasted from 1939 to 1945.", "The war of 1939-45 ended.", True),
+        ("The war lasted from 1939 to 1944.", "The war of 1939-45 ended.", False),
+        ("It has twenty rooms.", "It has 20 rooms.", True),
+        ("It is song No.5.", "It is song 5.", True),
+        ("It has many rooms.", "It is one of the largest.", True),
     ],
 )
 def test_numbers_match_however_the_article_writes_them(
@@ -435,8 +442,11 @@ def test_numbers_match_however_the_article_writes_them(
         summary="Fine.",
         topics=[],
     )
-    result = validate_citations(draft, {"E1": make_evidence("E1", passage)}, 1, judged=False)
-    assert bool(result.validated_draft.gaps) is not found
+    evidence = {"E1": make_evidence("E1", passage)}
+    result = validate_citations(draft, evidence, 1, judged=False)
+    assert len(result.validated_draft.gaps) == (0 if found else 1)
+    again = validate_citations(result.validated_draft, evidence, 1, judged=False)
+    assert again.validated_draft.gaps == result.validated_draft.gaps
 
 
 def test_blank_texts_never_reach_the_answer() -> None:
@@ -449,3 +459,123 @@ def test_blank_texts_never_reach_the_answer() -> None:
     checked = validate_citations(draft, {}, enforce_rejection=False).validated_draft
     assert all(claim.text.strip() for claim in checked.sections[0].claims)
     assert all(gap.detail for gap in checked.gaps)
+
+
+def _check(
+    summary: str,
+    passage: str,
+    *claims: tuple[str, bool],
+    labels: tuple[str, ...] = ("E1",),
+    out_of_scope: bool = False,
+) -> ValidationResult:
+    draft = AnswerDraft(
+        interpretation="",
+        assumptions=[],
+        other_interpretations=[],
+        sections=[
+            SectionDraft(
+                heading="",
+                claims=[
+                    ClaimDraft(
+                        sub_question_id="",
+                        text=text,
+                        material=True,
+                        is_key=is_key,
+                        evidence_labels=list(labels),
+                    )
+                    for text, is_key in claims
+                ],
+            )
+        ],
+        gaps=[],
+        summary=summary,
+        topics=[],
+    )
+    evidence = {label: make_evidence(label, passage) for label in ("E1", "E2")}
+    return validate_citations(draft, evidence, 1, out_of_scope=out_of_scope)
+
+
+@pytest.mark.parametrize(
+    ("passage", "summary"),
+    [
+        ("The tower is 330m tall.", "It is 330 metres tall."),
+        ("The tower has three floors.", "It has 3 floors."),
+        ("It is a Viking-age town.", "It was a Viking town."),
+        ("The composer is Anton\u00edn Dvo\u0159\u00e1k.", "It is by Antonin Dvorak."),
+        ("The port is Izmir.", "The port is \u0130zmir."),
+        ("The city is Lodz.", "The city is \u0141\u00f3d\u017a."),
+    ],
+)
+def test_summary_that_only_spells_a_fact_differently_is_kept(passage: str, summary: str) -> None:
+    result = _check(summary, passage, ("It is old.", True))
+    assert result.validated_draft.summary == summary
+
+
+@pytest.mark.parametrize(
+    ("claims", "summary"),
+    [
+        ((("A one.", False), ("B two.", True), ("C.", True), ("D.", True)), "B two. C."),
+        ((("A one.", False), ("B two.", False), ("C.", False)), "A one. B two."),
+        ((), "The sources did not give a verified answer."),
+    ],
+)
+def test_unbacked_summary_is_replaced_as_a_whole(
+    claims: tuple[tuple[str, bool], ...], summary: str
+) -> None:
+    result = _check("It lies near St. Petersburg in Russia.", "It is near a city.", *claims)
+    assert result.validated_draft.summary == summary
+
+
+def test_summary_of_an_out_of_scope_run_is_not_checked() -> None:
+    summary = "Wikipedia has no live Tesla prices. Try Yahoo Finance."
+    assert _check(summary, "", out_of_scope=True).validated_draft.summary == summary
+    assert _check(summary, "").validated_draft.summary != summary
+
+
+@pytest.mark.parametrize(
+    ("written", "kept", "unknown"),
+    [
+        ("[E1]", ["E1"], []),
+        ("e1", ["E1"], []),
+        ("E1 ", ["E1"], []),
+        ("E1, E2", ["E1", "E2"], []),
+        ("E1, E9", ["E1"], ["E9"]),
+        ("E12", [], ["E12"]),
+        ("the article", [], ["the article"]),
+    ],
+)
+def test_labels_are_read_however_the_model_writes_them(
+    written: str, kept: list[str], unknown: list[str]
+) -> None:
+    result = _check("Fine.", "It is old.", ("It is old.", True), labels=(written,))
+    assert list(result.label_to_no) == kept
+    assert [v["unknown"] for v in result.violations if v["rule"] == "unknown_label"] == (
+        [unknown] if unknown else []
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "fact"),
+    [
+        ("\u0141\u00f3d\u017a", "lodz"),
+        ("\u014csaka", "osaka"),
+        ("\u0130zmir", "izmir"),
+        ("\u0160ibenik", "sibenik"),
+        ("G\u00f6del", "godel"),
+        ("G\u00f6del's", "godel"),
+    ],
+)
+def test_names_with_accents_are_facts(name: str, fact: str) -> None:
+    assert extract_numbers_years_and_proper_nouns(f"near {name}") == {fact}
+
+
+def test_cited_remark_is_kept_but_not_counted_as_a_fact() -> None:
+    draft = _validate("Fine.").validated_draft
+    draft.sections[0].claims[0].material = False
+    result = validate_citations(draft, {"E1": _PASSAGE}, 1)
+    assert (result.material_total, len(result.citations)) == (0, 1)
+
+
+def test_failed_fetch_that_the_writer_left_out_becomes_a_gap() -> None:
+    failed = [{"page_id": 10, "title": "Alpha", "status": "failed", "reason": "timeout"}]
+    assert _gaps("no_evidence", article_outcomes=failed) == ["no_evidence", "fetch_failed"]

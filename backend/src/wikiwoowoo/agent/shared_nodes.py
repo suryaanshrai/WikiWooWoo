@@ -225,6 +225,7 @@ async def validate_citations_node(
                 [retrieval_query(state), *(state.get("other_interpretations") or [])]
             ),
             judged=mode == "detailed",
+            out_of_scope=bool(state.get("out_of_scope", False)),
         )
         step.update(output=result.to_report())
     next_retries = retries + 1 if result.action == "retry_writer" else retries
