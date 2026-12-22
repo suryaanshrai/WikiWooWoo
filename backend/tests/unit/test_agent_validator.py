@@ -366,6 +366,79 @@ def test_summary_without_any_backed_sentence_becomes_the_first_claim() -> None:
     assert result.validated_draft.summary == "The tower opened in 1889."
 
 
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("The tower is 330 metres tall.", True),
+        ("The tower is 450 metres tall.", False),
+        ("It opened in 1889, not in 1925.", True),  # 1925 is in the question
+        ("It opened in 1998.", False),
+    ],
+)
+def test_reader_is_asked_to_check_a_number_when_no_judge_follows(text: str, found: bool) -> None:
+    claim = ClaimDraft(
+        sub_question_id="", text=text, material=True, is_key=False, evidence_labels=["E1"]
+    )
+    draft = AnswerDraft(
+        interpretation="",
+        assumptions=[],
+        other_interpretations=[],
+        sections=[SectionDraft(heading="", claims=[claim])],
+        gaps=[],
+        summary="Fine.",
+        topics=[],
+    )
+    question = "Did it open in 1925?"
+    evidence = {"E1": _PASSAGE}
+    result = validate_citations(draft, evidence, 1, question=question, judged=False)
+    assert result.dropped_claims == result.material_failed == 0
+    assert [text in gap.detail for gap in result.validated_draft.gaps] == ([] if found else [True])
+    judged = validate_citations(draft, evidence, 1, question=question)
+    assert judged.validated_draft.gaps == []
+
+
+@pytest.mark.parametrize(
+    ("passage", "claim", "found"),
+    [
+        ("The crew had three members.", "The crew had 3 members.", True),
+        ("It would be .035% better.", "It would be 0.035% better.", True),
+        ("The tower is 330m tall.", "The tower is 330 metres tall.", True),
+        ("The war of 1939\u201345 ended.", "The war ended in 1945.", True),
+        ("It sold 1,234,567 copies.", "It sold 1234567 copies.", True),
+        ("Wi-Fi uses the same band.", "Wi-Fi 802.11b uses the same band.", True),
+        ("It sold 1,234,567 copies.", "It sold 1,234,568 copies.", False),
+        ("It would be .035% better.", "It would be 0.35% better.", False),
+    ],
+)
+def test_numbers_match_however_the_article_writes_them(
+    passage: str, claim: str, found: bool
+) -> None:
+    draft = AnswerDraft(
+        interpretation="",
+        assumptions=[],
+        other_interpretations=[],
+        sections=[
+            SectionDraft(
+                heading="",
+                claims=[
+                    ClaimDraft(
+                        sub_question_id="",
+                        text=claim,
+                        material=True,
+                        is_key=False,
+                        evidence_labels=["E1"],
+                    )
+                ],
+            )
+        ],
+        gaps=[],
+        summary="Fine.",
+        topics=[],
+    )
+    result = validate_citations(draft, {"E1": make_evidence("E1", passage)}, 1, judged=False)
+    assert bool(result.validated_draft.gaps) is not found
+
+
 def test_blank_texts_never_reach_the_answer() -> None:
     result = _validate("  ")
     assert result.validated_draft.summary == "The tower opened in 1889."

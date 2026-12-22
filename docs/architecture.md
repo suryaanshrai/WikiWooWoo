@@ -59,7 +59,7 @@ Page: [`/architecture/articles`](http://localhost:8080/architecture/articles). C
 - Search over passages combines meaning (vectors) and exact words (Postgres full text), merged by rank.
 - Articles expire after 7 days. A run keeps its own copy of the passages it found, so old answers stay complete.
 - The model may only cite passages that were found in this run. Code drops every other label. A claim that states a fact and has no valid passage left is removed and reported as a gap. If more than 30% of such claims fail, the writer first tries once more. A summary sentence with a name or number that no source has is removed too; in detailed mode the writer first gets a chance to correct it.
-- Numbers, years and names in a claim are compared with the cited text. A difference does not remove the claim; the model that reviews the draft is told about it.
+- Numbers, years and names in a claim are compared with the cited text. In detailed mode the model that reviews the draft is told about a difference. Fast mode has no such model, so a number that is not in the cited passages is listed as a gap that asks the reader to check it. The claim stays, because often only the format differs.
 - The search request also brings the free lead image of an article. The browser loads it from `upload.wikimedia.org`, and it links to its file page, which names the author and the licence.
 
 ## Limits

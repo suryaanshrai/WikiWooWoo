@@ -470,7 +470,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
                 question=" ".join(
                     [retrieval_query(state), *(state.get("other_interpretations") or [])]
                 ),
-                rewrite_for_summary=mode == "detailed",
+                judged=mode == "detailed",
             )
             step.update(output=result.to_report())
         next_retries = retries + 1 if result.action == "retry_writer" else retries

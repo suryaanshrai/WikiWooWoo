@@ -17,6 +17,9 @@ RETRY_FAILURE_RATE_THRESHOLD = 0.30
 _NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)?\b")
 _SENTENCE_END_RE = re.compile(r"(?<=[a-z0-9)\"'%][.!?])\s+(?=[A-Z0-9])")
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9'\-]*")
+_NUMBER_WORDS = (
+    "zero one two three four five six seven eight nine ten eleven twelve".split()  # noqa: SIM905
+)
 _COMMON_CAPS = frozenset(
     {
         "The",
@@ -179,6 +182,25 @@ def _missing_from(known: set[str], facts: set[str]) -> set[str]:
     return {f for f in facts if f not in known and not ("-" in f and set(f.split("-")) <= known)}
 
 
+def _numbers_in(text: str) -> set[str]:
+    """Every number of a source, also as in "330m", ".035%", "1939-45" and "three"."""
+    text = _normalize_for_tokens(text)
+    found = {n.replace(",", "") for n in re.findall(r"\d+(?:[.,]\d+)*", text)}
+    found |= {f"0{n}" for n in re.findall(r"(?<!\d)\.\d+", text)}
+    found |= {century + end for century, end in re.findall(r"\b(\d\d)\d\d[-\u2013](\d\d)\b", text)}
+    words = set(_WORD_RE.findall(text))
+    return found | {str(n) for n, word in enumerate(_NUMBER_WORDS) if word in words}
+
+
+def _numbers_to_check(claim: str, cited: Sequence[EvidenceItem], question: str) -> list[str]:
+    """Numbers of a claim that are neither in its cited passages nor in the question."""
+    sources = [f"{e.title} {' '.join(e.section_path)} {e.text}" for e in cited]
+    # A name such as 802.11b is not a number.
+    found = re.findall(r"(?<![\w.])\d+(?:[.,]\d+)*(?!\w|[.,]\d)", claim)
+    numbers = {n.replace(",", "") for n in found}
+    return sorted(numbers - _numbers_in(" ".join([question, *sources])))
+
+
 def _unsupported_summary_sentences(summary: str, known: set[str]) -> list[dict[str, Any]]:
     problems = []
     for sentence in _SENTENCE_END_RE.split(summary):
@@ -210,13 +232,14 @@ def validate_citations(
     has_retry_budget: bool = True,
     enforce_rejection: bool = True,
     question: str = "",
-    rewrite_for_summary: bool = True,
+    judged: bool = True,
 ) -> ValidationResult:
     """Turn evidence labels into citations and reject facts that cite nothing.
 
     With ``enforce_rejection=False`` (used by one evaluation arm) uncited facts are kept, but
-    unknown labels are still dropped. With ``rewrite_for_summary=False`` an unsupported summary
-    sentence is removed at once and costs no other model call.
+    unknown labels are still dropped. With ``judged=False`` no model reviews the draft
+    after this: a number that the cited passages lack is reported as a gap, and an unsupported
+    summary sentence is removed without asking the writer again.
     """
     checked = draft.model_copy(deep=True)
     checked.gaps = [gap for gap in checked.gaps if gap.detail.strip()]
@@ -242,12 +265,14 @@ def validate_citations(
                 if label in evidence_by_label
             ]
             facts = extract_numbers_years_and_proper_nouns(claim.text)
-            if claim.evidence_labels:
+            cited = [evidence_by_label[label] for label in claim.evidence_labels]
+            if cited:
+                # Often only the format differs, so the claim stays and the reader is told.
+                if not judged and (numbers := _numbers_to_check(claim.text, cited, question)):
+                    checked.gaps.append(_check_number_gap(claim, numbers))
                 if claim.material:
                     material_total += 1
-                    cited_text = " ".join(
-                        evidence_by_label[label].text for label in claim.evidence_labels
-                    )
+                    cited_text = " ".join(evidence.text for evidence in cited)
                     missing = _missing_from(_extract_tokens(cited_text), facts)
                     if missing:
                         drift_warnings.append({"claim": claim.text, "missing": sorted(missing)})
@@ -291,7 +316,7 @@ def validate_citations(
         failure_rate=failure_rate,
     )
     too_many_failed = enforce_rejection and failure_rate > RETRY_FAILURE_RATE_THRESHOLD
-    needs_rewrite = too_many_failed or (bool(bad_summary) and rewrite_for_summary)
+    needs_rewrite = too_many_failed or (bool(bad_summary) and judged)
     if needs_rewrite and retry_count == 0 and has_retry_budget:
         result.action = "retry_writer"
         return result
@@ -318,6 +343,15 @@ def _unverified_claim_gap(claim: ClaimDraft) -> GapItem:
         sub_question_id=claim.sub_question_id,
         kind="unverified_claim",
         detail=f"Could not verify from retrieved sources: {claim.text[:160]}",
+    )
+
+
+def _check_number_gap(claim: ClaimDraft, numbers: list[str]) -> GapItem:
+    return GapItem(
+        sub_question_id=claim.sub_question_id,
+        kind="unverified_claim",
+        detail=f"Please check {', '.join(numbers)} against the source, which may write it "
+        f"differently: {claim.text[:160]}",
     )
 
 
