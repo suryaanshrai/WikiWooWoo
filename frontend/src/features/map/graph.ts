@@ -31,7 +31,7 @@ export const SIZE: Record<NodeKind, { width: number; height: number }> = {
   topic: { width: 150, height: 44 },
 }
 const PADDING = 24
-const TICKS = 300
+const TICKS = 150
 
 /** Push overlapping labels apart, along the axis where they overlap least. */
 function separate(nodes: MapNode[]) {
@@ -66,13 +66,15 @@ export function buildGraph(map: ResearchMap): MapGraph {
   const links = map.questions.flatMap((q) =>
     [...q.page_ids.map(articleId), ...q.topic_ids.map(topicId)].map((target) => ({ source: questionId(q.run_id), target })),
   )
+  // First untangle the threads, then make room for the labels.
   forceSimulation(nodes)
-    .force('link', forceLink<MapNode, { source: string; target: string }>(links).id((n) => n.id).distance(150))
+    .force('link', forceLink<MapNode, { source: string; target: string }>(links).id((n) => n.id).distance(60))
     .force('charge', forceManyBody().strength(-500))
-    .force('x', forceX().strength(0.04))
-    .force('y', forceY().strength(0.08))
-    .force('separate', () => separate(nodes))
+    .force('x', forceX().strength(0.05))
+    .force('y', forceY().strength(0.1))
     .stop()
+    .tick(TICKS)
+    .force('separate', () => separate(nodes))
     .tick(TICKS)
 
   const left = Math.min(...nodes.map((n) => n.x - SIZE[n.kind].width / 2)) - PADDING

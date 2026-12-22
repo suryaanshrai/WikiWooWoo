@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { flushSync } from 'react-dom'
-import { threadPath, threadPoint, type Point } from '../../lib/curve'
+import { useMedia } from '../../app/hooks'
+import { threadPath, type Point } from '../../lib/curve'
 import type { ResearchMap } from '../../lib/types'
 import { SIZE, articleId, buildGraph, questionId, type MapEdge, type MapNode } from './graph'
 
@@ -40,6 +41,7 @@ export function GraphView({ map, selected, onSelect }: Props) {
   const [zoom, setZoom] = useState(1)
   const [focused, setFocused] = useState<string | null>(null)
   const view = useRef<HTMLDivElement>(null)
+  const calm = useMedia('(prefers-reduced-motion: reduce)')
 
   /** Zoom while the middle of the view stays in place. */
   const zoomTo = (wanted: number) => {
@@ -59,11 +61,16 @@ export function GraphView({ map, selected, onSelect }: Props) {
     const start = Math.max(READABLE_ZOOM, fitZoom())
     setZoom(start)
     requestAnimationFrame(() => {
+      if (selected) return
       el.scrollLeft = (graph.width * start - el.clientWidth) / 2
       el.scrollTop = (graph.height * start - el.clientHeight) / 2
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    if (selected) document.getElementById(selected)?.scrollIntoView?.({ block: 'center', inline: 'center', behavior: calm ? 'instant' : 'smooth' })
+  }, [selected, calm])
 
   // The browser pans by scrolling; Ctrl + wheel and two fingers zoom. React cannot cancel these events.
   const zoomBy = useEffectEvent((factor: number) => zoomTo(zoom * factor))
@@ -107,8 +114,10 @@ export function GraphView({ map, selected, onSelect }: Props) {
   }
 
   const isActive = (e: MapEdge) => e.source.id === selected || e.target.id === selected
-  const related = new Set(graph.edges.filter(isActive).flatMap((e) => [e.source.id, e.target.id]))
+  const related = new Set([selected, ...graph.edges.filter(isActive).flatMap((e) => [e.source.id, e.target.id])])
   const claims = map.questions.find((q) => questionId(q.run_id) === selected)?.claims ?? []
+  /** Numbers of the selected question's key claims that rest on this article. */
+  const claimsOf = (n: MapNode) => claims.flatMap((c, i) => (c.page_ids.some((p) => articleId(p) === n.id) ? [i + 1] : []))
   const tabStop = [focused, selected].find((id) => graph.nodes.some((n) => n.id === id)) ?? graph.nodes[0].id
   const path = (e: MapEdge) => threadPath([markerAt(e.source), markerAt(e.target)])
 
@@ -124,10 +133,10 @@ export function GraphView({ map, selected, onSelect }: Props) {
         <div className={'map-stage' + (selected ? ' has-selection' : '')} style={{ width: graph.width, height: graph.height, zoom }}>
           <svg width={graph.width} height={graph.height} aria-hidden="true">
             {graph.edges.map((e) => (
-              <path key={e.source.id + e.target.id} className={`draw ${e.target.kind}`} pathLength="1" d={path(e)} />
+              <path key={e.source.id + e.target.id} className="draw" data-kind={e.target.kind} pathLength="1" d={path(e)} />
             ))}
             {graph.edges.filter(isActive).map((e) => (
-              <g key={selected + e.source.id + e.target.id} className={`active ${e.target.kind}`}>
+              <g key={selected + e.source.id + e.target.id} className="active" data-kind={e.target.kind}>
                 <path className="edge draw" pathLength="1" d={path(e)} />
                 <path className="ink draw" pathLength="1" d={path(e)} />
               </g>
@@ -138,33 +147,22 @@ export function GraphView({ map, selected, onSelect }: Props) {
               key={n.id}
               id={n.id}
               type="button"
-              className={`map-node ${n.kind}` + (related.has(n.id) ? ' related' : '')}
+              className={'map-node' + (related.has(n.id) ? ' related' : '')}
+              data-kind={n.kind}
               style={{ left: n.x - SIZE[n.kind].width / 2, top: n.y, maxWidth: SIZE[n.kind].width }}
               tabIndex={n.id === tabStop ? 0 : -1}
               aria-pressed={n.id === selected}
+              aria-label={`${n.kind}: ${n.label}`}
               title={n.label}
               onClick={() => onSelect(n.id)}
               onFocus={() => setFocused(n.id)}
               onKeyDown={(e) => moveFocus(e, n)}
             >
               <i className="shape" />
-              <span className="map-label"><span className="sr-only">{n.kind}: </span>{n.label}</span>
+              <span className="map-label">{n.label}</span>
+              <span className="map-claims">{claimsOf(n).map((number) => <b key={number}>{number}</b>)}</span>
             </button>
           ))}
-          <svg className="map-claims" width={graph.width} height={graph.height} aria-hidden="true">
-            {graph.edges.filter(isActive).map((e) => {
-              const numbers = claims.flatMap((c, i) => (c.page_ids.some((p) => articleId(p) === e.target.id) ? [i + 1] : []))
-              return numbers.map((number, i) => {
-                const [x, y] = threadPoint(markerAt(e.source), markerAt(e.target), (i + 1) / (numbers.length + 1))
-                return (
-                  <g key={e.target.id + number} transform={`translate(${x} ${y})`}>
-                    <circle r="10" />
-                    <text dy="4">{number}</text>
-                  </g>
-                )
-              })
-            })}
-          </svg>
         </div>
       </div>
       <div className="map-zoom" role="group" aria-label="Zoom">

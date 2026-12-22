@@ -1,4 +1,4 @@
-import { beforeEach, expect, it } from 'vitest'
+import { beforeEach, expect, it, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -47,6 +47,7 @@ const open = (body: ResearchMap | null, path = '/chats/c1/map') => {
 }
 
 beforeEach(() => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
   clearSession(false)
   useAuth.setState({ status: 'authed', accessToken: 't', expiresAt: Date.now() + 600_000, user: null })
 })
@@ -65,7 +66,7 @@ it('shows the details of a selected node and jumps between nodes', async () => {
   expect(screen.getByRole('button', { name: 'question: Question 2?' })).toHaveFocus()
 
   await user.click(within(details).getByRole('button', { name: 'Close details' }))
-  expect(within(details).getByText('Select a node to see its details')).toBeInTheDocument()
+  expect(within(details).getByText('Select a node to see its details.')).toBeInTheDocument()
 })
 
 it('has one tab stop and moves between nodes with the arrow keys', async () => {

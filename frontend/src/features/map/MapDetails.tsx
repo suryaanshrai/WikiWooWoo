@@ -74,11 +74,11 @@ export function MapDetails({ map, selected, onSelect }: Props) {
   } else {
     content = (
       <>
-        <h2>Select a node to see its details</h2>
+        <p>Select a node to see its details.</p>
         <ul className="map-legend">
-          <li className="question"><i className="shape" />Question you asked</li>
-          <li className="article"><i className="shape" />Wikipedia article it cites</li>
-          <li className="topic"><i className="shape" />Topic it is about</li>
+          <li data-kind="question"><i className="shape" />Question you asked</li>
+          <li data-kind="article"><i className="shape" />Wikipedia article it cites</li>
+          <li data-kind="topic"><i className="shape" />Topic it is about</li>
         </ul>
       </>
     )

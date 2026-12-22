@@ -25,7 +25,7 @@ export function MapPage() {
       return old
     }, { replace: true })
   const select = (id: string | null) => {
-    document.getElementById(id ?? selected ?? '')?.focus()
+    document.getElementById(id ?? selected ?? '')?.focus({ preventScroll: true })
     setParam('node', id)
   }
 
