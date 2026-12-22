@@ -12,10 +12,10 @@
           "label": "Browser app"
         },
         "backend": {
-          "label": "Our processes"
+          "label": "Application code"
         },
         "database": {
-          "label": "Store"
+          "label": "Storage"
         },
         "external": {
           "label": "Outside"
@@ -35,7 +35,7 @@
       "sublabel": "React",
       "pos": [
         40,
-        50
+        135
       ],
       "size": [
         140,
@@ -51,14 +51,14 @@
       "id": "api",
       "type": "backend",
       "label": "API",
-      "sublabel": "FastAPI: sign-in, chats, runs",
+      "sublabel": "sign-in, chats, live events",
       "pos": [
-        340,
-        40
+        290,
+        120
       ],
       "size": [
-        250,
-        100
+        230,
+        110
       ],
       "sources": [
         {
@@ -75,15 +75,15 @@
     {
       "id": "db",
       "type": "database",
-      "label": "Postgres + pgvector",
-      "sublabel": "runs, queue, events, articles, vectors",
+      "label": "PostgreSQL + pgvector",
+      "sublabel": "stores users, chats, queue, events, articles, vectors",
       "pos": [
-        340,
-        240
+        290,
+        350
       ],
       "size": [
-        250,
-        100
+        540,
+        80
       ],
       "sources": [
         {
@@ -101,14 +101,14 @@
       "id": "worker",
       "type": "backend",
       "label": "Worker",
-      "sublabel": "does the research, sends emails",
+      "sublabel": "runs the research, sends emails",
       "pos": [
-        340,
-        440
+        600,
+        120
       ],
       "size": [
-        250,
-        130
+        230,
+        110
       ],
       "sources": [
         {
@@ -128,8 +128,8 @@
       "label": "Wikipedia",
       "sublabel": "search and article HTML",
       "pos": [
-        720,
-        350
+        930,
+        18
       ],
       "size": [
         200,
@@ -150,8 +150,8 @@
       "label": "Model providers",
       "sublabel": "text and embeddings",
       "pos": [
-        720,
-        434
+        930,
+        102
       ],
       "size": [
         200,
@@ -172,8 +172,8 @@
       "label": "SMTP server",
       "sublabel": "result and account emails",
       "pos": [
-        720,
-        518
+        930,
+        186
       ],
       "size": [
         200,
@@ -191,8 +191,8 @@
       "label": "Langfuse",
       "sublabel": "optional: traces of runs",
       "pos": [
-        720,
-        602
+        930,
+        270
       ],
       "size": [
         200,
@@ -217,29 +217,15 @@
       "id": "api-db",
       "from": "api",
       "to": "db",
-      "label": "SQL: queue a run",
+      "label": "add question, read events",
       "variant": "emphasis"
-    },
-    {
-      "id": "db-api",
-      "from": "db",
-      "to": "api",
-      "label": "NOTIFY: new event",
-      "variant": "dashed"
     },
     {
       "id": "worker-db",
       "from": "worker",
       "to": "db",
-      "label": "SQL: save each step",
+      "label": "take question, save steps",
       "variant": "emphasis"
-    },
-    {
-      "id": "db-worker",
-      "from": "db",
-      "to": "worker",
-      "label": "NOTIFY: run queued",
-      "variant": "dashed"
     },
     {
       "id": "worker-wikipedia",
@@ -267,18 +253,18 @@
   "cards": [
     {
       "dot": "emerald",
-      "title": "Two processes, one image",
+      "title": "Two programs do the work",
       "items": [
-        "The API and the worker never call each other. They share only the database.",
+        "The API answers the browser. The worker does the research. They never call each other.",
         "The API never calls a model or Wikipedia, so a slow provider cannot block it."
       ]
     },
     {
       "dot": "violet",
-      "title": "One store",
+      "title": "The database only stores",
       "items": [
-        "Queue, limits, events, vectors and unsent emails are all rows in Postgres.",
-        "NOTIFY only wakes the other side. Saved data is always read from the tables."
+        "The API saves a question as a row. The worker takes it, and saves each step as a row that the API reads.",
+        "A NOTIFY message tells the other program to look right away. The data itself is always read from the tables."
       ]
     },
     {

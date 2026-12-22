@@ -16,13 +16,13 @@
           "label": "main step"
         },
         "dashed": {
-          "label": "wake-up, or later"
+          "label": "signal (NOTIFY)"
         },
         "default": {
           "label": "other step"
         },
         "return": {
-          "label": "answer or signal"
+          "label": "answer"
         }
       }
     }
@@ -63,23 +63,6 @@
       ]
     },
     {
-      "id": "db",
-      "type": "database",
-      "label": "Postgres",
-      "sublabel": "events + states",
-      "sources": [
-        {
-          "path": "backend/src/wikiwoowoo/db/repos/events.py"
-        },
-        {
-          "path": "backend/src/wikiwoowoo/db/repos/notifications.py"
-        },
-        {
-          "path": "backend/src/wikiwoowoo/db/repos/outbox.py"
-        }
-      ]
-    },
-    {
       "id": "worker",
       "type": "backend",
       "label": "Worker",
@@ -93,6 +76,23 @@
         },
         {
           "path": "backend/src/wikiwoowoo/worker/emails.py"
+        }
+      ]
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "PostgreSQL",
+      "sublabel": "events + states",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/events.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/notifications.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/outbox.py"
         }
       ]
     },
@@ -121,17 +121,17 @@
     },
     {
       "from": 536,
-      "to": 784,
+      "to": 786,
       "label": "The run ends, a tab is open"
     },
     {
-      "from": 814,
-      "to": 956,
+      "from": 816,
+      "to": 960,
       "label": "Nobody confirms within 30 s"
     },
     {
-      "from": 986,
-      "to": 1208,
+      "from": 990,
+      "to": 1234,
       "label": "The email cannot be sent"
     }
   ],
@@ -141,16 +141,16 @@
       "from": "worker",
       "to": "db",
       "y": 184,
-      "label": "save event + NOTIFY",
+      "label": "save event",
       "variant": "emphasis",
-      "note": "one transaction; events of a run are numbered 1, 2, 3, ..."
+      "note": "events of a run are numbered 1, 2, 3, ..."
     },
     {
       "id": "m2",
-      "from": "db",
+      "from": "worker",
       "to": "api",
       "y": 246,
-      "label": "NOTIFY: new event",
+      "label": "new event",
       "variant": "dashed"
     },
     {
@@ -203,17 +203,17 @@
     },
     {
       "id": "m9",
-      "from": "db",
+      "from": "worker",
       "to": "api",
-      "y": 638,
-      "label": "NOTIFY: run ended",
+      "y": 628,
+      "label": "run ended",
       "variant": "dashed"
     },
     {
       "id": "m10",
       "from": "api",
       "to": "browser",
-      "y": 672,
+      "y": 662,
       "label": "notification",
       "variant": "return"
     },
@@ -221,7 +221,7 @@
       "id": "m11",
       "from": "browser",
       "to": "api",
-      "y": 706,
+      "y": 696,
       "label": "confirm",
       "variant": "emphasis"
     },
@@ -229,7 +229,7 @@
       "id": "m12",
       "from": "api",
       "to": "db",
-      "y": 740,
+      "y": 730,
       "label": "delivered_browser",
       "note": "an email that still waits is not sent"
     },
@@ -237,7 +237,7 @@
       "id": "m13",
       "from": "worker",
       "to": "db",
-      "y": 844,
+      "y": 846,
       "label": "write an email",
       "variant": "emphasis",
       "note": "checked every 5 s by the elected worker (pending_email)"
@@ -246,7 +246,7 @@
       "id": "m14",
       "from": "worker",
       "to": "mail",
-      "y": 904,
+      "y": 908,
       "label": "send email",
       "variant": "emphasis"
     },
@@ -254,14 +254,14 @@
       "id": "m15",
       "from": "worker",
       "to": "db",
-      "y": 938,
+      "y": 942,
       "label": "delivered_email"
     },
     {
       "id": "m16",
       "from": "mail",
       "to": "worker",
-      "y": 1016,
+      "y": 1020,
       "label": "error",
       "variant": "return"
     },
@@ -269,16 +269,15 @@
       "id": "m17",
       "from": "worker",
       "to": "db",
-      "y": 1050,
+      "y": 1054,
       "label": "try again later",
-      "variant": "dashed",
       "note": "after 1, 5 and 30 min, then after 6 h (pending_retry)"
     },
     {
       "id": "m18",
       "from": "worker",
       "to": "db",
-      "y": 1112,
+      "y": 1116,
       "label": "give up",
       "variant": "emphasis",
       "note": "after 5 attempts, or at once if the error is final (failed)"
@@ -287,7 +286,7 @@
       "id": "m19",
       "from": "api",
       "to": "browser",
-      "y": 1174,
+      "y": 1178,
       "label": "not delivered",
       "variant": "return",
       "note": "shown beside the answer"
@@ -298,8 +297,8 @@
       "dot": "emerald",
       "title": "Nothing is missed",
       "items": [
-        "NOTIFY only says that there is something new. The API always reads the events from the table.",
-        "If a NOTIFY is lost, the stream still looks every 5 seconds."
+        "A signal only says that there is something new. The API always reads the events from the table.",
+        "If a signal is lost, the stream still looks every 5 seconds."
       ]
     },
     {
@@ -314,6 +313,7 @@
       "dot": "amber",
       "title": "Where to look",
       "items": [
+        "Signals (NOTIFY) are sent by the worker and received by the API: db/repos/events.py, api/sse.py",
         "One notification per run, with its state: db/repos/notifications.py",
         "Emails and their retries: worker/emails.py",
         "Select a part at the top to open its files."

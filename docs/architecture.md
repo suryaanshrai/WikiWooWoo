@@ -1,10 +1,21 @@
 # Architecture
 
-An interactive version of the diagrams is served by the app itself at `/architecture`. To make a page again after a change in `docs/diagrams/<name>.json`: `node <archify>/bin/archify.mjs render <type> docs/diagrams/<name>.json backend/src/wikiwoowoo/templates/architecture/<name>.html --repo-root .` ([archify](https://github.com/tt-a1i/archify)), then `sed -i -E 's#/(blob|tree)/[0-9a-f]{40}#/\1/main#g'` on that page, so that its links follow `main`.
+An interactive version of the diagrams is served by the app itself at `/architecture`. After a change in `docs/diagrams/<name>.json`, make its page again with [archify](https://github.com/tt-a1i/archify):
+
+```bash
+page=backend/src/wikiwoowoo/templates/architecture/<name>.html
+node <archify>/bin/archify.mjs render <type> docs/diagrams/<name>.json $page --repo-root .
+# Links follow main, rows are not numbered like steps, and the header links back to the index.
+sed -i -E \
+  -e 's#/(blob|tree)/[0-9a-f]{40}#/\1/main#g' \
+  -e 's#>0[1-9] / #>#g' \
+  -e 's#<div class="pulse-dot"></div>#<a href="/architecture" style="flex:none;color:inherit;font-size:0.875rem;padding:0.5rem 0;white-space:nowrap">← All diagrams</a>#' \
+  $page
+```
 
 ## Parts
 
-Page: [`/architecture/system`](http://localhost:8080/architecture/system). The API and the worker are separate processes from one Docker image. They share nothing but Postgres, and `NOTIFY` wakes the other side when something changed. The API never calls a model or Wikipedia. More than one worker can run; the limits live in the database, so they still hold.
+Page: [`/architecture/system`](http://localhost:8080/architecture/system). The API and the worker are separate processes from one Docker image. All logic is in these two; Postgres only stores. They never call each other: one saves a row and sends a `NOTIFY` signal, the other wakes up and reads the row. The API never calls a model or Wikipedia. More than one worker can run; the limits live in the database, so they still hold.
 
 ## Life of a run
 

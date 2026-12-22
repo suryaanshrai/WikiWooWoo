@@ -70,4 +70,8 @@ def test_diagram_sources_name_real_files_and_are_on_the_index() -> None:
     for name, source in sources.items():
         paths = re.findall(r'"path":\s*"([^"]+)"', source)
         assert paths, name
+        # Both are edited into the generated page, so generating it again loses them.
+        page = (architecture.PAGES / f"{name}.html").read_text(encoding="utf-8")
+        assert '<a href="/architecture"' in page, f"{name}: no link back to the index"
+        assert not re.search(r">0\d / ", page), f"{name}: rows are numbered like steps"
         assert [p for p in paths if not (root / p).is_file()] == [], name

@@ -12,7 +12,7 @@
           "label": "main step"
         },
         "dashed": {
-          "label": "wake-up, or later"
+          "label": "signal (NOTIFY)"
         },
         "default": {
           "label": "other step"
@@ -60,23 +60,6 @@
       ]
     },
     {
-      "id": "db",
-      "type": "database",
-      "label": "Postgres",
-      "sublabel": "queue + state",
-      "sources": [
-        {
-          "path": "backend/src/wikiwoowoo/db/repos/run_submission.py"
-        },
-        {
-          "path": "backend/src/wikiwoowoo/db/repos/run_queue.py"
-        },
-        {
-          "path": "backend/src/wikiwoowoo/db/repos/run_endings.py"
-        }
-      ]
-    },
-    {
       "id": "worker",
       "type": "backend",
       "label": "Worker",
@@ -90,6 +73,23 @@
         },
         {
           "path": "backend/src/wikiwoowoo/worker/leader.py"
+        }
+      ]
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "PostgreSQL",
+      "sublabel": "only stores",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/run_submission.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/run_queue.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/run_endings.py"
         }
       ]
     },
@@ -114,32 +114,32 @@
   "segments": [
     {
       "from": 154,
-      "to": 312,
+      "to": 360,
       "label": "Submit"
     },
     {
-      "from": 342,
-      "to": 462,
+      "from": 390,
+      "to": 476,
       "label": "Queue"
     },
     {
-      "from": 492,
-      "to": 642,
+      "from": 506,
+      "to": 690,
       "label": "Research, step by step"
     },
     {
-      "from": 672,
-      "to": 828,
+      "from": 720,
+      "to": 936,
       "label": "Only if the question has several meanings"
     },
     {
-      "from": 858,
-      "to": 1006,
+      "from": 966,
+      "to": 1114,
       "label": "Only if a worker crashes"
     },
     {
-      "from": 1036,
-      "to": 1274,
+      "from": 1144,
+      "to": 1394,
       "label": "End"
     }
   ],
@@ -157,7 +157,7 @@
       "id": "m2",
       "from": "api",
       "to": "db",
-      "y": 232,
+      "y": 246,
       "label": "save run as queued",
       "variant": "emphasis",
       "note": "same request_id again: the first run is returned"
@@ -165,24 +165,24 @@
     {
       "id": "m3",
       "from": "api",
-      "to": "browser",
-      "y": 294,
-      "label": "run id",
-      "variant": "return"
+      "to": "worker",
+      "y": 308,
+      "label": "wake up",
+      "variant": "dashed"
     },
     {
       "id": "m4",
-      "from": "db",
-      "to": "worker",
-      "y": 372,
-      "label": "NOTIFY: run queued",
-      "variant": "dashed"
+      "from": "api",
+      "to": "browser",
+      "y": 342,
+      "label": "run id",
+      "variant": "return"
     },
     {
       "id": "m5",
       "from": "worker",
       "to": "db",
-      "y": 406,
+      "y": 420,
       "label": "take the next run",
       "variant": "emphasis",
       "note": "only if fewer than 2 runs are active; the run gets a 60 s lease"
@@ -191,112 +191,125 @@
       "id": "m6",
       "from": "worker",
       "to": "outside",
-      "y": 522,
+      "y": 536,
       "label": "search, read, ask"
     },
     {
       "id": "m7",
       "from": "worker",
       "to": "db",
-      "y": 556,
+      "y": 570,
       "label": "save step + events",
       "variant": "emphasis"
     },
     {
       "id": "m8",
-      "from": "db",
+      "from": "worker",
       "to": "api",
-      "y": 590,
-      "label": "NOTIFY: new event",
+      "y": 604,
+      "label": "new event",
       "variant": "dashed"
     },
     {
       "id": "m9",
       "from": "api",
+      "to": "db",
+      "y": 638,
+      "label": "read new events"
+    },
+    {
+      "id": "m10",
+      "from": "api",
       "to": "browser",
-      "y": 624,
+      "y": 672,
       "label": "live event",
       "variant": "return"
     },
     {
-      "id": "m10",
+      "id": "m11",
       "from": "worker",
       "to": "db",
-      "y": 702,
+      "y": 750,
       "label": "pause and free the slot",
       "note": "status awaiting_clarification"
     },
     {
-      "id": "m11",
-      "from": "browser",
-      "to": "api",
-      "y": 750,
-      "label": "reply"
-    },
-    {
       "id": "m12",
       "from": "api",
-      "to": "db",
-      "y": 784,
-      "label": "queue again",
-      "note": "the run keeps its place in the line"
+      "to": "browser",
+      "y": 812,
+      "label": "which meaning?",
+      "variant": "return"
     },
     {
       "id": "m13",
-      "from": "worker",
-      "to": "db",
-      "y": 888,
-      "label": "back to the queue",
-      "note": "its worker died and the lease ran out; the elected worker does this"
+      "from": "browser",
+      "to": "api",
+      "y": 846,
+      "label": "reply"
     },
     {
       "id": "m14",
-      "from": "db",
-      "to": "worker",
-      "y": 950,
-      "label": "last saved step",
-      "variant": "return",
-      "note": "any worker goes on from here; no search or article is counted twice"
+      "from": "api",
+      "to": "db",
+      "y": 880,
+      "label": "queue again",
+      "note": "the run keeps its place in the line"
     },
     {
       "id": "m15",
       "from": "worker",
       "to": "db",
-      "y": 1066,
+      "y": 996,
+      "label": "back to the queue",
+      "note": "the lease ran out; the elected worker does this"
+    },
+    {
+      "id": "m16",
+      "from": "worker",
+      "to": "db",
+      "y": 1058,
+      "label": "load the last saved step",
+      "note": "any worker goes on from here; nothing is counted twice"
+    },
+    {
+      "id": "m17",
+      "from": "worker",
+      "to": "db",
+      "y": 1174,
       "label": "end the run",
       "variant": "emphasis",
       "note": "one transaction: answer, status, notification, last event"
     },
     {
-      "id": "m16",
-      "from": "db",
+      "id": "m18",
+      "from": "worker",
       "to": "api",
-      "y": 1128,
-      "label": "NOTIFY: run ended",
+      "y": 1236,
+      "label": "run ended",
       "variant": "dashed"
     },
     {
-      "id": "m17",
+      "id": "m19",
       "from": "api",
       "to": "browser",
-      "y": 1162,
+      "y": 1270,
       "label": "notification",
       "variant": "return"
     },
     {
-      "id": "m18",
+      "id": "m20",
       "from": "browser",
       "to": "api",
-      "y": 1196,
+      "y": 1304,
       "label": "seen"
     },
     {
-      "id": "m19",
+      "id": "m21",
       "from": "worker",
       "to": "outside",
-      "y": 1230,
+      "y": 1338,
       "label": "send email",
-      "variant": "dashed",
       "note": "only if no open tab confirms within 30 s"
     }
   ],
@@ -321,6 +334,7 @@
       "dot": "amber",
       "title": "Where to look",
       "items": [
+        "Signals travel over the database connection (NOTIFY), but the API or the worker sends them: db/repos/events.py",
         "Clarifications: db/repos/run_clarifications.py",
         "Notifications: db/repos/notifications.py",
         "Select a part at the top to open its files."
