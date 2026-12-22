@@ -51,9 +51,7 @@ def collection_reset(
     yes: Annotated[
         bool, typer.Option("--yes", help="Confirm destructive truncation of collection tables.")
     ] = False,
-    db_url: Annotated[
-        str | None, typer.Option("--db-url", help="Override db_migrate_url.")
-    ] = None,
+    db_url: Annotated[str | None, typer.Option("--db-url", help="Override db_migrate_url.")] = None,
 ) -> None:
     """Pause admission, truncate shared collection tables, and resume admission."""
     if not yes:
@@ -189,9 +187,7 @@ def _fetch_collection_counts(conn: Any) -> dict[str, int]:
 def article_purge(
     page_id: Annotated[int, typer.Argument(help="Wikipedia page_id to purge.")],
     yes: Annotated[bool, typer.Option("--yes", help="Confirm purging this article.")] = False,
-    db_url: Annotated[
-        str | None, typer.Option("--db-url", help="Override db_migrate_url.")
-    ] = None,
+    db_url: Annotated[str | None, typer.Option("--db-url", help="Override db_migrate_url.")] = None,
 ) -> None:
     """Purge a single article from the shared collection while keeping a slim tombstone."""
     if not yes:
@@ -247,9 +243,7 @@ def article_purge(
 
 @db_app.command("stats")
 def db_stats(
-    db_url: Annotated[
-        str | None, typer.Option("--db-url", help="Override db_migrate_url.")
-    ] = None,
+    db_url: Annotated[str | None, typer.Option("--db-url", help="Override db_migrate_url.")] = None,
 ) -> None:
     """Print table sizes, live/expired chunk counts, HNSW bytes/chunk, and connections."""
     url = get_migrate_db_url(db_url)

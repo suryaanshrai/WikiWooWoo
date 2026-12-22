@@ -141,9 +141,7 @@ async def rotate_auth_session(
     return RotationResult(user=user, session=new_session)
 
 
-async def _revoke_family(
-    conn: AsyncConnection[Any], family_id: uuid.UUID, *, reason: str
-) -> None:
+async def _revoke_family(conn: AsyncConnection[Any], family_id: uuid.UUID, *, reason: str) -> None:
     await conn.execute(
         """
         UPDATE auth_sessions

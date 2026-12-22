@@ -250,7 +250,7 @@ class HybridNeighborRetriever:
         expanded: list[RetrievedChunk] = list(hits)
 
         async with conn.transaction():
-            for hit in hits[: R4_EXPAND_TOP_HITS]:
+            for hit in hits[:R4_EXPAND_TOP_HITS]:
                 cur = await conn.execute(
                     """
                     SELECT c.id AS chunk_id, c.page_id, c.rev_id, c.section_id, c.ordinal,

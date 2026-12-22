@@ -104,9 +104,7 @@ class PricingConfig:
         """The most a call can cost."""
         rate = self.get_rate(model_id, at=at)
         worst_input = (
-            max(rate.input_per_1m, rate.cache_write_per_1m)
-            if prompt_cache
-            else rate.input_per_1m
+            max(rate.input_per_1m, rate.cache_write_per_1m) if prompt_cache else rate.input_per_1m
         )
         raw = (
             Decimal(max(0, est_input_tokens)) * worst_input

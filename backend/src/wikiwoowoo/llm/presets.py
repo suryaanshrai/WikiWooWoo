@@ -106,9 +106,7 @@ class ModelPresetsConfig(BaseModel):
             raise ConfigError(f"No active preset configured for mode {mode!r}")
         preset = self.presets.get(preset_id)
         if preset is None:
-            raise ConfigError(
-                f"Active preset {preset_id!r} for mode {mode!r} not found in presets"
-            )
+            raise ConfigError(f"Active preset {preset_id!r} for mode {mode!r} not found in presets")
         return preset_id, preset
 
     def get_preset(self, preset_id: str) -> PresetConfig:

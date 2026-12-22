@@ -325,9 +325,7 @@ class ModelGateway:
                 getattr(raw, "response_metadata", None),
             )
         cost_usd, pricing_version = self._pricing.compute_actual_cost_usd(model_spec, tokens)
-        return _Response(
-            raw, parsed, parse_error, tokens, cost_usd, pricing_version, latency_ms
-        )
+        return _Response(raw, parsed, parse_error, tokens, cost_usd, pricing_version, latency_ms)
 
     async def _reserve(
         self,
@@ -420,9 +418,7 @@ class ModelGateway:
             error_type=type(exc).__name__,
         )
 
-    def _record_success(
-        self, request: _Request, model_spec: str, response: _Response[Any]
-    ) -> None:
+    def _record_success(self, request: _Request, model_spec: str, response: _Response[Any]) -> None:
         self._breaker.record_success(model_spec)
         _count_call(request.stage, model_spec, "ok")
         provider, model_name = parse_model_spec(model_spec)

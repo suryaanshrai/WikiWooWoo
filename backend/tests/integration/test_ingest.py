@@ -1,9 +1,10 @@
-"""Integration tests for M2 against Postgres 16 + pgvector."""
+"""Downloading and indexing articles: limits, sharing between runs, failures and expiry."""
 
 from __future__ import annotations
 
 import asyncio
-import math
+import time
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
@@ -11,117 +12,39 @@ from uuid import UUID
 import httpx
 import psycopg
 import pytest
+import pytest_asyncio
 import respx
 from typer.testing import CliRunner
 
-from wikiwoowoo.cli.main import app
+from tests.integration.ingest_helpers import KeywordEmbeddingBackend, clean_collection, seed_run
+from wikiwoowoo.cli.main import app as cli_app
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.pools import create_app_pool
 from wikiwoowoo.db.repos import collection as collection_repo
-from wikiwoowoo.indexing.pipeline import IngestionPipeline
+from wikiwoowoo.indexing.pipeline import IngestionPipeline, IngestOutcome
 from wikiwoowoo.indexing.purge import purge_expired_articles
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.retrieval.snapshots import EvidenceSnapshotter, load_run_evidence
 from wikiwoowoo.retrieval.strategies import build_retriever
+from wikiwoowoo.sources.extractor import extract_parsoid_html
 from wikiwoowoo.sources.limiter import WikiLimiter, release_permit, try_acquire_permit_and_token
 from wikiwoowoo.sources.tavily import TAVILY_SEARCH_URL, TavilySearchClient, reserve_tavily_credit
-from wikiwoowoo.sources.wikimedia import REST_REVISION_HTML_TMPL, WikimediaClient
+from wikiwoowoo.sources.wikimedia import (
+    REST_REVISION_HTML_TMPL,
+    FetchResult,
+    WikimediaClient,
+    WikimediaError,
+)
 
 pytestmark = pytest.mark.integration
 
 
-def _make_vec(seed: int, dims: int = 1536) -> list[float]:
-    raw = [0.0] * dims
-    raw[seed % dims] = 1.0
-    raw[(seed + 1) % dims] = 0.25
-    norm = math.sqrt(sum(x * x for x in raw))
-    return [x / norm for x in raw]
-
-
-class DeterministicEmbeddingBackend:
-    """Offline embedding backend mapping keywords to orthogonal-ish unit vectors."""
-
-    async def aembed_documents(self, texts: list[str], **kwargs: Any) -> list[list[float]]:
-        out: list[list[float]] = []
-        for t in texts:
-            low = t.lower()
-            if "solar" in low:
-                out.append(_make_vec(1))
-            elif "quantum" in low:
-                out.append(_make_vec(20))
-            elif "expired" in low:
-                out.append(_make_vec(40))
-            else:
-                out.append(_make_vec(80))
-        return out
-
-    async def aembed_query(self, text: str, **kwargs: Any) -> list[float]:
-        return (await self.aembed_documents([text]))[0]
-
-
-def _seed_user_chat_run(
-    conn: psycopg.Connection[dict[str, object]],
-    *,
-    status: str = "running",
-) -> tuple[UUID, UUID, UUID]:
-    user_id = new_uuid7()
-    chat_id = new_uuid7()
-    run_id = new_uuid7()
-    email = f"m2-{user_id}@example.com"
-    conn.execute(
-        """
-        INSERT INTO users (id, email, email_verified_at, password_hash, status)
-        VALUES (%s, %s, now(), 'hash', 'active')
-        """,
-        (user_id, email),
-    )
-    conn.execute(
-        "INSERT INTO chats (id, user_id, title) VALUES (%s, %s, 'M2 Test')",
-        (chat_id, user_id),
-    )
-    lease_owner = "worker-test" if status == "running" else None
-    lease_sql = "now() + interval '60 seconds'" if status == "running" else "NULL"
-    conn.execute(
-        f"""
-        INSERT INTO runs (
-            id, user_id, chat_id, chat_ordinal, request_id, request_fingerprint,
-            submitted_via, question, mode, preset_id, models, embedding_model,
-            interactive, flow_version, status, queue_ts, lease_owner, lease_expires_at,
-            cost_cap_usd
-        )
-        VALUES (
-            %s, %s, %s, 1, %s, '\\x01'::bytea,
-            'session', 'test question', 'fast', 'fast-v1', '{{}}'::jsonb,
-            'openai:text-embedding-3-small', true, 1, %s, now(), %s, {lease_sql}, 0.50
-        )
-        """,  # noqa: S608
-        (run_id, user_id, chat_id, f"req-{run_id}", status, lease_owner),
-    )
-    return user_id, chat_id, run_id
-
-
-def _clean_m2_tables(conn: psycopg.Connection[dict[str, object]]) -> None:
-    conn.execute(
-        "TRUNCATE TABLE run_evidence, run_articles, chunks, sections, article_sources, "
-        "articles, rate_counters, runs, chats, users CASCADE"
-    )
-    conn.execute(
-        "UPDATE wiki_permits SET holder = NULL, run_id = NULL, acquired_at = NULL, "
-        "lease_expires_at = NULL"
-    )
-    conn.execute(
-        "UPDATE wiki_limiter SET tokens = 10, capacity = 10, refill_per_sec = 2.5, "
-        "updated_at = now(), blocked_until = NULL WHERE id = 1"
-    )
-
-
-@pytest.mark.asyncio
 @respx.mock
-async def test_wiki_permits_and_tavily_fallback_after_5s(
+async def test_wikipedia_permits_are_shared_and_a_long_wait_uses_tavily(
     test_db_url: str,
     db_conn: psycopg.Connection[dict[str, object]],
 ) -> None:
-    _clean_m2_tables(db_conn)
+    clean_collection(db_conn)
     pool = create_app_pool(test_db_url, max_size=6)
     await pool.open(wait=True)
     try:
@@ -210,15 +133,14 @@ async def test_wiki_permits_and_tavily_fallback_after_5s(
         await pool.close()
 
 
-@pytest.mark.asyncio
 @respx.mock
-async def test_claim_row_dedupe_concurrent_runs(
+async def test_concurrent_runs_download_an_article_once(
     test_db_url: str,
     db_conn: psycopg.Connection[dict[str, object]],
 ) -> None:
-    _clean_m2_tables(db_conn)
-    _, _, run1 = _seed_user_chat_run(db_conn)
-    _, _, run2 = _seed_user_chat_run(db_conn)
+    clean_collection(db_conn)
+    _, _, run1 = seed_run(db_conn)
+    _, _, run2 = seed_run(db_conn)
 
     fetch_count = 0
     html = (
@@ -241,7 +163,7 @@ async def test_claim_row_dedupe_concurrent_runs(
     try:
         emb = EmbeddingClient(
             model_id="openai:text-embedding-3-small",
-            backend=DeterministicEmbeddingBackend(),
+            backend=KeywordEmbeddingBackend(),
         )
         async with httpx.AsyncClient() as http_client:
             wiki = WikimediaClient(
@@ -303,7 +225,6 @@ async def test_claim_row_dedupe_concurrent_runs(
         await pool.close()
 
 
-@pytest.mark.asyncio
 async def test_article_finishing_between_reads_is_reused(
     test_db_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -338,24 +259,21 @@ async def test_article_finishing_between_reads_is_reused(
             wait_timeout_seconds=2.0,
             poll_interval_seconds=0.05,
         )
-        result, _ = await pipe._wait_for_owner(
-            page_id=1, run_id=new_uuid7()
-        )
+        result, _ = await pipe._wait_for_owner(page_id=1, run_id=new_uuid7())
         assert result == "reused"
         assert reads == 2
     finally:
         await pool.close()
 
 
-@pytest.mark.asyncio
 @respx.mock
-async def test_ttl_filter_purge_active_run_survival_and_run_evidence(
+async def test_expired_articles_are_hidden_and_purged_but_evidence_stays(
     test_db_url: str,
     db_conn: psycopg.Connection[dict[str, object]],
 ) -> None:
-    _clean_m2_tables(db_conn)
-    _, _, active_run = _seed_user_chat_run(db_conn, status="running")
-    _, _, done_run = _seed_user_chat_run(db_conn, status="completed")
+    clean_collection(db_conn)
+    _, _, active_run = seed_run(db_conn, status="running")
+    _, _, done_run = seed_run(db_conn, status="completed")
 
     pages = {
         8001: (
@@ -391,7 +309,7 @@ async def test_ttl_filter_purge_active_run_survival_and_run_evidence(
     try:
         emb = EmbeddingClient(
             model_id="openai:text-embedding-3-small",
-            backend=DeterministicEmbeddingBackend(),
+            backend=KeywordEmbeddingBackend(),
         )
         async with httpx.AsyncClient() as http_client:
             wiki = WikimediaClient(
@@ -465,7 +383,7 @@ async def test_ttl_filter_purge_active_run_survival_and_run_evidence(
         # Single-article purge refuses 8001 (active run), succeeds on 8002 (completed run)
         def purge(page_id: int) -> str:
             command = ["article", "purge", str(page_id), "--yes", "--db-url", test_db_url]
-            return CliRunner().invoke(app, command).output
+            return CliRunner().invoke(cli_app, command).output
 
         assert "active run" in purge(8001)
         assert "Purged article" in purge(8002)
@@ -483,61 +401,165 @@ async def test_ttl_filter_purge_active_run_survival_and_run_evidence(
         await pool.close()
 
 
-@pytest.mark.asyncio
-@respx.mock
-async def test_r4_neighbors_and_verified_anchor_url(
-    test_db_url: str,
-    db_conn: psycopg.Connection[dict[str, object]],
-) -> None:
-    _clean_m2_tables(db_conn)
-    _, _, run_id = _seed_user_chat_run(db_conn, status="running")
+PAGE_ID = 7001
 
-    # Build a section with multiple chunks so R4 neighbour expansion finds ordinal-1/+1
-    para = " ".join(
-        f"Sentence {i} describes solar photovoltaic cell efficiency and silicon wafers."
-        for i in range(1, 90)
-    )
-    html = (
-        '<html><head><meta property="mw:pageId" content="8500"/></head>'
-        '<body><section data-mw-section-id="1"><h2 id="Silicon_cells">Silicon cells</h2>'
-        f"<p>{para}</p></section></body></html>"
-    )
-    respx.get(REST_REVISION_HTML_TMPL.format(rev_id=9500)).mock(
-        return_value=httpx.Response(200, headers={"content-revision-id": "9500"}, text=html)
-    )
 
-    pool = create_app_pool(test_db_url, max_size=4)
-    await pool.open(wait=True)
-    try:
-        emb = EmbeddingClient(
-            model_id="openai:text-embedding-3-small",
-            backend=DeterministicEmbeddingBackend(),
+class FakeWiki:
+    """Stands in for Wikipedia: returns one small article, hangs, or fails."""
+
+    def __init__(self) -> None:
+        self.error: Exception | None = None
+        self.hang = False
+        self.started = asyncio.Event()
+
+    async def fetch_article(
+        self, *, page_id: int, rev_id: int, title: str, canonical_url: str, **_: Any
+    ) -> FetchResult:
+        self.started.set()
+        if self.hang:
+            await asyncio.Event().wait()
+        if self.error is not None:
+            raise self.error
+        html = (
+            '<html><body><section data-mw-section-id="0"><p>Solar power is light.</p></section>'
+            '<section data-mw-section-id="1"><h2 id="Use">Use</h2><p>Panels.</p></section>'
+            "</body></html>"
         )
-        async with httpx.AsyncClient() as http_client:
-            wiki = WikimediaClient(
-                user_agent_contact="https://example.com; test@example.com",
-                http_client=http_client,
-            )
-            pipe = IngestionPipeline(pool=pool, wikimedia=wiki, embeddings=emb, db_url=test_db_url)
-            res = await pipe.ensure_article(
-                run_id=run_id,
-                page_id=8500,
-                rev_id=9500,
-                title="Photovoltaics",
-                canonical_url="https://en.wikipedia.org/wiki/Photovoltaics",
-            )
-            assert res.status == "added"
-            assert res.chunk_count >= 2
+        article = extract_parsoid_html(
+            html, page_id=page_id, rev_id=rev_id, title=title, canonical_url=canonical_url
+        )
+        return FetchResult(article=article, raw_html=html.encode())
 
-        async with pool.connection() as conn:
-            r4_hits = await build_retriever("R4", emb).retrieve(conn, "solar", k=1)
-            assert len(r4_hits) >= 2  # Expanded neighbour in same section
 
-            ev = await EvidenceSnapshotter().snapshot(
-                conn, run_id=run_id, chunks=r4_hits, query="solar"
-            )
-            await conn.commit()
+class IngestEnv:
+    def __init__(self, pool: Any, db_url: str) -> None:
+        self.pool = pool
+        self.wiki = FakeWiki()
+        self.pipe = IngestionPipeline(
+            pool=pool,
+            wikimedia=self.wiki,  # type: ignore[arg-type]
+            embeddings=EmbeddingClient(
+                model_id="openai:text-embedding-3-small", backend=KeywordEmbeddingBackend()
+            ),
+            db_url=db_url,
+            wait_timeout_seconds=5.0,
+            poll_interval_seconds=0.1,
+        )
 
-        assert ev[0].url == "https://en.wikipedia.org/wiki/Photovoltaics#Silicon_cells"
-    finally:
-        await pool.close()
+    async def ingest(self, run_id: UUID) -> IngestOutcome:
+        return await self.pipe.ensure_article(
+            run_id=run_id,
+            page_id=PAGE_ID,
+            rev_id=9001,
+            title="Solar power",
+            canonical_url="https://en.wikipedia.org/wiki/Solar_power",
+        )
+
+
+@pytest_asyncio.fixture
+async def ingest_env(
+    test_db_url: str, db_conn: psycopg.Connection[dict[str, object]]
+) -> AsyncIterator[IngestEnv]:
+    clean_collection(db_conn)
+    async with create_app_pool(test_db_url, max_size=6) as pool:
+        yield IngestEnv(pool, test_db_url)
+
+
+async def test_waiting_run_takes_over_when_the_owner_crashed(
+    ingest_env: IngestEnv, db_conn: psycopg.Connection[dict[str, object]]
+) -> None:
+    _, _, dead_run = seed_run(db_conn)
+    _, _, run_id = seed_run(db_conn)
+    async with ingest_env.pool.connection() as conn:
+        # Owner died: nobody renews this lease and nobody sends a notification.
+        assert await collection_repo.try_claim_article(
+            conn,
+            page_id=PAGE_ID,
+            title="Solar power",
+            canonical_url="u",
+            run_id=dead_run,
+            lease_seconds=1,
+        )
+    outcome = await ingest_env.ingest(run_id)
+    assert (outcome.status, outcome.reason) == ("added", None)
+    assert outcome.waited is True
+
+
+async def test_cancelled_owner_hands_the_article_to_the_waiting_run(
+    ingest_env: IngestEnv, db_conn: psycopg.Connection[dict[str, object]]
+) -> None:
+    _, _, run1 = seed_run(db_conn)
+    _, _, run2 = seed_run(db_conn)
+    ingest_env.wiki.hang = True
+    owner = asyncio.create_task(ingest_env.ingest(run1))
+    await ingest_env.wiki.started.wait()
+    waiter = asyncio.create_task(ingest_env.ingest(run2))
+    await asyncio.sleep(0.3)
+    ingest_env.wiki.hang = False
+    owner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    start = time.monotonic()
+    assert (await waiter).status == "added"
+    assert time.monotonic() - start < 3.0
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [(WikimediaError("timeout", "slow"), "timeout"), (RuntimeError("bug"), "upstream_error")],
+)
+async def test_failed_refetch_is_linked_to_the_run_and_old_text_is_still_purged(
+    ingest_env: IngestEnv,
+    db_conn: psycopg.Connection[dict[str, object]],
+    error: Exception,
+    reason: str,
+) -> None:
+    _, _, old_run = seed_run(db_conn, status="completed")
+    _, _, run_id = seed_run(db_conn, status="completed")
+    assert (await ingest_env.ingest(old_run)).status == "added"
+    db_conn.execute("UPDATE articles SET expires_at = now() - interval '1 hour'")
+    db_conn.execute("UPDATE chunks SET expires_at = now() - interval '1 hour'")
+
+    ingest_env.wiki.error = error
+    outcome = await ingest_env.ingest(run_id)
+    assert (outcome.status, outcome.reason) == ("failed", reason)
+    link = db_conn.execute(
+        "SELECT relation, reason FROM run_articles WHERE run_id = %s", (run_id,)
+    ).fetchone()
+    assert link == {"relation": "failed", "reason": reason}
+
+    # D-51: expired text goes after 7 days, also when the article could not be fetched again.
+    assert await purge_expired_articles(ingest_env.pool) == 1
+    left = db_conn.execute(
+        "SELECT (SELECT count(*) FROM chunks) + (SELECT count(*) FROM article_sources) AS n"
+    ).fetchone()
+    assert left == {"n": 0}
+
+
+async def test_waiting_timeout_is_linked_to_the_run(
+    ingest_env: IngestEnv, db_conn: psycopg.Connection[dict[str, object]]
+) -> None:
+    _, _, owner = seed_run(db_conn)
+    _, _, run_id = seed_run(db_conn)
+    async with ingest_env.pool.connection() as conn:
+        assert await collection_repo.try_claim_article(
+            conn, page_id=PAGE_ID, title="Solar power", canonical_url="u", run_id=owner
+        )
+    ingest_env.pipe._wait_timeout_seconds = 0.2
+    outcome = await ingest_env.ingest(run_id)
+    assert (outcome.status, outcome.reason) == ("failed", "waiting_timeout")
+    link = db_conn.execute(
+        "SELECT relation, reason FROM run_articles WHERE run_id = %s", (run_id,)
+    ).fetchone()
+    assert link == {"relation": "failed", "reason": "waiting_timeout"}
+
+
+def test_deleting_sections_uses_an_index_on_chunks(
+    test_db_url: str, db_conn: psycopg.Connection[dict[str, object]]
+) -> None:
+    """Without it every deleted section scans all chunks and the purge hits its 5 s timeout."""
+    row = db_conn.execute(
+        "SELECT 1 AS ok FROM pg_indexes WHERE tablename = 'chunks' AND indexdef LIKE %s",
+        ("%(section_id)%",),
+    ).fetchone()
+    assert row is not None

@@ -22,6 +22,7 @@ def configure_windows_event_loop() -> None:
         if selector_cls is not None and not isinstance(policy, selector_cls):
             asyncio.set_event_loop_policy(selector_cls())
 
+
 _KEEPALIVE_DEFAULTS = {
     "keepalives": "1",
     "keepalives_idle": "30",
@@ -119,4 +120,3 @@ class DatabasePools:
         if self.cp_pool is not None:
             await self.cp_pool.close()
         await self.app_pool.close()
-

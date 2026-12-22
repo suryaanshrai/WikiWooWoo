@@ -106,9 +106,7 @@ def redact_sensitive_fields(
 
 
 def _add_service_fields(service: str, instance_id: str) -> Any:
-    def processor(
-        _logger: Any, method_name: str, event_dict: dict[str, Any]
-    ) -> dict[str, Any]:
+    def processor(_logger: Any, method_name: str, event_dict: dict[str, Any]) -> dict[str, Any]:
         now = datetime.now(UTC)
         event_dict.setdefault(
             "ts", now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"

@@ -259,5 +259,3 @@ async def consume_password_reset(
     if row is None:
         raise BadRequestError("Invalid or expired password reset token.", code="invalid_token")
     return row["user_id"]  # type: ignore[no-any-return]
-
-

@@ -81,9 +81,7 @@ def test_migrate_is_idempotent_via_cli_and_python(test_db_url: str) -> None:
 def test_ddl_schema_phase0_halfvec_and_seeds(
     db_conn: psycopg.Connection[dict[str, object]],
 ) -> None:
-    rows = db_conn.execute(
-        "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
-    ).fetchall()
+    rows = db_conn.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'").fetchall()
     actual_tables = {str(r["tablename"]) for r in rows}
     missing = EXPECTED_V1_TABLES - actual_tables
     assert not missing, f"Missing expected tables: {missing}"
@@ -207,12 +205,8 @@ def test_operator_cli_c6_commands_and_audit(
     inv = runner.invoke(app, ["invites", "create", "--uses", "5", "--db-url", test_db_url])
     assert inv.exit_code == 0
     assert "wki_" in inv.output
-    assert (
-        runner.invoke(app, ["outbox", "stats", "--db-url", test_db_url]).exit_code == 0
-    )
-    assert (
-        runner.invoke(app, ["spend-cap", "status", "--db-url", test_db_url]).exit_code == 0
-    )
+    assert runner.invoke(app, ["outbox", "stats", "--db-url", test_db_url]).exit_code == 0
+    assert runner.invoke(app, ["spend-cap", "status", "--db-url", test_db_url]).exit_code == 0
     assert (
         runner.invoke(app, ["audit", "note", "M0 verification", "--db-url", test_db_url]).exit_code
         == 0

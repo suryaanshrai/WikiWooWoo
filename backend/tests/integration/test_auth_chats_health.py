@@ -315,9 +315,7 @@ async def test_turnstile_enforcement_and_extra_forbid(
     assert extra.json()["error"]["code"] == "validation_error"
 
     # DB kill switch disables Turnstile enforcement
-    db_conn.execute(
-        "UPDATE service_flags SET value = 'false'::jsonb WHERE key = 'captcha_enabled'"
-    )
+    db_conn.execute("UPDATE service_flags SET value = 'false'::jsonb WHERE key = 'captcha_enabled'")
     bypass = await client.post(
         "/v1/auth/register",
         json={"email": "human@example.com", "password": "valid-password-12345"},
@@ -405,9 +403,7 @@ async def test_unverified_403_personal_tokens_409_and_scopes(
         f"/v1/tokens/{created_id}", headers={"Authorization": f"Bearer {access}"}
     )
     assert del_res.status_code == 204
-    revoked_use = await client.get(
-        "/v1/chats", headers={"Authorization": f"Bearer {created_raw}"}
-    )
+    revoked_use = await client.get("/v1/chats", headers={"Authorization": f"Bearer {created_raw}"})
     assert revoked_use.status_code == 401
     assert revoked_use.json()["error"]["code"] == "token_revoked"
 
@@ -652,9 +648,7 @@ async def test_refresh_needs_csrf_header_and_a_live_session(
     cookies = {"wk_refresh": cookie}
 
     # Right origin, header missing: exactly what a cross-site form post could look like.
-    no_header = await client.post(
-        "/v1/auth/refresh", headers={"Origin": BASE_URL}, cookies=cookies
-    )
+    no_header = await client.post("/v1/auth/refresh", headers={"Origin": BASE_URL}, cookies=cookies)
     assert no_header.status_code == 403
     assert no_header.json()["error"]["code"] == "csrf_check_failed"
 
@@ -685,9 +679,7 @@ async def test_mailed_links_expire_and_work_once(
     db_conn.execute("UPDATE email_verifications SET expires_at = now() + interval '1 hour'")
     assert (await client.post("/v1/auth/verify", json={"token": token})).status_code == 200
 
-    asked = await client.post(
-        "/v1/auth/password-reset/request", json={"email": email, **captcha}
-    )
+    asked = await client.post("/v1/auth/password-reset/request", json={"email": email, **captcha})
     assert asked.status_code == 202
     await _flush_emails(app, settings)
     reset = _extract_token_param(await _latest_mailpit_text(email))

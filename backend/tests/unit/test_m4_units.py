@@ -150,7 +150,7 @@ def test_event_hub_stream_cap_and_sse_framing() -> None:
     hub.acquire_stream(uid, stream_type="run")
 
     frame = format_sse_frame(event="article.added", event_id=7, data={"seq": 7})
-    assert frame.startswith("id: 7\nevent: article.added\ndata: {\"seq\":7}\n\n")
+    assert frame.startswith('id: 7\nevent: article.added\ndata: {"seq":7}\n\n')
 
 
 def test_selftest_hmac_window_and_nonce_replay() -> None:

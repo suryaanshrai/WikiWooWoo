@@ -143,9 +143,7 @@ async def settle_llm_cost(
     target_day = call["day"] if day is None else day
     spend = await _lock_day(conn, target_day)
     if call["state"] != "reserved":
-        return CostSettlement(
-            spend_capped=spend["capped_at"] is not None, already_settled=True
-        )
+        return CostSettlement(spend_capped=spend["capped_at"] is not None, already_settled=True)
 
     reserved = call["reserved_usd"]
     await conn.execute(
@@ -333,9 +331,7 @@ async def _lock_day(conn: AsyncConnection[Any], day: date) -> dict[str, Any]:
         "INSERT INTO daily_spend (day) VALUES (%s) ON CONFLICT (day) DO NOTHING",
         (day,),
     )
-    cur = await conn.execute(
-        "SELECT capped_at FROM daily_spend WHERE day = %s FOR UPDATE", (day,)
-    )
+    cur = await conn.execute("SELECT capped_at FROM daily_spend WHERE day = %s FOR UPDATE", (day,))
     row: dict[str, Any] | None = await cur.fetchone()
     assert row is not None
     return row

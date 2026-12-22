@@ -56,9 +56,7 @@ async def _me_response(
         **serialize_user(user).model_dump(),
         quota=QuotaInfo(
             daily_runs_used=await users_repo.count_daily_runs_used(conn, ctx),
-            daily_runs_limit=users_repo.daily_run_limit(
-                user, state.settings.USER_DAILY_RUN_QUOTA
-            ),
+            daily_runs_limit=users_repo.daily_run_limit(user, state.settings.USER_DAILY_RUN_QUOTA),
             resets_at=midnight,
         ),
         service=ServiceInfo(

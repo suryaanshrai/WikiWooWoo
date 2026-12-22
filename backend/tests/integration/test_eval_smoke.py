@@ -1,41 +1,36 @@
-"""M7 offline smoke suite integration test against Postgres 16 + pgvector."""
+"""The eval harness from plan to report, with recorded answers."""
 
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from evals.cassettes import DeterministicFakeEmbeddings  # noqa: E402
-from evals.common import read_json, write_json  # noqa: E402
-from evals.judge_batches import FORBIDDEN_BLIND_KEYS, build_judge_batches  # noqa: E402
-from evals.plan import build_plan  # noqa: E402
-from evals.report import generate_report  # noqa: E402
-from evals.run import (  # noqa: E402
+from evals.cassettes import DeterministicFakeEmbeddings
+from evals.common import read_json, write_json
+from evals.judge_batches import FORBIDDEN_BLIND_KEYS, build_judge_batches
+from evals.plan import build_plan
+from evals.report import generate_report
+from evals.run import (
     _make_settings,
     _reset_eval_tables,
     _seed_articles,
     run_plan,
 )
-from evals.smoke_fixtures import ScriptedSmokeWikimedia, build_smoke_fixtures  # noqa: E402
+from evals.smoke_fixtures import ScriptedSmokeWikimedia, build_smoke_fixtures
 
-from wikiwoowoo.db.pools import create_app_pool  # noqa: E402
-from wikiwoowoo.db.repos.collection import get_reusable_article  # noqa: E402
-from wikiwoowoo.indexing.pipeline import IngestionPipeline  # noqa: E402
-from wikiwoowoo.llm.embeddings import EmbeddingClient  # noqa: E402
-from wikiwoowoo.retrieval.strategies import HybridRrfRetriever  # noqa: E402
+from wikiwoowoo.db.pools import create_app_pool
+from wikiwoowoo.db.repos.collection import get_reusable_article
+from wikiwoowoo.indexing.pipeline import IngestionPipeline
+from wikiwoowoo.llm.embeddings import EmbeddingClient
+from wikiwoowoo.retrieval.strategies import HybridRrfRetriever
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+REPO_ROOT = Path(__file__).resolve().parents[3]
+pytestmark = pytest.mark.integration
 
 
-async def test_offline_smoke_suite_end_to_end_cassette_replay(
+async def test_recorded_cases_replay_offline_from_plan_to_report(
     test_db_url: str, tmp_path: Path
 ) -> None:
     report_dir = tmp_path / "smoke-report"

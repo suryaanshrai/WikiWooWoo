@@ -465,5 +465,3 @@ async def purge_expired_batch(
         (victim_ids,),
     )
     return len(victim_ids)
-
-

@@ -10,8 +10,7 @@ VERIFY_NEW_ACCOUNT = (
     "If you did not request this account, you can ignore this email."
 )
 VERIFY_AGAIN = (
-    "Please verify your email address by opening this link (valid for 24 hours):\n"
-    "{link}\n"
+    "Please verify your email address by opening this link (valid for 24 hours):\n{link}\n"
 )
 
 ACCOUNT_EXISTS_SUBJECT = "You already have a WikiWooWoo account"

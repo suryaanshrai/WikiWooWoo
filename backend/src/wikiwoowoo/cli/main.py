@@ -93,9 +93,7 @@ def run_worker() -> None:
 
 @app.command("migrate")
 def migrate_cmd(
-    db_url: Annotated[
-        str | None, typer.Option("--db-url", help="Override db_migrate_url.")
-    ] = None,
+    db_url: Annotated[str | None, typer.Option("--db-url", help="Override db_migrate_url.")] = None,
 ) -> None:
     """Apply Alembic DDL head, verify extensions, and run PostgresSaver.setup()."""
     url = get_migrate_db_url(db_url)
@@ -143,9 +141,7 @@ def health_worker(
 
 @config_app.command("check")
 def config_check(
-    role: Annotated[
-        Literal["api", "worker", "migrate", "cli"], typer.Option("--role")
-    ] = "api",
+    role: Annotated[Literal["api", "worker", "migrate", "cli"], typer.Option("--role")] = "api",
     env_file: Annotated[Path | None, typer.Option("--env-file")] = None,
     secrets_dir: Annotated[Path | None, typer.Option("--secrets-dir")] = None,
 ) -> None:

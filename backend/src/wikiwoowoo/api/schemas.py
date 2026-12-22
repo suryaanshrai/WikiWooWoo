@@ -15,8 +15,6 @@ class StrictRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-
-
 class RegisterRequest(StrictRequest):
     email: str
     password: str
@@ -54,8 +52,6 @@ class PasswordResetConfirmRequest(StrictRequest):
 class ChangePasswordRequest(StrictRequest):
     current_password: str = Field(min_length=1, max_length=256)
     new_password: str
-
-
 
 
 class UserSettings(BaseModel):
@@ -112,7 +108,6 @@ class MessageResponse(BaseModel):
     message: str
 
 
-
 TokenScope = Literal["runs:write", "runs:read", "stream"]
 
 
@@ -144,8 +139,6 @@ class PersonalTokenCreated(BaseModel):
 
 class PersonalTokenListResponse(BaseModel):
     items: list[PersonalTokenItem]
-
-
 
 
 class CreateChatRequest(StrictRequest):
@@ -190,8 +183,6 @@ class PaginatedChatsResponse(BaseModel):
     items: list[ChatSummary]
     next_cursor: str | None = None
     has_more: bool
-
-
 
 
 class HealthResponse(BaseModel):

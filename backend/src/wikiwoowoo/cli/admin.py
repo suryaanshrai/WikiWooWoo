@@ -51,9 +51,7 @@ def users_list(
                 "ORDER BY created_at DESC LIMIT 100"
             ).fetchall()
     for r in rows:
-        typer.echo(
-            f"{r['id']}  {r['email']}  status={r['status']}  quota={r['daily_run_quota']}"
-        )
+        typer.echo(f"{r['id']}  {r['email']}  status={r['status']}  quota={r['daily_run_quota']}")
 
 
 @users_app.command("disable")
@@ -196,9 +194,7 @@ def spend_cap_set(
     with connect_sync(url) as conn:
         with conn.transaction():
             conn.execute(SET_FLAG_SQL, ("spend_capped", json.dumps(False)))
-            conn.execute(
-                SET_FLAG_SQL, ("daily_spend_cap_override_usd", json.dumps(str(amount)))
-            )
+            conn.execute(SET_FLAG_SQL, ("daily_spend_cap_override_usd", json.dumps(str(amount))))
             conn.execute("UPDATE daily_spend SET capped_at = NULL WHERE day = %s", (today,))
             conn.execute("SELECT pg_notify('wk_queue', 'spend_cap_cleared')")
             record_audit(

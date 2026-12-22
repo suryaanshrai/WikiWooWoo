@@ -381,8 +381,7 @@ class WikimediaClient:
                         if ra_header is not None and ra_header > MAX_RETRY_AFTER_SECONDS:
                             raise WikimediaError(
                                 "rate_limited",
-                                f"Retry-After {ra_header}s exceeds "
-                                f"{MAX_RETRY_AFTER_SECONDS}s cap",
+                                f"Retry-After {ra_header}s exceeds {MAX_RETRY_AFTER_SECONDS}s cap",
                                 attempts=attempts,
                                 status_code=status_code,
                             )

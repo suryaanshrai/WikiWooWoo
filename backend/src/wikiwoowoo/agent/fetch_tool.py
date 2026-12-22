@@ -85,9 +85,7 @@ async def fetch_article(
             try:
                 found = await _look_up(deps, run_id, known_title, str(candidate.get("url") or ""))
             except WikimediaError as exc:
-                return await _not_read(
-                    deps, run_id, "failed", None, known_title, reason=exc.reason
-                )
+                return await _not_read(deps, run_id, "failed", None, known_title, reason=exc.reason)
             if found is None:
                 return await _not_read(
                     deps, run_id, "skipped", None, known_title, reason="not_found"
@@ -107,9 +105,7 @@ async def fetch_article(
         )
 
 
-async def _look_up(
-    deps: AgentDeps, run_id: uuid.UUID, title: str, url: str
-) -> _Article | None:
+async def _look_up(deps: AgentDeps, run_id: uuid.UUID, title: str, url: str) -> _Article | None:
     """Complete a hit of the backup search, which knows only title and URL."""
     entries = await deps.wikimedia.lookup_titles([title], run_id=run_id)
     entry = entries[0] if entries else None
@@ -200,9 +196,7 @@ async def _ingest_within_budget(
 
     async def reserve_fetch() -> bool:
         async with deps.pool.connection() as conn, conn.transaction():
-            unit = await tool_budget.reserve_fetch(
-                conn, run_id=run_id, page_id=article.page_id
-            )
+            unit = await tool_budget.reserve_fetch(conn, run_id=run_id, page_id=article.page_id)
         return unit.allowed
 
     async def settle_fetch(succeeded: bool, reason: str | None) -> None:

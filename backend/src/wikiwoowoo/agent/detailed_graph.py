@@ -103,9 +103,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         run_id = uuid.UUID(state["run_id"])
         await set_run_phase(deps, run_id, "decomposing")
         both_meanings = (
-            (state.get("ambiguity_options") or [])[:2]
-            if state.get("non_interactive_dual")
-            else []
+            (state.get("ambiguity_options") or [])[:2] if state.get("non_interactive_dual") else []
         )
         try:
             res = await call_model(
@@ -160,9 +158,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         ):
             return {
                 "next_action": {"action": "finish", "reason": "guard_stop"},
-                "budget_exhausted_flag": bool(
-                    state.get("budget_exhausted_flag") or budget_used_up
-                ),
+                "budget_exhausted_flag": bool(state.get("budget_exhausted_flag") or budget_used_up),
                 **budget.counters(),
             }
 

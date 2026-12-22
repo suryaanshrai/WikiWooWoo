@@ -514,9 +514,7 @@ async def password_reset_confirm(
     validate_password_policy(body.new_password, field_name="new_password")
 
     async with state.pools.app_pool.connection() as conn:
-        user_id = await users_repo.consume_password_reset(
-            conn, token_hash=sha256_bytes(body.token)
-        )
+        user_id = await users_repo.consume_password_reset(conn, token_hash=sha256_bytes(body.token))
         new_hash = await asyncio.to_thread(hash_password, body.new_password)
         await users_repo.update_password(conn, user_id, new_hash)
         revoked_families = await sessions_repo.revoke_all_user_sessions(

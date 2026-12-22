@@ -1,4 +1,4 @@
-"""Does retrieval return the passage that answers the question? (D-33, D-38)"""
+"""Does retrieval return the passage that answers the question?"""
 
 from __future__ import annotations
 
@@ -7,23 +7,88 @@ from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
+import httpx
 import psycopg
 import pytest
+import respx
 
-from tests.integration.test_m2_wiki_ingest_retrieval import (
-    _clean_m2_tables,
-    _make_vec,
-    _seed_user_chat_run,
+from tests.integration.ingest_helpers import (
+    KeywordEmbeddingBackend,
+    clean_collection,
+    make_vector,
+    seed_run,
 )
 from wikiwoowoo.db.pools import create_app_pool
 from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.indexing.chunker import chunk_sections
+from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.retrieval.snapshots import EvidenceSnapshotter, load_run_evidence
 from wikiwoowoo.retrieval.strategies import build_retriever
 from wikiwoowoo.sources.extractor import extract_parsoid_html
+from wikiwoowoo.sources.wikimedia import REST_REVISION_HTML_TMPL, WikimediaClient
 
 pytestmark = pytest.mark.integration
+
+
+@respx.mock
+async def test_neighbour_chunks_are_added_and_links_use_verified_anchors(
+    test_db_url: str,
+    db_conn: psycopg.Connection[dict[str, object]],
+) -> None:
+    clean_collection(db_conn)
+    _, _, run_id = seed_run(db_conn, status="running")
+
+    # Build a section with multiple chunks so R4 neighbour expansion finds ordinal-1/+1
+    para = " ".join(
+        f"Sentence {i} describes solar photovoltaic cell efficiency and silicon wafers."
+        for i in range(1, 90)
+    )
+    html = (
+        '<html><head><meta property="mw:pageId" content="8500"/></head>'
+        '<body><section data-mw-section-id="1"><h2 id="Silicon_cells">Silicon cells</h2>'
+        f"<p>{para}</p></section></body></html>"
+    )
+    respx.get(REST_REVISION_HTML_TMPL.format(rev_id=9500)).mock(
+        return_value=httpx.Response(200, headers={"content-revision-id": "9500"}, text=html)
+    )
+
+    pool = create_app_pool(test_db_url, max_size=4)
+    await pool.open(wait=True)
+    try:
+        emb = EmbeddingClient(
+            model_id="openai:text-embedding-3-small",
+            backend=KeywordEmbeddingBackend(),
+        )
+        async with httpx.AsyncClient() as http_client:
+            wiki = WikimediaClient(
+                user_agent_contact="https://example.com; test@example.com",
+                http_client=http_client,
+            )
+            pipe = IngestionPipeline(pool=pool, wikimedia=wiki, embeddings=emb, db_url=test_db_url)
+            res = await pipe.ensure_article(
+                run_id=run_id,
+                page_id=8500,
+                rev_id=9500,
+                title="Photovoltaics",
+                canonical_url="https://en.wikipedia.org/wiki/Photovoltaics",
+            )
+            assert res.status == "added"
+            assert res.chunk_count >= 2
+
+        async with pool.connection() as conn:
+            r4_hits = await build_retriever("R4", emb).retrieve(conn, "solar", k=1)
+            assert len(r4_hits) >= 2  # Expanded neighbour in same section
+
+            ev = await EvidenceSnapshotter().snapshot(
+                conn, run_id=run_id, chunks=r4_hits, query="solar"
+            )
+            await conn.commit()
+
+        assert ev[0].url == "https://en.wikipedia.org/wiki/Photovoltaics#Silicon_cells"
+    finally:
+        await pool.close()
+
 
 # Short excerpts in the shape of the real articles.
 ARTICLES = {
@@ -46,7 +111,6 @@ ARTICLES = {
         "Reception": "Critics praised the tower, while others questioned the cost of the project.",
     },
 }
-
 # As people ask them: each holds a word that the answering passage does not use.
 QUESTIONS = [
     ("In which city was Marie Curie born?", "Warsaw"),
@@ -63,10 +127,10 @@ class _BlindBackend:
     """Same vector for every text, so only the full-text half can find the answer."""
 
     async def aembed_documents(self, texts: list[str], **_: Any) -> list[list[float]]:
-        return [_make_vec(1) for _t in texts]
+        return [make_vector(1) for _t in texts]
 
     async def aembed_query(self, text: str, **_: Any) -> list[float]:
-        return _make_vec(1)
+        return make_vector(1)
 
 
 def _embeddings() -> EmbeddingClient:
@@ -100,7 +164,7 @@ async def _index_articles(conn: psycopg.AsyncConnection[Any], run_id: UUID) -> N
                     context_prefix=c.context_prefix,
                     text=c.text,
                     token_count=c.token_count,
-                    embedding=_make_vec(1),
+                    embedding=make_vector(1),
                 )
                 for c in chunk_sections(article.sections).chunks
             ],
@@ -111,13 +175,12 @@ async def _index_articles(conn: psycopg.AsyncConnection[Any], run_id: UUID) -> N
         )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("strategy", "k"), [("R2", 1), ("R3", 3)])
 async def test_plain_question_finds_the_answering_passage(
     strategy: str, k: int, test_db_url: str, db_conn: psycopg.Connection[dict[str, object]]
 ) -> None:
-    _clean_m2_tables(db_conn)
-    _, _, run_id = _seed_user_chat_run(db_conn)
+    clean_collection(db_conn)
+    _, _, run_id = seed_run(db_conn)
     async with create_app_pool(test_db_url, max_size=1) as pool, pool.connection() as conn:
         await _index_articles(conn, run_id)
         await conn.commit()
@@ -138,12 +201,11 @@ async def test_plain_question_finds_the_answering_passage(
         await retriever.retrieve(conn, "is it the", k=2)
 
 
-@pytest.mark.asyncio
 async def test_evidence_cap_and_score_when_a_passage_is_found_again(
     test_db_url: str, db_conn: psycopg.Connection[dict[str, object]]
 ) -> None:
-    _clean_m2_tables(db_conn)
-    _, _, run_id = _seed_user_chat_run(db_conn)
+    clean_collection(db_conn)
+    _, _, run_id = seed_run(db_conn)
     async with create_app_pool(test_db_url, max_size=1) as pool, pool.connection() as conn:
         await _index_articles(conn, run_id)
         first, second, third = await build_retriever("R3", _embeddings()).retrieve(

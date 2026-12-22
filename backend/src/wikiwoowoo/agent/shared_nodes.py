@@ -543,9 +543,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
                 answer_payload=answer_payload,
                 validation_report=val_report,
                 judge_verdict=verdict,
-                claims=_claim_rows(
-                    draft, checked.label_to_no, state.get("claim_support") or {}
-                ),
+                claims=_claim_rows(draft, checked.label_to_no, state.get("claim_support") or {}),
                 citations=citations,
                 worker_id=str(worker_id) if worker_id else None,
                 browser_ack_seconds=deps.settings.BROWSER_ACK_SECONDS,
@@ -558,9 +556,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
                     coverage=coverage,
                 )
                 for article in _cited_articles(citations):
-                    await link_run_article(
-                        conn, run_id=run_id, relation="cited", **article
-                    )
+                    await link_run_article(conn, run_id=run_id, relation="cited", **article)
                 await run_metadata.save_topics(
                     conn, run_id=run_id, user_id=user_id, topics=draft.topics
                 )

@@ -242,9 +242,7 @@ async def dispatch_email_batch(
         except Exception as exc:
             err_text = _safe_error_text(exc)
             permanent = _is_permanent_smtp_error(exc) or attempts >= MAX_EMAIL_ATTEMPTS
-            smtp_code = (
-                int(exc.code) if isinstance(exc, aiosmtplib.SMTPResponseException) else None
-            )
+            smtp_code = int(exc.code) if isinstance(exc, aiosmtplib.SMTPResponseException) else None
             logger.warning(
                 "email_send_failed",
                 email_id=str(email_id),

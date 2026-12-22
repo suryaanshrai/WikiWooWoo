@@ -218,9 +218,7 @@ async def complete_run(
     conn: AsyncConnection[Any],
     *,
     run_id: uuid.UUID,
-    end_reason: Literal[
-        "answered", "gaps_reported", "budget_exhausted", "cost_cap", "no_evidence"
-    ],
+    end_reason: Literal["answered", "gaps_reported", "budget_exhausted", "cost_cap", "no_evidence"],
     answer_payload: dict[str, Any],
     validation_report: dict[str, Any] | None = None,
     judge_verdict: dict[str, Any] | None = None,

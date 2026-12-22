@@ -1,9 +1,8 @@
-"""Unit tests for the M7 eval harness, cassettes, metrics, batching, and reporting."""
+"""The eval harness: plan, recordings, metrics, judge batches and report."""
 
 from __future__ import annotations
 
 import json
-import sys
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,32 +10,27 @@ from typing import Any
 
 import pytest
 import yaml
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from evals.cassettes import (  # noqa: E402
+from evals.cassettes import (
     CassetteGateway,
     CassetteMissError,
     CassetteStore,
     CassetteWikimediaClient,
     InjectingWikimediaClient,
 )
-from evals.common import (  # noqa: E402
+from evals.common import (
     RUBRIC_PATH,
     load_dataset,
     load_rubric_version,
     make_bundle_key,
     write_json,
 )
-from evals.judge_batches import (  # noqa: E402
+from evals.judge_batches import (
     FORBIDDEN_BLIND_KEYS,
     build_judge_batches,
     sanitize_bundle_for_judge,
     validate_judge_item,
 )
-from evals.metrics import (  # noqa: E402
+from evals.metrics import (
     build_judge_bundle,
     compute_key_facts_match,
     compute_m1_citation_validity,
@@ -47,8 +41,8 @@ from evals.metrics import (  # noqa: E402
     compute_m15_code,
     summarize_latencies,
 )
-from evals.plan import build_plan  # noqa: E402
-from evals.report import (  # noqa: E402
+from evals.plan import build_plan
+from evals.report import (
     aggregate_judge_replies,
     bootstrap_ci,
     cohens_kappa,
@@ -58,16 +52,17 @@ from evals.report import (  # noqa: E402
     generate_report,
     paired_bootstrap_diff,
 )
-from evals.run import apply_model_overrides, require_eval_db  # noqa: E402
-from evals.smoke_fixtures import (  # noqa: E402
+from evals.run import apply_model_overrides, require_eval_db
+from evals.smoke_fixtures import (
     ScriptedSmokeGateway,
     ScriptedSmokeWikimedia,
     build_smoke_fixtures,
 )
 
-from wikiwoowoo.agent.schemas import AnalyzeInitialOutput  # noqa: E402
-from wikiwoowoo.sources.wikimedia import WikimediaError  # noqa: E402
+from wikiwoowoo.agent.schemas import AnalyzeInitialOutput
+from wikiwoowoo.sources.wikimedia import WikimediaError
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
 pytestmark = pytest.mark.unit
 
 

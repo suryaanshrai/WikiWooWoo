@@ -55,7 +55,7 @@ async def list_runs(
         SELECT id, request_id, chat_id, chat_ordinal, question, mode, interactive,
                status, phase, queued_reason, end_reason, created_at, started_at, finished_at
         FROM runs
-        WHERE {' AND '.join(conditions)}
+        WHERE {" AND ".join(conditions)}
         ORDER BY {order_sql}
         LIMIT %s
         """,  # noqa: S608

@@ -172,7 +172,7 @@ async def update_chat(
     cur = await conn.execute(
         f"""
         UPDATE chats
-        SET {', '.join(sets)}
+        SET {", ".join(sets)}
         WHERE id = %s AND user_id = %s
         RETURNING id
         """,  # noqa: S608

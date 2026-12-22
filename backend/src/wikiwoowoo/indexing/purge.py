@@ -30,5 +30,3 @@ async def purge_expired_articles(
     if total > 0:
         logger.info("collection_ttl_purge_completed", purged_count=total, batch_size=batch_size)
     return total
-
-

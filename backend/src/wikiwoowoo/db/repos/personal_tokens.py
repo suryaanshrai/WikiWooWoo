@@ -67,9 +67,7 @@ async def create_personal_token(
         )
 
     expires_at = (
-        datetime.now(UTC) + timedelta(days=expires_in_days)
-        if expires_in_days is not None
-        else None
+        datetime.now(UTC) + timedelta(days=expires_in_days) if expires_in_days is not None else None
     )
     cur = await conn.execute(
         """

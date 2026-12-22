@@ -302,8 +302,7 @@ class RunWorker:
             self._wake_event.clear()
             try:
                 while (
-                    not self._draining
-                    and len(self._active_tasks) < self._settings.WORKER_MAX_RUNS
+                    not self._draining and len(self._active_tasks) < self._settings.WORKER_MAX_RUNS
                 ):
                     admitted = await self.admit_once()
                     if admitted is None:
@@ -367,9 +366,7 @@ class RunWorker:
         await self._touch_heartbeat()
         while not self._stop_event.is_set():
             with suppress(TimeoutError):
-                await asyncio.wait_for(
-                    self._stop_event.wait(), timeout=self._heartbeat_interval
-                )
+                await asyncio.wait_for(self._stop_event.wait(), timeout=self._heartbeat_interval)
             if self._stop_event.is_set():
                 break
             await self._touch_heartbeat()

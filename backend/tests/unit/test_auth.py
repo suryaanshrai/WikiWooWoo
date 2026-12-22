@@ -77,9 +77,7 @@ def test_jwt_issue_decode_kid_rotation_and_expiry() -> None:
     assert "runs:write" in claims.scopes
 
     # Key rotation: k2 signs new tokens while k1 stays valid for verification.
-    mgr2 = JWTManager(
-        "k2:secret-key-two-at-least-32-bytes!,k1:secret-key-one-at-least-32-bytes!"
-    )
+    mgr2 = JWTManager("k2:secret-key-two-at-least-32-bytes!,k1:secret-key-one-at-least-32-bytes!")
     tok2 = mgr2.issue(user_id=uid, session_family_id=fam)
     assert mgr2.decode(tok1).kid == "k1"
     assert mgr2.decode(tok2).kid == "k2"

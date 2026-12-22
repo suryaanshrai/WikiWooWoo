@@ -1,4 +1,4 @@
-"""Sessions, password resets, and what an anonymous caller can make the server do (SEC-1)."""
+"""Sessions, password resets, and what an anonymous caller can make the server do."""
 
 from __future__ import annotations
 
@@ -9,19 +9,19 @@ from typing import Any
 
 import pytest
 
-from tests.integration.test_guards import Env, env  # noqa: F401
+from tests.integration.helpers import Env
 from wikiwoowoo.api.routes import auth as auth_routes
 from wikiwoowoo.api.routes import me as me_routes
 from wikiwoowoo.auth.tokens import sha256_bytes
 from wikiwoowoo.db.repos import sessions as sessions_repo
 from wikiwoowoo.db.repos import users as users_repo
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+pytestmark = pytest.mark.integration
 
-PASSWORD = "SecurePassphrase123!"  # noqa: S105 - the one _seed_verified_user sets
+PASSWORD = "SecurePassphrase123!"  # noqa: S105 - the one seed_verified_user sets
 
 
-async def test_session_refreshed_during_a_password_reset_does_not_survive(env: Env) -> None:  # noqa: F811
+async def test_session_refreshed_during_a_password_reset_does_not_survive(env: Env) -> None:
     """The reset cannot see the row a refresh is inserting, so only the old one is revoked."""
     ctx, _ = await env.user("race")
     old, new = uuid.uuid4().bytes, uuid.uuid4().bytes
@@ -43,7 +43,7 @@ async def test_session_refreshed_during_a_password_reset_does_not_survive(env: E
     assert res.error is not None and res.error.code == "token_revoked"
 
 
-async def _reset_token(env: Env, user_id: uuid.UUID, raw: str) -> None:  # noqa: F811
+async def _reset_token(env: Env, user_id: uuid.UUID, raw: str) -> None:
     async with env.pool.connection() as conn:
         await users_repo.create_password_reset(
             conn, user_id=user_id, token_hash=sha256_bytes(raw), ttl_hours=1
@@ -51,7 +51,7 @@ async def _reset_token(env: Env, user_id: uuid.UUID, raw: str) -> None:  # noqa:
         await conn.commit()
 
 
-async def test_changing_the_password_ends_every_other_reset_link(env: Env) -> None:  # noqa: F811
+async def test_changing_the_password_ends_every_other_reset_link(env: Env) -> None:
     ctx, hdr = await env.user("links")
     url = "/v1/auth/password-reset/confirm"
     for raw in ("a" * 43, "b" * 43, "c" * 43):
@@ -75,7 +75,7 @@ async def test_changing_the_password_ends_every_other_reset_link(env: Env) -> No
 
 
 async def test_invalid_reset_token_costs_no_password_hash(
-    env: Env, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def never(_: str) -> str:
         raise AssertionError("hashed for an invalid token")
@@ -89,7 +89,7 @@ async def test_invalid_reset_token_costs_no_password_hash(
 
 
 async def test_no_database_connection_is_held_during_the_captcha_call(
-    env: Env, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     held: list[int] = []
 
@@ -106,12 +106,10 @@ async def test_no_database_connection_is_held_during_the_captcha_call(
 
 
 async def test_password_hashing_does_not_block_the_event_loop(
-    env: Env, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, hdr = await env.user("hash")
-    await _reset_token(
-        env, (await env.one("SELECT id FROM users"))["id"], "r" * 43
-    )
+    await _reset_token(env, (await env.one("SELECT id FROM users"))["id"], "r" * 43)
     threads: list[tuple[str, threading.Thread]] = []
     for module, name in (
         (auth_routes, "hash_password"),
@@ -144,7 +142,7 @@ async def test_password_hashing_does_not_block_the_event_loop(
     assert [n for n, t in threads if t is threading.main_thread()] == []
 
 
-async def test_revocation_cache_loads_only_what_can_still_matter(env: Env) -> None:  # noqa: F811
+async def test_revocation_cache_loads_only_what_can_still_matter(env: Env) -> None:
     """Access tokens live ten minutes; families revoked long ago need no memory."""
     ctx, _ = await env.user("cache")
     now = datetime.now(UTC)
@@ -164,7 +162,7 @@ async def test_revocation_cache_loads_only_what_can_still_matter(env: Env) -> No
 
 
 @pytest.mark.parametrize("mode", ["invite_only", "domain_allowlist", "closed"])
-async def test_a_restricted_registration_mode_is_never_open(env: Env, mode: str) -> None:  # noqa: F811
+async def test_a_restricted_registration_mode_is_never_open(env: Env, mode: str) -> None:
     """Invites and domain lists are not built yet, so these modes must refuse, not let all in."""
     reg = {"email": "x@example.com", "password": PASSWORD, "turnstile_token": "t"}
     settings = env.app.state.wk.settings
