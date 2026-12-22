@@ -12,6 +12,7 @@ import httpx
 import pytest
 import respx
 
+from wikiwoowoo.sources.limiter import PermitHandle
 from wikiwoowoo.sources.wiki_http import WikimediaError, build_user_agent, refuse_other_hosts
 from wikiwoowoo.sources.wikimedia import (
     ACTION_API_URL,
@@ -199,11 +200,11 @@ class CountingLimiter:
         self._wait = wait
 
     @asynccontextmanager
-    async def acquire(self, *, holder: str, **_: Any) -> AsyncIterator[None]:
+    async def acquire(self, *, holder: str, **_: Any) -> AsyncIterator[PermitHandle]:
         await asyncio.sleep(self._wait)
         self.holders.append(holder)
         self.tokens += 1
-        yield
+        yield PermitHandle(slot=1, holder=holder, run_id=None, waited_seconds=self._wait)
 
     async def wait_for_token(self, **_: Any) -> None:
         self.tokens += 1

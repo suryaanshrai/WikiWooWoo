@@ -21,13 +21,13 @@ REDACTED = "[REDACTED]"
 LOG_FILE_BYTES = 10_000_000
 LOG_FILES_KEPT = 5
 
-_SECRET_NAME = (
+_CREDENTIAL_NAME = (
     r"[\w-]*(?:password|secret|token|pepper|cookies?|authorization"
     r"|(?:api|signing|selftest|secret|private)_key)(?:_hash)?"
 )
-_SECRET_NAME_RE = re.compile(_SECRET_NAME, re.IGNORECASE)
+_CREDENTIAL_NAME_RE = re.compile(_CREDENTIAL_NAME, re.IGNORECASE)
 # What to keep before the secret, the secret, what to keep after it.
-_SECRET_TEXTS: tuple[re.Pattern[str], ...] = tuple(
+_CREDENTIAL_TEXTS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
         r"(\bBearer\s+)(?=\S*\d)[A-Za-z0-9\-._~+/]{8,}=*()",
@@ -35,7 +35,7 @@ _SECRET_TEXTS: tuple[re.Pattern[str], ...] = tuple(
         # The links in the mails that verify an address or reset a password.
         r"([?&]token=)[\w.~%-]+()",
         # A field of a JSON text, also when that text is itself quoted in another one.
-        rf"(\"{_SECRET_NAME}\\*\"\s*:\s*\\*\")[^\"\\]+()",
+        rf"(\"{_CREDENTIAL_NAME}\\*\"\s*:\s*\\*\")[^\"\\]+()",
         r"()\b(?:wwt_\w+|(?:sk|pk)-[\w-]{16,}|AIza[\w-]{30,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)()",
     )
 )
@@ -53,7 +53,7 @@ def redact_text(text: str) -> str:
     """Remove credentials from a text; everything else may be shown."""
     for secret in _known_secrets:
         text = text.replace(secret, REDACTED)
-    for pattern in _SECRET_TEXTS:
+    for pattern in _CREDENTIAL_TEXTS:
         text = pattern.sub(rf"\1{REDACTED}\2", text)
     return text
 
@@ -68,7 +68,11 @@ def _redact_value(val: Any) -> Any:
 
 def _redact_field(key: Any, val: Any) -> Any:
     # A number under such a name is a count of tokens.
-    if val is not None and not isinstance(val, int | float) and _SECRET_NAME_RE.fullmatch(str(key)):
+    if (
+        val is not None
+        and not isinstance(val, int | float)
+        and _CREDENTIAL_NAME_RE.fullmatch(str(key))
+    ):
         return REDACTED
     return _redact_value(val)
 
