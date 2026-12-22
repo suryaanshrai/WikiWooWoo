@@ -2,9 +2,9 @@ import { Link, useParams, useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { get, ApiError } from '../../lib/api/client'
 import type { ChatDetail } from '../../lib/types'
+import { ArticleCards } from '../runs/ArticleCards'
 import { RunBlock } from '../runs/RunBlock'
 import { HomeFact } from '../facts/HomeFact'
-import { ChatArticles } from './ChatArticles'
 import { Composer } from './Composer'
 import { Threads } from './Threads'
 
@@ -52,7 +52,7 @@ export function ChatPage() {
         {runs.map((r, i) => (
           <RunBlock
             key={r.id} runId={r.id} showNotifyPrompt={i === 0 && sp.get('run') === r.id} scrollTo={sp.get('run') === r.id}
-            meta={i === 0 && <ChatArticles runIds={runs.map((run) => run.id)} />}
+            meta={i === 0 && runs.length > 1 && <ArticleCards runIds={runs.map((run) => run.id)} />}
           />
         ))}
       </div>

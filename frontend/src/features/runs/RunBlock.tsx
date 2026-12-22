@@ -4,6 +4,7 @@ import { post } from '../../lib/api/client'
 import { isTerminal, type Answer, type Clarification, type Mode } from '../../lib/types'
 import { Icon, type IconName } from '../../app/Icon'
 import { toastError } from '../../app/Toasts'
+import { ArticleCards } from './ArticleCards'
 import { AnswerView } from './AnswerView'
 import { toSteps } from './describeEvent'
 import { useDraft } from './draftStore'
@@ -170,7 +171,7 @@ export function RunBlock({ runId, showNotifyPrompt, scrollTo, meta }: { runId: s
         {terminal && <span className={detail.status === 'failed' ? 'err' : 'done'}>{DONE_LABEL[detail.status]}</span>}
         <span>{detail.mode === 'fast' ? 'Fast mode' : 'Detailed mode'}</span>
         <Meter label="Searches" used={b.searches_used} max={b.searches_max} />
-        <Meter label="Articles" used={b.fetches_used} max={b.fetches_max} />
+        <ArticleCards runIds={[runId]}><Meter label="Articles" used={b.fetches_used} max={b.fetches_max} /></ArticleCards>
         {meta}
         {terminal && detail.notification && notificationText(detail.notification) && <span>{notificationText(detail.notification)}</span>}
         {queued && <span>Queued{detail.queue_position ? ` (position ${detail.queue_position})` : ''}</span>}

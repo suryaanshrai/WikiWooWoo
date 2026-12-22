@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
 import { server } from '../../test/server'
 import { useAuth } from '../../lib/auth/authStore'
-import { ChatArticles } from './ChatArticles'
+import { ArticleCards } from './ArticleCards'
 
 const article = (page_id: number, title: string, ...relations: string[]) =>
   ({ page_id, title, url: `https://en.wikipedia.org/wiki/${title}`, relations })
@@ -18,7 +18,7 @@ it('shows each article of the chat once on hover, with how it was used', async (
   )
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ChatArticles runIds={['r1', 'r2']} />
+      <ArticleCards runIds={['r1', 'r2']} />
     </QueryClientProvider>,
   )
   const button = await screen.findByRole('button', { name: '3 articles in this chat' })
@@ -30,4 +30,11 @@ it('shows each article of the chat once on hover, with how it was used', async (
   ])
   await u.keyboard('{Escape}')
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('shows the articles of one question on its own button, also those read for an earlier question', async () => {
+  server.use(http.get('/v1/runs/r2', () => HttpResponse.json({ articles: [article(1, 'Honeycomb', 'reused', 'cited'), article(5, 'Wasp', 'retrieved')] })))
+  render(<QueryClientProvider client={new QueryClient()}><ArticleCards runIds={['r2']}>Articles 0 of 3</ArticleCards></QueryClientProvider>)
+  await userEvent.click(await screen.findByRole('button', { name: 'Articles 0 of 3' }))
+  expect(screen.getByRole('dialog', { name: 'Articles of this question' })).toHaveTextContent('HoneycombCited, already savedWaspRead, not cited, already saved')
 })
