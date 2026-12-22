@@ -343,6 +343,7 @@ class ModelGateway:
             timeout_seconds=config.timeout_seconds,
             max_retries=2 if request.stage in WRITER_STAGES else 1,
             api_key=provider_api_key(self._secrets, provider) or None,
+            effort=config.effort,
         )
         runnable = model.with_structured_output(schema, method="json_schema", include_raw=True)
         # The SDK retries on its own, so allow for three tries of the stage's own timeout.

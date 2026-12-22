@@ -67,6 +67,10 @@ def normalize_embedding_pricing_key(embedding_model: str) -> str:
     return f"{prov_l}:{name.strip()}"
 
 
+# How much a model thinks before it answers. "none" is the fastest.
+Effort = Literal["none", "low", "medium", "high"]
+
+
 class StageConfig(BaseModel):
     """Limits of one stage and the models to try, in order."""
 
@@ -76,6 +80,7 @@ class StageConfig(BaseModel):
     max_output_tokens: int = Field(ge=1)
     timeout_seconds: float = Field(gt=0, le=300)
     prompt_cache: bool = False
+    effort: Effort | None = None  # None leaves it to the model
     chain: list[str] = Field(min_length=1)
 
     @field_validator("chain")

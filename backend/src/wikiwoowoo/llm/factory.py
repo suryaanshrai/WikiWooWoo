@@ -8,7 +8,7 @@ from typing import Any
 from langchain_core.messages import BaseMessage, HumanMessage
 
 from wikiwoowoo.llm.errors import PromptTooLargeError
-from wikiwoowoo.llm.presets import parse_model_spec
+from wikiwoowoo.llm.presets import Effort, parse_model_spec
 from wikiwoowoo.llm.pricing import estimate_input_tokens
 
 HAIKU_5_5_TOKEN_HARD_LIMIT = 95_000
@@ -29,6 +29,7 @@ def build_provider_kwargs(
     timeout_seconds: float,
     max_retries: int,
     api_key: str | None = None,
+    effort: Effort | None = None,
 ) -> dict[str, Any]:
     prov = provider.strip().lower()
     kwargs: dict[str, Any] = {
@@ -39,6 +40,12 @@ def build_provider_kwargs(
     if prov == "anthropic":
         # Claude 4.7 and later answer temperature, top_p or top_k with HTTP 400.
         kwargs["max_tokens"] = max_output_tokens
+        if effort == "none":
+            # Sonnet 5.5 has its own word for it and refuses "disabled".
+            off = "between_tools" if "sonnet-5-5" in model_name else "disabled"
+            kwargs["thinking"] = {"type": off}
+        elif effort:
+            kwargs["output_config"] = {"effort": effort}
         if api_key:
             kwargs["api_key"] = api_key
         return kwargs
@@ -47,7 +54,8 @@ def build_provider_kwargs(
         kwargs["max_completion_tokens"] = max_output_tokens
         kwargs["stream_usage"] = True
         if is_reasoning_mandatory_model(model_name):
-            kwargs["reasoning"] = {"effort": "low"}
+            # These models cannot answer without thinking.
+            kwargs["reasoning"] = {"effort": effort if effort and effort != "none" else "low"}
         if api_key:
             kwargs["api_key"] = api_key
         return kwargs
@@ -175,6 +183,7 @@ def build_chat_model(
     timeout_seconds: float,
     max_retries: int,
     api_key: str | None = None,
+    effort: Effort | None = None,
 ) -> Any:
     from langchain.chat_models import init_chat_model
 
@@ -186,6 +195,7 @@ def build_chat_model(
         timeout_seconds=timeout_seconds,
         max_retries=max_retries,
         api_key=api_key,
+        effort=effort,
     )
     return init_chat_model(model_spec, **kwargs)
 

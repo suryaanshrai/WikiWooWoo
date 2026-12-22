@@ -38,7 +38,7 @@ from wikiwoowoo.llm.factory import (
     prepare_messages_for_provider,
 )
 from wikiwoowoo.llm.gateway import ModelGateway
-from wikiwoowoo.llm.presets import compute_answer_reserve_usd, load_presets_config
+from wikiwoowoo.llm.presets import Effort, compute_answer_reserve_usd, load_presets_config
 from wikiwoowoo.llm.pricing import load_pricing_config
 from wikiwoowoo.llm.responses import check_response_safety_and_refusal
 from wikiwoowoo.llm.schemas import validate_structured_schema
@@ -64,6 +64,22 @@ def test_model_schemas_must_be_strict() -> None:
     assert any("extra='forbid'" in p for p in validate_structured_schema(_NoForbid))
     assert any("missing from 'required'" in p for p in validate_structured_schema(_WithDefault))
     assert any("anyOf" in p for p in validate_structured_schema(_WithUnion))
+
+
+def test_each_model_gets_the_thinking_level_in_its_own_words() -> None:
+    def options(provider: str, model: str, effort: Effort | None) -> dict[str, Any]:
+        limits: dict[str, Any] = {"max_output_tokens": 9, "timeout_seconds": 9, "max_retries": 0}
+        return build_provider_kwargs(provider, model, effort=effort, **limits)
+
+    assert "thinking" not in options("anthropic", "claude-haiku-5-5", None)
+    haiku = options("anthropic", "claude-haiku-5-5", "none")
+    assert haiku["thinking"] == {"type": "disabled"}
+    sonnet = options("anthropic", "claude-sonnet-5-5", "none")
+    assert sonnet["thinking"] == {"type": "between_tools"}
+    low = options("anthropic", "claude-sonnet-5-5", "low")
+    assert low["output_config"] == {"effort": "low"}
+    assert options("openai", "gpt-6.2-sol", "none")["reasoning"] == {"effort": "low"}
+    assert "reasoning" not in options("openai", "gpt-6-luna", "low")
 
 
 def test_messages_fit_the_rules_of_each_provider() -> None:
