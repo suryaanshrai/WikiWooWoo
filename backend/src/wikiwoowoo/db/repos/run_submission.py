@@ -10,6 +10,7 @@ from typing import Any, Literal
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from wikiwoowoo.agent.state import FLOW_VERSION
 from wikiwoowoo.core.clock import seconds_until_midnight_utc
 from wikiwoowoo.core.errors import (
     ConflictError,
@@ -29,7 +30,6 @@ from wikiwoowoo.db.repos.run_queue import compute_queue_info
 from wikiwoowoo.db.repos.service_flags import get_service_flags
 
 _REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
-_FLOW_VERSION = 1
 MAX_QUESTION_CHARS = 4000
 
 RunMode = Literal["fast", "detailed"]
@@ -159,7 +159,7 @@ async def submit_run(
             Jsonb(models),
             embedding_model,
             interactive,
-            _FLOW_VERSION,
+            FLOW_VERSION,
             cost_cap_usd,
         ),
     )
