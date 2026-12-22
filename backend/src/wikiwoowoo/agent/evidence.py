@@ -53,7 +53,7 @@ async def look_up(
         if vector is None:
             retriever = FtsRetriever()
         with observe("retrieve_passages", "retriever", input={"query": query, "k": k}) as step:
-            async with deps.pool.connection() as conn, conn.transaction():
+            async with deps.pool.connection() as conn:
                 await conn.execute("SET TRANSACTION READ ONLY")
                 chunks = await retriever.retrieve(conn, query, k, vector)
             step.update(
@@ -62,7 +62,7 @@ async def look_up(
                     for c in chunks
                 ]
             )
-        async with deps.pool.connection() as conn, conn.transaction():
+        async with deps.pool.connection() as conn:
             items = await snapshot_evidence(conn, run_id=run_id, chunks=chunks, query=query)
         labels = [item.label for item in items]
         found.append(labels)

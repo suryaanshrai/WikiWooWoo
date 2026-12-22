@@ -154,12 +154,12 @@ async def _ingest_within_budget(
     """Reserve a fetch only if the article must really be downloaded."""
 
     async def reserve_fetch() -> bool:
-        async with deps.pool.connection() as conn, conn.transaction():
+        async with deps.pool.connection() as conn:
             unit = await tool_budget.reserve_fetch(conn, run_id=run_id, page_id=article.page_id)
         return unit.allowed
 
     async def settle_fetch(succeeded: bool, reason: str | None) -> None:
-        async with deps.pool.connection() as conn, conn.transaction():
+        async with deps.pool.connection() as conn:
             await tool_budget.settle_fetch(
                 conn,
                 run_id=run_id,
