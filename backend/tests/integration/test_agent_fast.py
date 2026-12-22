@@ -466,9 +466,7 @@ async def test_cited_article_has_its_picture_also_when_it_was_stored_without_one
 ) -> None:
     picture = {"url": "https://upload.wikimedia.org/go.png", "width": 250, "height": 93}
     hit, _, article = GO
-    script = ScriptedModel(
-        analyze=make_analysis(), write=make_answer(WRITTEN[0])
-    )
+    script = ScriptedModel(analyze=make_analysis(), write=make_answer(WRITTEN[0]))
     for known, fetches in ((None, 1), (picture, 0)):
         wiki = FakeWikimedia(
             search_candidates=[replace(hit, picture=known)], articles={501: article}

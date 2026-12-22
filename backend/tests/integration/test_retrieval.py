@@ -22,7 +22,7 @@ from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.indexing.chunker import chunk_sections
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.llm.embeddings import EmbeddingClient
-from wikiwoowoo.retrieval.snapshots import EvidenceSnapshotter, load_run_evidence
+from wikiwoowoo.retrieval.snapshots import load_run_evidence, snapshot_evidence
 from wikiwoowoo.retrieval.strategies import build_retriever
 from wikiwoowoo.sources.extractor import extract_parsoid_html
 from wikiwoowoo.sources.wikimedia import REST_REVISION_HTML_TMPL, WikimediaClient
@@ -79,9 +79,7 @@ async def test_neighbour_chunks_are_added_and_links_use_verified_anchors(
             r4_hits = await build_retriever("R4", emb).retrieve(conn, "solar", k=1)
             assert len(r4_hits) >= 2
 
-            ev = await EvidenceSnapshotter().snapshot(
-                conn, run_id=run_id, chunks=r4_hits, query="solar"
-            )
+            ev = await snapshot_evidence(conn, run_id=run_id, chunks=r4_hits, query="solar")
             await conn.commit()
 
         assert ev[0].url == "https://en.wikipedia.org/wiki/Photovoltaics#Silicon_cells"
@@ -210,14 +208,9 @@ async def test_evidence_cap_when_a_passage_is_found_again(
         first, second, third = await build_retriever("R3", _embeddings()).retrieve(
             conn, "Jupiter", k=3
         )
-        snapshotter = EvidenceSnapshotter(max_evidence=2)
-        await snapshotter.snapshot(
-            conn,
-            run_id=run_id,
-            chunks=[first, second],
-        )
+        await snapshot_evidence(conn, run_id=run_id, chunks=[first, second], max_evidence=2)
         # The cap is full: the new passage is left out, the known one after it is still returned.
-        again = await snapshotter.snapshot(conn, run_id=run_id, chunks=[third, second])
+        again = await snapshot_evidence(conn, run_id=run_id, chunks=[third, second], max_evidence=2)
         assert [e.label for e in again] == ["E2"]
         assert len(await load_run_evidence(conn, run_id=run_id)) == 2
         chosen = await load_run_evidence(conn, run_id=run_id, labels=["E2"])
