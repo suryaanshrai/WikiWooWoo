@@ -1,11 +1,11 @@
 {% extends "base.html.j2" %}
 {% set button_label = "Read the full answer" if finished else "Open the chat" %}
 {% set label = "margin: 0 0 6px; color: #4b5884; font-size: 13px;" %}
-{% block preview %}{{ summary or explanation or question }}{% endblock %}
+{% block preview %}{{ summary or explanation or question|truncate(200) }}{% endblock %}
 {% block headline %}{{ headline }}{% endblock %}
 {% block content %}
 <p class="muted" style="{{ label }}">You asked</p>
-<p style="margin: 0; font-family: {{ serif }}; font-size: 24px; line-height: 1.25;">{{ question }}</p>
+<p style="margin: 0; font-family: {{ serif }}; font-size: 24px; line-height: 1.25;">{{ question|truncate(200) }}</p>
 {% if explanation %}
 <p style="margin: 20px 0 0;">{{ explanation }}</p>
 {% endif %}

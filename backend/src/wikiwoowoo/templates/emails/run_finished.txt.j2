@@ -1,6 +1,6 @@
 {{ headline }}
 
-You asked: {{ question }}
+You asked: {{ question|truncate(200) }}
 {% if explanation %}
 
 {{ explanation }}

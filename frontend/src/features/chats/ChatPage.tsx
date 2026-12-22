@@ -17,7 +17,7 @@ export function NewChat() {
 }
 
 /** A chat is usually titled after its first question, possibly cut short. */
-const repeats = (title: string, question = '') => question.startsWith(title.replace(/(…|\.\.\.)$/, '').trim())
+const repeats = (title: string, question = '') => question.replace(/\s+/g, ' ').startsWith(title.replace(/(…|\.\.\.)$/, '').replace(/\s+/g, ' ').trim())
 
 export function ChatPage() {
   const { chatId = '' } = useParams()

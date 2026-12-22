@@ -53,6 +53,30 @@ const authed = () => {
   useAuth.setState({ status: 'authed', accessToken: 't', expiresAt: Date.now() + 600_000, user: null })
 }
 
+describe('question length', () => {
+  it('says how much too long a pasted text is instead of cutting it', async () => {
+    authed()
+    const u = userEvent.setup()
+    render(wrap(<Composer />))
+    const box = screen.getByLabelText('Your question')
+    await u.click(box)
+    await u.paste('One.\n\n' + 'x'.repeat(4000))
+    expect(box).toHaveValue('One.\n\n' + 'x'.repeat(4000))
+    expect(screen.getByText('Too long by 6 characters. The limit is 4,000.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Ask' })).toBeDisabled()
+    await u.type(box, '{Backspace>6}')
+    expect(screen.getByText('4,000 of 4,000 characters')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Ask' })).toBeEnabled()
+  })
+  it('shows the parts of a split question', async () => {
+    authed()
+    const split = { seq: 2, type: 'question.split', visibility: 'headline', headline: 'Split into 2 parts', payload: { parts: ['Who designed Go?', 'Who started Rust?'] } }
+    server.use(http.get('/v1/runs/r1', () => HttpResponse.json({ ...detail, events: [split] })))
+    render(wrap(<RunBlock runId="r1" />))
+    expect(await screen.findByText('Who started Rust?')).toBeInTheDocument()
+  })
+})
+
 describe('finish notification', () => {
   it.each([
     ['delivered_browser', 0, 'Notification delivered in the browser'],

@@ -9,11 +9,12 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from wikiwoowoo.api.schemas import StrictRequest
+from wikiwoowoo.db.repos.run_submission import MAX_QUESTION_CHARS
 
 
 class SubmitRunRequest(StrictRequest):
     request_id: str = Field(min_length=1, max_length=128)
-    question: str = Field(min_length=1, max_length=4000)
+    question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
     mode: Literal["fast", "detailed"] | None = None
     interactive: bool | None = None
     chat_id: uuid.UUID | None = None
