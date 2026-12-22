@@ -4,8 +4,6 @@
   "result": {
     "query": "Eiffel Tower history Gustave Eiffel",
     "route": "action",
-    "total_hits": 2,
-    "suggestion": null,
     "candidates": [
       {
         "rank": 1,

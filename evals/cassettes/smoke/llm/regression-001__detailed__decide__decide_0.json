@@ -4,18 +4,15 @@
   "stage": "decide",
   "call_key": "decide:0",
   "parsed": {
-    "action": "search",
-    "unit_id": "sq1",
-    "query": "Berlin Wall fall 1989 built 1961",
-    "page_ids": [],
-    "k": 0,
     "coverage": [
       {
         "sq_id": "sq1",
         "status": "missing"
       }
     ],
-    "note": "Initial search.",
+    "action": "search",
+    "query": "Berlin Wall fall 1989 built 1961",
+    "page_ids": [],
     "reason": "Need candidate articles."
   },
   "model_spec": "scripted:smoke-v1",

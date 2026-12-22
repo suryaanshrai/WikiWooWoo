@@ -10,6 +10,7 @@ from tests.unit.agent_helpers import make_evidence
 from wikiwoowoo.agent.ambiguity import assume_meaning, evaluate_ambiguity, resolve_interpretation
 from wikiwoowoo.agent.candidates import new_candidates
 from wikiwoowoo.agent.fetch_tool import find_candidate
+from wikiwoowoo.agent.plan import make_parts
 from wikiwoowoo.agent.prompts import (
     UNTRUSTED_DATA_CLAUSE,
     build_analyze_messages,
@@ -35,7 +36,6 @@ from wikiwoowoo.agent.schemas import (
 )
 from wikiwoowoo.agent.search_tools import validate_lookup_titles, validate_search_query
 from wikiwoowoo.agent.shared_nodes import is_llm_node_retryable
-from wikiwoowoo.agent.state import merge_unique_str
 from wikiwoowoo.db.repos.run_metadata import normalize_topic_label
 from wikiwoowoo.llm.errors import (
     CostReserveReachedError,
@@ -115,7 +115,6 @@ def test_untrusted_text_is_escaped_in_every_prompt() -> None:
             fetches_left=2,
             fetch_failures_left=3,
             turns_left=9,
-            retrieves_left=8,
             candidates=[{"page_id": 1, "title": "A", "overview": malicious}],
             article_outcomes=[{"page_id": 1, "title": "A", "status": "added"}],
             evidence=[ev],
@@ -249,7 +248,6 @@ def test_a_question_is_ambiguous_only_with_two_likely_meanings() -> None:
         [{"page_id": 1, "title": "A"}, {"page_id": 2, "title": "B"}],
     )
     assert [m["page_id"] for m in merged] == [2]
-    assert merge_unique_str(["E1", "E2"], ["E2", "E3"]) == ["E1", "E2", "E3"]
 
     assert is_llm_node_retryable(TimeoutError("t")) is True
     assert is_llm_node_retryable(ConnectionError("c")) is True
@@ -306,7 +304,6 @@ def test_wikipedia_metadata_cannot_close_a_protected_block() -> None:
         fetches_left=1,
         fetch_failures_left=1,
         turns_left=1,
-        retrieves_left=1,
         candidates=[candidate],
         article_outcomes=[{"page_id": 1, "title": evil, "section_outline": [evil]}],
         evidence=[],
@@ -321,3 +318,22 @@ def test_wikipedia_metadata_cannot_close_a_protected_block() -> None:
 
 def test_query_line_breaks_become_spaces() -> None:
     assert validate_search_query("Mount\nEverest\theight") == "Mount Everest height"
+
+
+def test_parts_of_a_question_are_short_numbered_and_different() -> None:
+    long_text = "Fact check this. " * 80
+    parts = make_parts(
+        [
+            ("When did\nApollo 11 launch?", ["Apollo 11"]),
+            ("When did Apollo 11 launch?", ["Apollo 11 launch"]),
+            (long_text, ["Hubble", "Hubble mirror"]),
+            (long_text, []),
+        ],
+        fallback="Apollo 11 Hubble",
+    )
+    assert [(p["sq_id"], p["text"]) for p in parts] == [
+        ("sq1", "When did Apollo 11 launch?"),
+        ("sq2", "Hubble Hubble mirror"),
+        ("sq3", "Apollo 11 Hubble"),
+    ]
+    assert len(make_parts([(f"Part {i}", []) for i in range(9)], fallback="x")) == 6

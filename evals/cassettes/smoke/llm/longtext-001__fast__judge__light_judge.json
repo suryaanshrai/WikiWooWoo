@@ -1,22 +1,20 @@
 {
-  "case_id": "nonint-001",
-  "mode": "detailed",
-  "stage": "decide",
-  "call_key": "decide:2",
+  "case_id": "longtext-001",
+  "mode": "fast",
+  "stage": "judge",
+  "call_key": "light_judge",
   "parsed": {
-    "action": "finish",
-    "unit_id": "sq1",
-    "query": "",
-    "page_ids": [],
-    "k": 0,
-    "coverage": [
+    "verdict": "pass",
+    "claim_judgments": [],
+    "sub_question_coverage": [
       {
         "sq_id": "sq1",
         "status": "covered"
       }
     ],
-    "note": "Ready to write.",
-    "reason": "Sufficient evidence collected or none available."
+    "missing_aspects": [],
+    "suggested_queries": [],
+    "summary": "All cited claims supported."
   },
   "model_spec": "scripted:smoke-v1",
   "provider": "scripted",

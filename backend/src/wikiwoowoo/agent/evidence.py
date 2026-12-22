@@ -2,87 +2,88 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from collections.abc import Sequence
+from itertools import zip_longest
 
 from wikiwoowoo.agent.deps import AgentDeps
+from wikiwoowoo.agent.plan import MAX_LOOKUP_CHARS
 from wikiwoowoo.agent.progress import emit_run_event, set_run_phase
 from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.core.text import one_line
 from wikiwoowoo.llm.embeddings import EmbeddingError
-from wikiwoowoo.retrieval.snapshots import (
-    MAX_RUN_EVIDENCE,
-    EvidenceItem,
-    EvidenceSnapshotter,
-    load_run_evidence,
-)
+from wikiwoowoo.retrieval.snapshots import EvidenceItem, EvidenceSnapshotter, load_run_evidence
 from wikiwoowoo.retrieval.strategies import FtsRetriever
 
 logger = get_logger(__name__)
 
-MAX_QUERY_CHARS = 300
-MAX_PASSAGES_PER_CALL = 12
-MAX_RETRIEVE_CALLS_PER_RUN = 8
+MAX_PASSAGES_PER_LOOKUP = 12
 
 
-async def retrieve_passages(
+async def _embed(deps: AgentDeps, query: str, run_id: uuid.UUID) -> list[float] | None:
+    try:
+        return await deps.embeddings.embed_query(query, run_id=run_id)
+    except EmbeddingError:
+        logger.warning("retrieval_uses_full_text_only", run_id=str(run_id))
+        return None
+
+
+async def look_up(
     deps: AgentDeps,
     *,
     run_id: uuid.UUID,
-    query: str,
+    queries: Sequence[str],
+    limit: int,
     mode: str,
-    k: int = 8,
-    call_no: int = 1,
-) -> list[EvidenceItem]:
-    """Search all read articles for passages and keep a copy of them for this run."""
-    query = one_line(query)[:MAX_QUERY_CHARS]
-    if not query:
-        return []
-    k = max(1, min(MAX_PASSAGES_PER_CALL, k))
-    retriever = deps.retriever_detailed if mode == "detailed" else deps.retriever_fast
+    calls_before: int,
+) -> list[str]:
+    """Search the stored articles once per query; return the labels of up to ``limit`` passages.
 
+    The queries share the limit, so that no part of a question crowds out another one.
+    """
+    queries = [q for q in (one_line(query)[:MAX_LOOKUP_CHARS] for query in queries) if q]
     await set_run_phase(deps, run_id, "retrieving")
-    vector: list[float] | None = None
-    try:
-        vector = await deps.embeddings.embed_query(query, run_id=run_id)
-    except EmbeddingError:
-        logger.warning("retrieval_uses_full_text_only", run_id=str(run_id))
-        retriever = FtsRetriever()
-    async with deps.pool.connection() as conn, conn.transaction():
-        await conn.execute("SET TRANSACTION READ ONLY")
-        chunks = await retriever.retrieve(conn, query, k, vector)
-
-    items: list[EvidenceItem] = []
-    if chunks:
+    k = max(1, min(MAX_PASSAGES_PER_LOOKUP, limit // max(1, len(queries))))
+    vectors = await asyncio.gather(*(_embed(deps, query, run_id) for query in queries))
+    found: list[list[str]] = []
+    for call_no, (query, vector) in enumerate(zip(queries, vectors, strict=True), calls_before + 1):
+        retriever = deps.retriever_detailed if mode == "detailed" else deps.retriever_fast
+        if vector is None:
+            retriever = FtsRetriever()
+        async with deps.pool.connection() as conn, conn.transaction():
+            await conn.execute("SET TRANSACTION READ ONLY")
+            chunks = await retriever.retrieve(conn, query, k, vector)
         async with deps.pool.connection() as conn, conn.transaction():
             items = await EvidenceSnapshotter().snapshot(
                 conn, run_id=run_id, chunks=chunks, query=query
             )
-
-    await emit_run_event(
-        deps,
-        run_id,
-        event_key=f"retrieve:{call_no}",
-        event_type="retrieval.completed",
-        visibility="detail",
-        phase="retrieving",
-        headline=None,
-        payload={
-            "query": query,
-            "k": k,
-            "returned": len(items),
-            "labels": [item.label for item in items],
-        },
-    )
-    return items
+        labels = [item.label for item in items]
+        found.append(labels)
+        await emit_run_event(
+            deps,
+            run_id,
+            event_key=f"retrieve:{call_no}",
+            event_type="retrieval.completed",
+            visibility="detail",
+            phase="retrieving",
+            headline=None,
+            payload={"query": query, "k": k, "returned": len(labels), "labels": labels},
+        )
+    # The best passage of every query first, then the second best, and so on.
+    by_rank = [label for rank in zip_longest(*found) for label in rank if label]
+    return list(dict.fromkeys(by_rank))[:limit]
 
 
-async def load_evidence(deps: AgentDeps, *, run_id: uuid.UUID, limit: int) -> list[EvidenceItem]:
+async def load_evidence(
+    deps: AgentDeps, run_id: uuid.UUID, labels: Sequence[str] | None = None
+) -> list[EvidenceItem]:
+    """The passages with these labels in reading order, or all passages of the run."""
     async with deps.pool.connection() as conn:
-        items = await load_run_evidence(conn, run_id=run_id, limit=limit)
+        items = await load_run_evidence(conn, run_id=run_id, labels=labels)
         await conn.commit()
     return items
 
 
 async def load_evidence_by_label(deps: AgentDeps, run_id: uuid.UUID) -> dict[str, EvidenceItem]:
-    items = await load_evidence(deps, run_id=run_id, limit=MAX_RUN_EVIDENCE)
-    return {item.label: item for item in items}
+    return {item.label: item for item in await load_evidence(deps, run_id)}

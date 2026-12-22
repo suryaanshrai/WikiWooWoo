@@ -49,13 +49,13 @@ async def test_recorded_cases_replay_offline_from_plan_to_report(
             str(plan_path),
         ]
     )
-    assert plan["case_count"] == 10
-    assert plan["job_count"] == 20
+    assert plan["case_count"] == 11
+    assert plan["job_count"] == 22
     assert plan["estimated_cost_usd"] == 0.0
 
     det = await run_plan(plan_path, db_url=test_db_url)
     assert det["errors"] == []
-    assert det["total_runs"] == 20
+    assert det["total_runs"] == 22
     assert det["total_cost_usd"] == 0.0
 
     for job in plan["jobs"]:
@@ -86,10 +86,9 @@ async def test_recorded_cases_replay_offline_from_plan_to_report(
     assert runs_by_key[("fetchfail-001", "fast")]["status"] == "completed_with_gaps"
 
     batches = build_judge_batches(plan_path, batch_size=5)
-    assert len(batches) == 4
+    assert sum(len(read_json(path)["bundles"]) for path in batches) == 22
     for idx, batch_path in enumerate(batches, start=1):
         b_data = json.loads(batch_path.read_text("utf-8"))
-        assert len(b_data["bundles"]) == 5
         replies = []
         for b in b_data["bundles"]:
             assert not (FORBIDDEN_BLIND_KEYS & set(b.keys()))

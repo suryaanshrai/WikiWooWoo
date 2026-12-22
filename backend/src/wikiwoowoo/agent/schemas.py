@@ -43,6 +43,7 @@ class AnalyzeInitialOutput(StrictLLMOutput):
     subject_term: str
     candidate_titles: list[str]
     first_query: str
+    parts: list[str]
     out_of_scope: bool
     out_of_scope_reason: str
 
@@ -72,7 +73,7 @@ class PickArticlesOutput(StrictLLMOutput):
 
 
 class SubQuestionDraft(StrictLLMOutput):
-    """One decomposed sub-question (max 3 per run)."""
+    """One short, self-contained sub-question."""
 
     sq_id: str
     text: str
@@ -80,7 +81,7 @@ class SubQuestionDraft(StrictLLMOutput):
 
 
 class DecomposeOutput(StrictLLMOutput):
-    """Detailed-mode decomposition output (1..3 non-overlapping sub-questions)."""
+    """Detailed-mode decomposition into non-overlapping sub-questions."""
 
     sub_questions: list[SubQuestionDraft]
 
@@ -95,13 +96,10 @@ class CoverageItem(StrictLLMOutput):
 class DecideActionOutput(StrictLLMOutput):
     """Structured controller action emitted by detailed-mode ``decide``."""
 
-    action: Literal["search", "fetch", "retrieve", "finish"]
-    unit_id: str
+    coverage: list[CoverageItem]
+    action: Literal["search", "fetch", "finish"]
     query: str
     page_ids: list[int]
-    k: int
-    coverage: list[CoverageItem]
-    note: str
     reason: str
 
 

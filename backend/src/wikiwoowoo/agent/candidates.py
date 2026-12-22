@@ -59,6 +59,12 @@ def fetch_sends(state: ResearchState) -> list[Send]:
     ]
 
 
+def read_something(state: ResearchState) -> bool:
+    """Whether the fetches that ``next_action`` asked for brought at least one article."""
+    latest = state["article_outcomes"][-len(fetch_sends(state)) :]
+    return any(outcome["status"] in ("added", "reused") for outcome in latest)
+
+
 def new_candidates(
     existing: Sequence[Mapping[str, Any]],
     new_items: Sequence[Mapping[str, Any]],

@@ -1,0 +1,64 @@
+{
+  "case_id": "longtext-001",
+  "mode": "detailed",
+  "stage": "decompose",
+  "call_key": "decompose",
+  "parsed": {
+    "sub_questions": [
+      {
+        "sq_id": "sq1",
+        "text": "When and from where was Apollo 11 launched, and who was on board?",
+        "queries": [
+          "Apollo 11 Hubble Space Telescope"
+        ]
+      },
+      {
+        "sq_id": "sq2",
+        "text": "What was the Apollo 11 lunar module called and where did it land?",
+        "queries": [
+          "Apollo 11 Hubble Space Telescope"
+        ]
+      },
+      {
+        "sq_id": "sq3",
+        "text": "Which Apollo 11 astronauts walked on the Moon and what did they collect?",
+        "queries": [
+          "Apollo 11 Hubble Space Telescope"
+        ]
+      },
+      {
+        "sq_id": "sq4",
+        "text": "Which Space Shuttle carried the Hubble Space Telescope into orbit?",
+        "queries": [
+          "Apollo 11 Hubble Space Telescope"
+        ]
+      },
+      {
+        "sq_id": "sq5",
+        "text": "What was wrong with the Hubble mirror and when was it corrected?",
+        "queries": [
+          "Apollo 11 Hubble Space Telescope"
+        ]
+      },
+      {
+        "sq_id": "sq6",
+        "text": "Is the Hubble Space Telescope still operating?",
+        "queries": [
+          "Apollo 11 Hubble Space Telescope"
+        ]
+      }
+    ]
+  },
+  "model_spec": "scripted:smoke-v1",
+  "provider": "scripted",
+  "model_name": "smoke-v1",
+  "fallback_from": null,
+  "tokens": {
+    "input_tokens": 40,
+    "output_tokens": 25
+  },
+  "cost_usd": "0.000100",
+  "pricing_version": "smoke-v1",
+  "latency_ms": 2,
+  "attempts": 1
+}

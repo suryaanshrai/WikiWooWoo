@@ -4,8 +4,6 @@
   "result": {
     "query": "Mount Everest height 8848.86 first ascent 1953",
     "route": "action",
-    "total_hits": 1,
-    "suggestion": null,
     "candidates": [
       {
         "rank": 1,

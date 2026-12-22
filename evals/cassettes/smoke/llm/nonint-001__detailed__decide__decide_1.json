@@ -4,18 +4,15 @@
   "stage": "decide",
   "call_key": "decide:1",
   "parsed": {
-    "action": "finish",
-    "unit_id": "sq1",
-    "query": "",
-    "page_ids": [],
-    "k": 0,
     "coverage": [
       {
         "sq_id": "sq1",
         "status": "covered"
       }
     ],
-    "note": "Ready to write.",
+    "action": "finish",
+    "query": "",
+    "page_ids": [],
     "reason": "Sufficient evidence collected or none available."
   },
   "model_spec": "scripted:smoke-v1",

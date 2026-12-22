@@ -1,0 +1,28 @@
+{
+  "kind": "fetch",
+  "article": {
+    "page_id": 1112,
+    "title": "Hubble Space Telescope",
+    "canonical_url": "https://en.wikipedia.org/wiki/Hubble_Space_Telescope",
+    "rev_id": 9001112,
+    "extraction_source": "parsoid",
+    "extractor_version": "smoke-v1",
+    "content_sha256": "56ed4f5a154f2e70d60a35757b67779d1643158af6e1cb67799c2c062e226415",
+    "sections": [
+      {
+        "section_id": 1,
+        "path": [
+          "Hubble Space Telescope",
+          "History"
+        ],
+        "level": 2,
+        "anchor": "History",
+        "anchor_verified": true,
+        "text": "The Hubble Space Telescope was launched in April 1990 by the Space Shuttle Discovery. Its main mirror had been ground incorrectly, which blurred the images. A servicing mission corrected the optics in December 1993. The telescope remains in operation alongside the James Webb Space Telescope, which was launched in 2021."
+      }
+    ],
+    "hatnotes": [],
+    "truncated": false
+  },
+  "raw_html": "<html></html>"
+}

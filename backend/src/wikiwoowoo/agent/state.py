@@ -7,18 +7,7 @@ from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from langgraph.managed import RemainingSteps
 
-FLOW_VERSION = 2
-
-
-def merge_unique_str(left: list[str], right: list[str]) -> list[str]:
-    """Join two lists without repeating a label, keeping the order."""
-    seen = set(left)
-    out = list(left)
-    for item in right:
-        if item not in seen:
-            seen.add(item)
-            out.append(item)
-    return out
+FLOW_VERSION = 3
 
 
 class ResearchState(TypedDict):
@@ -53,6 +42,7 @@ class ResearchState(TypedDict):
     next_action: NotRequired[dict[str, Any] | None]
     research_turns: NotRequired[int]
     retrieve_calls: NotRequired[int]
+    evidence_labels: list[str]  # the passages that the next model call reads
 
     # Copies for the prompts; the real budget is in the budget_ledger table
     searches_used: NotRequired[int]
@@ -65,7 +55,7 @@ class ResearchState(TypedDict):
     # Reducers merge what the parallel fetch branches return
     candidates: Annotated[list[dict[str, Any]], operator.add]
     article_outcomes: Annotated[list[dict[str, Any]], operator.add]
-    evidence_labels: Annotated[list[str], merge_unique_str]
+    searched_queries: NotRequired[list[str]]
     search_log: NotRequired[Annotated[list[str], operator.add]]
 
     # Writing, validation and judge

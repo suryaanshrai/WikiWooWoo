@@ -14,8 +14,7 @@
       "description": "Topics referred to by the same term",
       "overview": "Topics referred to by the same term",
       "is_disambiguation": true,
-      "missing": false,
-      "redirected_from": null
+      "missing": false
     },
     {
       "requested_title": "Apple Inc.",
@@ -27,8 +26,7 @@
       "description": "American technology company",
       "overview": "American technology company",
       "is_disambiguation": false,
-      "missing": false,
-      "redirected_from": null
+      "missing": false
     },
     {
       "requested_title": "Apple",
@@ -40,8 +38,7 @@
       "description": "Edible fruit",
       "overview": "Edible fruit",
       "is_disambiguation": false,
-      "missing": false,
-      "redirected_from": null
+      "missing": false
     }
   ]
 }

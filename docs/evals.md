@@ -7,7 +7,7 @@ plan.py  ->  run.py  ->  judge_batches.py  ->  judges  ->  report.py
  cases       answers      small files          scores      report.md
 ```
 
-- `evals/cases/cases.yaml` holds 54 questions with the expected behaviour: plain facts, comparisons, ambiguous questions, made-up people, wrong assumptions, instructions hidden in articles, failing pages.
+- `evals/cases/cases.yaml` holds 55 questions with the expected behaviour: plain facts, comparisons, ambiguous questions, made-up people, wrong assumptions, instructions hidden in articles, failing pages, a long pasted text to fact check.
 - `run.py` empties its database first, so it accepts only databases with `eval` or `test` in the name.
 - Judges are Claude Code subagents. They see the question, the answer and the cited passages, but not which model wrote the answer. The prompt is `evals/rubric.md`.
 - Reports go to `evals/reports/` (not committed).
@@ -23,7 +23,7 @@ uv run --project backend python evals/run.py --plan plan.json
 uv run --project backend python evals/report.py --plan plan.json
 ```
 
-`--smoke` replays recorded searches and model answers for 10 cases, so it costs nothing and gives the same result every time. It checks the pipeline, not the models. `--live` uses Wikipedia and the configured models; `plan.py` prints the estimated cost first, and `--max-cost` stops the run at a limit.
+`--smoke` replays recorded searches and model answers for 11 cases, so it costs nothing and gives the same result every time. It checks the pipeline, not the models. `--live` uses Wikipedia and the configured models; `plan.py` prints the estimated cost first, and `--max-cost` stops the run at a limit.
 
 ## Metrics
 

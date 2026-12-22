@@ -1,0 +1,28 @@
+{
+  "kind": "fetch",
+  "article": {
+    "page_id": 1111,
+    "title": "Apollo 11",
+    "canonical_url": "https://en.wikipedia.org/wiki/Apollo_11",
+    "rev_id": 9001111,
+    "extraction_source": "parsoid",
+    "extractor_version": "smoke-v1",
+    "content_sha256": "bce333f119927e938beca5a1510e5375ae31b4a21580b8dd40ce7064058afc39",
+    "sections": [
+      {
+        "section_id": 1,
+        "path": [
+          "Apollo 11",
+          "History"
+        ],
+        "level": 2,
+        "anchor": "History",
+        "anchor_verified": true,
+        "text": "Apollo 11 launched from Kennedy Space Center on 16 July 1969 with Neil Armstrong, Buzz Aldrin and Michael Collins. The lunar module Eagle landed in the Sea of Tranquility on 20 July 1969. Armstrong and Aldrin walked on the surface while Collins stayed in lunar orbit in the command module Columbia. They returned 21.5 kilograms of lunar material and splashed down in the Pacific Ocean on 24 July 1969."
+      }
+    ],
+    "hatnotes": [],
+    "truncated": false
+  },
+  "raw_html": "<html></html>"
+}

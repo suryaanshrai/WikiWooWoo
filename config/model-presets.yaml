@@ -61,7 +61,7 @@ presets:
           - "google_genai:gemini-3.1-flash-lite"
       decompose:
         max_input_tokens: 3000
-        max_output_tokens: 600
+        max_output_tokens: 1200
         timeout_seconds: 20
         prompt_cache: false
         chain:
@@ -78,7 +78,7 @@ presets:
           - "openai:gpt-6-luna"
           - "google_genai:gemini-3.1-flash-lite"
       write:
-        max_input_tokens: 16000
+        max_input_tokens: 18000
         max_output_tokens: 8000
         timeout_seconds: 90
         prompt_cache: true
@@ -87,7 +87,7 @@ presets:
           - "openai:gpt-6.2-sol"
           - "google_genai:gemini-4-hydrogen"
       judge:
-        max_input_tokens: 9000
+        max_input_tokens: 14000
         max_output_tokens: 4000
         timeout_seconds: 30
         prompt_cache: false

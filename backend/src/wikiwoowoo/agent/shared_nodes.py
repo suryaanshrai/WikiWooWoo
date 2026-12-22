@@ -23,6 +23,7 @@ from wikiwoowoo.agent.ambiguity import (
 from wikiwoowoo.agent.deps import AgentDeps
 from wikiwoowoo.agent.evidence import load_evidence, load_evidence_by_label
 from wikiwoowoo.agent.fetch_tool import fetch_article
+from wikiwoowoo.agent.plan import MAX_LOOKUP_CHARS, announce_parts, make_parts
 from wikiwoowoo.agent.progress import emit_run_event, read_budget, set_run_phase
 from wikiwoowoo.agent.prompts import (
     build_analyze_messages,
@@ -56,9 +57,6 @@ from wikiwoowoo.llm.gateway import GatewayResult
 
 logger = get_logger(__name__)
 
-FAST_EVIDENCE_LIMIT = 16
-FAST_EXTRA_EVIDENCE = 8  # for the part that the first draft could not answer
-DETAILED_EVIDENCE_LIMIT = 20
 # Keeps the answer JSON well below the write stage's max_output_tokens.
 FAST_MAX_CLAIMS = 12
 DETAILED_MAX_CLAIMS = 25
@@ -162,8 +160,6 @@ def _cited_articles(citations: Sequence[Mapping[str, Any]]) -> list[dict[str, An
 
 
 def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> dict[str, Any]:
-    evidence_limit = FAST_EVIDENCE_LIMIT if mode == "fast" else DETAILED_EVIDENCE_LIMIT
-
     async def intake(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
         await set_run_phase(deps, run_id, "analyzing")
@@ -222,6 +218,8 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
     async def analyze(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
         await set_run_phase(deps, run_id, "analyzing")
+        # Detailed mode has its own step for this.
+        split = mode == "fast" and len(state["question"]) > MAX_LOOKUP_CHARS
         try:
             init_res = await call_model(
                 deps,
@@ -232,6 +230,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
                     question=state["question"],
                     interactive=state["interactive"],
                     mode=mode,
+                    split=split,
                 ),
                 call_key="analyze:init",
             )
@@ -268,6 +267,13 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
                 payload={"question_type": parsed.question_type, "out_of_scope": True},
             )
             return updates
+
+        if split:
+            first_query = str(updates["first_query"])
+            updates["sub_questions"] = make_parts(
+                [(part, []) for part in parsed.parts] or [(first_query, [])], fallback=first_query
+            )
+            await announce_parts(deps, run_id, updates["sub_questions"], phase="analyzing")
 
         suspected = parsed.ambiguity_suspected or parsed.question_type == "ambiguous_candidate"
         if state.get("clarification_answer"):
@@ -362,10 +368,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
     async def write(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
         await set_run_phase(deps, run_id, "writing")
-        limit = evidence_limit
-        if mode == "fast" and state.get("revision_round"):
-            limit += FAST_EXTRA_EVIDENCE
-        evidence = await load_evidence(deps, run_id=run_id, limit=limit)
+        evidence = await load_evidence(deps, run_id, state["evidence_labels"])
         retries = int(state.get("writer_retries") or 0)
         attempt = _attempt_key(state)
         prev_report = state.get("validation_report") or {}

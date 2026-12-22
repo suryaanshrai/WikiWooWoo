@@ -8,16 +8,21 @@ from typing import Any
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
-from wikiwoowoo.agent.candidates import fetch_action, fetch_sends, new_candidates, unread
+from wikiwoowoo.agent.candidates import (
+    fetch_action,
+    fetch_sends,
+    new_candidates,
+    read_something,
+    unread,
+)
 from wikiwoowoo.agent.deps import AgentDeps
-from wikiwoowoo.agent.evidence import load_evidence_by_label, retrieve_passages
+from wikiwoowoo.agent.evidence import load_evidence_by_label, look_up
+from wikiwoowoo.agent.plan import MAX_LOOKUP_CHARS
 from wikiwoowoo.agent.progress import set_run_phase
 from wikiwoowoo.agent.prompts import build_judge_messages, build_pick_articles_messages
 from wikiwoowoo.agent.schemas import JudgeVerdict, PickArticlesOutput
 from wikiwoowoo.agent.search_tools import search_wikipedia
 from wikiwoowoo.agent.shared_nodes import (
-    FAST_EVIDENCE_LIMIT,
-    FAST_EXTRA_EVIDENCE,
     LLM_RETRY_POLICY,
     call_model,
     make_shared_nodes,
@@ -43,6 +48,8 @@ logger = get_logger(__name__)
 
 # One of the three fetches stays free for the extra round, unless three subjects are compared.
 FIRST_ROUND_READS = 2
+FAST_EVIDENCE_LIMIT = 16
+FAST_EXTRA_EVIDENCE = 8  # for the part that the first draft could not answer
 
 
 def _missing_parts(state: ResearchState) -> list[str]:
@@ -54,7 +61,7 @@ def _missing_parts(state: ResearchState) -> list[str]:
         if g["kind"] in ("no_evidence", "fetch_failed")
     ]
     if not missing and not state.get("evidence_labels"):
-        return [state["question"]]
+        return [part["text"] for part in state.get("sub_questions") or []] or [state["question"]]
     return missing
 
 
@@ -142,29 +149,34 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         return {"next_action": fetch_action(picked, eligible)}
 
     async def retrieve(state: ResearchState) -> dict[str, Any]:
-        run_id = uuid.UUID(state["run_id"])
-        # Each compared subject or meaning also gets its own passages, so none is crowded out.
-        pinned = set(state.get("pinned_page_ids") or [])
-        titles = {
-            str(c["title"]) for c in state.get("candidates") or [] if c.get("page_id") in pinned
-        }
-        extra = sorted(titles)[:3] if len(titles) >= 2 else []
-        per_title = 4 if len(extra) == 2 else 3
-        queries = [
-            (retrieval_query(state), min(12, FAST_EVIDENCE_LIMIT - per_title * len(extra))),
-            *((title, per_title) for title in extra),
-        ]
+        labels = list(state["evidence_labels"])
+        calls_before = int(state.get("retrieve_calls") or 0)
+        limit = FAST_EVIDENCE_LIMIT
         if state.get("revision_round"):
-            queries = [(" ".join(_missing_parts(state)), FAST_EXTRA_EVIDENCE)]
-        call_no = int(state.get("retrieve_calls") or 0)
-        labels: list[str] = []
-        for query, k in queries:
-            call_no += 1
-            items = await retrieve_passages(
-                deps, run_id=run_id, query=query, mode="fast", k=k, call_no=call_no
-            )
-            labels.extend(i.label for i in items)
-        return {"evidence_labels": labels, "retrieve_calls": call_no}
+            queries, limit = _missing_parts(state)[:4], FAST_EXTRA_EVIDENCE
+        elif state.get("sub_questions"):
+            queries = [part["text"] for part in state["sub_questions"]]
+        elif len(state["question"]) > MAX_LOOKUP_CHARS:
+            queries = [str(state["first_query"])]
+        else:
+            # Each compared subject or meaning also gets its own passages, so none is crowded out.
+            pinned = set(state.get("pinned_page_ids") or [])
+            titles = {
+                str(c["title"]) for c in state.get("candidates") or [] if c.get("page_id") in pinned
+            }
+            queries = [retrieval_query(state), *(sorted(titles)[:3] if len(titles) >= 2 else [])]
+        found = await look_up(
+            deps,
+            run_id=uuid.UUID(state["run_id"]),
+            queries=queries,
+            limit=limit,
+            mode="fast",
+            calls_before=calls_before,
+        )
+        return {
+            "evidence_labels": list(dict.fromkeys(labels + found)),
+            "retrieve_calls": calls_before + len(queries),
+        }
 
     async def light_judge(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
@@ -229,9 +241,7 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
     def route_after_collect(state: ResearchState) -> str:
         if not state.get("revision_round"):
             return "retrieve"
-        read_now = state["article_outcomes"][-len(fetch_sends(state)) :]
-        found_more = any(o["status"] in ("added", "reused") for o in read_now)
-        return "retrieve" if found_more else finish()
+        return "retrieve" if read_something(state) else finish()
 
     def route_after_draft(state: ResearchState) -> str:
         return "search" if _needs_another_article(state) else finish()
