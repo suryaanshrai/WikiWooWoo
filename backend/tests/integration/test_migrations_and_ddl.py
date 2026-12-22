@@ -1,4 +1,4 @@
-"""Integration tests for Alembic DDL, Phase 0 tables, halfvec(1536), and migrate idempotency."""
+"""The database schema and the operator commands on it."""
 
 from __future__ import annotations
 
@@ -78,19 +78,15 @@ def test_migrate_is_idempotent_via_cli_and_python(test_db_url: str) -> None:
 
 
 @pytest.mark.integration
-def test_ddl_schema_phase0_halfvec_and_seeds(
+def test_schema_has_all_tables_vector_indexes_and_seed_rows(
     db_conn: psycopg.Connection[dict[str, object]],
 ) -> None:
-    rows = db_conn.execute(
-        "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
-    ).fetchall()
+    rows = db_conn.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'").fetchall()
     actual_tables = {str(r["tablename"]) for r in rows}
     missing = EXPECTED_V1_TABLES - actual_tables
     assert not missing, f"Missing expected tables: {missing}"
-    # Phase 0 requirement: omit legacy research_maps in v1
     assert "research_maps" not in actual_tables
 
-    # Verify halfvec(1536) and HNSW halfvec_cosine_ops
     col = db_conn.execute(
         """
         SELECT format_type(a.atttypid, a.atttypmod) AS col_type
@@ -109,7 +105,6 @@ def test_ddl_schema_phase0_halfvec_and_seeds(
     assert "hnsw" in str(idx["indexdef"]).lower()
     assert "halfvec_cosine_ops" in str(idx["indexdef"]).lower()
 
-    # Verify seeded operational rows
     limiter = db_conn.execute("SELECT * FROM wiki_limiter WHERE id = 1").fetchone()
     assert limiter is not None
     assert float(str(limiter["refill_per_sec"])) == 2.5
@@ -126,7 +121,7 @@ def test_ddl_schema_phase0_halfvec_and_seeds(
 
 
 @pytest.mark.integration
-def test_invariant_i2_terminal_run_absorbing_trigger(
+def test_a_finished_run_cannot_change_its_status(
     db_conn: psycopg.Connection[dict[str, object]],
 ) -> None:
     user_id = new_uuid7()
@@ -175,7 +170,6 @@ async def test_database_pools_and_halfvec_roundtrip(test_db_url: str) -> None:
     )
     await pools.open()
     try:
-        assert await pools.ping() is True
         async with pools.app_pool.connection() as conn:
             cur = await conn.execute("SELECT %s::halfvec(3) AS v", ([0.1, 0.2, 0.3],))
             row = await cur.fetchone()
@@ -187,7 +181,7 @@ async def test_database_pools_and_halfvec_roundtrip(test_db_url: str) -> None:
 
 
 @pytest.mark.integration
-def test_operator_cli_c6_commands_and_audit(
+def test_operator_commands_work_and_are_audited(
     test_db_url: str,
     db_conn: psycopg.Connection[dict[str, object]],
 ) -> None:
@@ -208,14 +202,10 @@ def test_operator_cli_c6_commands_and_audit(
     inv = runner.invoke(app, ["invites", "create", "--uses", "5", "--db-url", test_db_url])
     assert inv.exit_code == 0
     assert "wki_" in inv.output
+    assert runner.invoke(app, ["outbox", "stats", "--db-url", test_db_url]).exit_code == 0
+    assert runner.invoke(app, ["spend-cap", "status", "--db-url", test_db_url]).exit_code == 0
     assert (
-        runner.invoke(app, ["outbox", "stats", "--db-url", test_db_url]).exit_code == 0
-    )
-    assert (
-        runner.invoke(app, ["spend-cap", "status", "--db-url", test_db_url]).exit_code == 0
-    )
-    assert (
-        runner.invoke(app, ["audit", "note", "M0 verification", "--db-url", test_db_url]).exit_code
+        runner.invoke(app, ["audit", "note", "checked", "--db-url", test_db_url]).exit_code
         == 0
     )
 

@@ -1,4 +1,4 @@
-"""Single collection EmbeddingClient (D-09, D-62, embeddings-benchmark-plan.md)."""
+"""Turns texts into vectors with the one embedding model of the collection."""
 
 from __future__ import annotations
 
@@ -16,20 +16,16 @@ DEFAULT_EMBEDDING_MODEL = "openai:text-embedding-3-small"
 DEFAULT_EMBEDDING_DIMENSIONS = 1536
 GEMINI_FULL_DIMENSIONS = 3072
 MAX_BATCH_SIZE = 100
-DEFAULT_TIMEOUT_SECONDS = 30.0
-DEFAULT_MAX_RETRIES = 2
+TIMEOUT_SECONDS = 30.0
+MAX_RETRIES = 2
 
 
 class EmbeddingError(RuntimeError):
-    """Raised when embedding generation fails (no provider fallback per D-62)."""
-
-    def __init__(self, message: str, *, reason: str = "embedding_unavailable") -> None:
-        super().__init__(message)
-        self.reason = reason
+    """There is no fallback: vectors of another model cannot be compared with ours."""
 
 
 class EmbeddingBackend(Protocol):
-    """Minimal protocol matching LangChain embedding clients (or test fakes)."""
+    """What we use of LangChain's embedding clients."""
 
     async def aembed_documents(
         self, texts: list[str], *args: Any, **kwargs: Any
@@ -42,7 +38,6 @@ UsageRecorder = Callable[..., Awaitable[None]]
 
 
 def parse_embedding_model_id(model_id: str) -> tuple[Literal["openai", "google"], str]:
-    """Parse ``provider:model`` string into ``(provider, model_name)``."""
     raw = model_id.strip()
     if ":" in raw:
         prov, name = raw.split(":", 1)
@@ -59,7 +54,7 @@ def parse_embedding_model_id(model_id: str) -> tuple[Literal["openai", "google"]
 
 
 def l2_normalize(vector: Sequence[float]) -> list[float]:
-    """L2-normalize an embedding vector (required for truncated Gemini MRL dims)."""
+    """Scale a vector to length 1; Gemini does not do it for shortened vectors."""
     norm_sq = sum(float(x) * float(x) for x in vector)
     if norm_sq <= 0.0:
         raise ValueError("Cannot L2-normalize a zero-norm embedding vector")
@@ -73,8 +68,6 @@ def _build_default_backend(
     model_name: str,
     dimensions: int,
     api_key: str | None,
-    timeout_seconds: float,
-    max_retries: int,
 ) -> EmbeddingBackend:
     if provider == "openai":
         from langchain_openai import OpenAIEmbeddings
@@ -83,8 +76,8 @@ def _build_default_backend(
         kwargs: dict[str, Any] = {
             "model": model_name,
             "dimensions": dimensions,
-            "timeout": timeout_seconds,
-            "max_retries": max_retries,
+            "timeout": TIMEOUT_SECONDS,
+            "max_retries": MAX_RETRIES,
         }
         if api_key:
             kwargs["api_key"] = SecretStr(api_key)
@@ -96,8 +89,8 @@ def _build_default_backend(
     g_kwargs: dict[str, Any] = {
         "model": model_name,
         "output_dimensionality": dimensions,
-        "request_timeout": timeout_seconds,
-        "max_retries": max_retries,
+        "request_timeout": TIMEOUT_SECONDS,
+        "max_retries": MAX_RETRIES,
     }
     if api_key:
         g_kwargs["google_api_key"] = SecretStr(api_key)
@@ -106,8 +99,6 @@ def _build_default_backend(
 
 
 class EmbeddingClient:
-    """Batched embedding wrapper enforcing D-62 (no fallback, Gemini L2 renorm)."""
-
     def __init__(
         self,
         *,
@@ -115,9 +106,6 @@ class EmbeddingClient:
         dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS,
         api_key: str | None = None,
         backend: EmbeddingBackend | None = None,
-        batch_size: int = MAX_BATCH_SIZE,
-        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
-        max_retries: int = DEFAULT_MAX_RETRIES,
         usage_recorder: UsageRecorder | None = None,
     ) -> None:
         provider, model_name = parse_embedding_model_id(model_id)
@@ -125,9 +113,6 @@ class EmbeddingClient:
         self._provider = provider
         self._model_name = model_name
         self._dimensions = dimensions
-        self._batch_size = max(1, min(MAX_BATCH_SIZE, batch_size))
-        self._timeout_seconds = timeout_seconds
-        self._max_retries = max_retries
         self._usage_recorder = usage_recorder
         self._backend: EmbeddingBackend = (
             backend
@@ -137,8 +122,6 @@ class EmbeddingClient:
                 model_name=model_name,
                 dimensions=dimensions,
                 api_key=api_key,
-                timeout_seconds=timeout_seconds,
-                max_retries=max_retries,
             )
         )
 
@@ -179,7 +162,6 @@ class EmbeddingClient:
         titles: Sequence[str] | None = None,
         run_id: UUID | None = None,
     ) -> list[list[float]]:
-        """Embed document texts in batches of <= 100 (no provider fallback)."""
         if not texts:
             return []
 
@@ -187,14 +169,14 @@ class EmbeddingClient:
         start = time.monotonic()
 
         try:
-            for offset in range(0, len(texts), self._batch_size):
-                batch = list(texts[offset : offset + self._batch_size])
+            for offset in range(0, len(texts), MAX_BATCH_SIZE):
+                batch = list(texts[offset : offset + MAX_BATCH_SIZE])
                 kwargs: dict[str, Any] = {}
                 if self._provider == "google":
                     kwargs["task_type"] = "RETRIEVAL_DOCUMENT"
                     kwargs["output_dimensionality"] = self._dimensions
                     if titles is not None:
-                        kwargs["titles"] = list(titles[offset : offset + self._batch_size])
+                        kwargs["titles"] = list(titles[offset : offset + MAX_BATCH_SIZE])
                 vecs = await self._backend.aembed_documents(batch, **kwargs)
                 if len(vecs) != len(batch):
                     raise EmbeddingError(
@@ -233,7 +215,6 @@ class EmbeddingClient:
         *,
         run_id: UUID | None = None,
     ) -> list[float]:
-        """Embed a single retrieval query (passes ``RETRIEVAL_QUERY`` on Gemini)."""
         start = time.monotonic()
         try:
             kwargs: dict[str, Any] = {}

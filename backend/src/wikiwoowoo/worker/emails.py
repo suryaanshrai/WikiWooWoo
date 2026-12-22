@@ -1,4 +1,4 @@
-"""Outbound email dispatcher with 5-attempt D-78 backoff and direct alert bypass (REL-3/4)."""
+"""Sends the queued emails and tries failed ones again."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from wikiwoowoo.db.repos.notifications import render_operator_alert_email
 
 logger = structlog.get_logger(__name__)
 
-# Attempt 1 is immediate; retries after failures 1..4 wait 1m, 5m, 30m, 6h (D-78).
+# Waiting time after each failed attempt; the fifth failure is final.
 MAX_EMAIL_ATTEMPTS = 5
 RETRY_BACKOFF: tuple[timedelta, ...] = (
     timedelta(minutes=1),
@@ -42,7 +42,7 @@ SendEmailFn = Callable[..., Awaitable[None]]
 
 
 def _is_permanent_smtp_error(exc: Exception) -> bool:
-    """Return True for hard SMTP 5xx permanent rejections (no retry)."""
+    """Whether the mail server refused this mail for good."""
     if isinstance(exc, aiosmtplib.SMTPAuthenticationError):
         return False  # our login is wrong, not the mail: an operator can still fix it
     if isinstance(exc, aiosmtplib.SMTPRecipientsRefused):
@@ -87,7 +87,6 @@ async def default_send_smtp(
     body_text: str,
     body_html: str | None = None,
 ) -> None:
-    """Send an email via ``aiosmtplib`` respecting TLS mode and timeouts."""
     msg = _build_email_message(
         settings,
         email_id=email_id,
@@ -118,7 +117,6 @@ async def default_send_smtp(
 
 
 def compute_retry_delay(attempt_number: int) -> timedelta:
-    """Return backoff wait after ``attempt_number`` failed (1-indexed: 1..4)."""
     idx = min(max(0, attempt_number - 1), len(RETRY_BACKOFF) - 1)
     return RETRY_BACKOFF[idx]
 
@@ -132,7 +130,7 @@ def _safe_error_text(exc: Exception) -> str:
 
 
 async def reclaim_stale_email_leases(conn: AsyncConnection[Any]) -> int:
-    """Move stale ``sending`` leases back to ``retry_wait`` or ``failed``."""
+    """Take back emails whose worker died while sending."""
     cur = await conn.execute(
         """
         UPDATE outbound_emails
@@ -164,9 +162,8 @@ async def claim_due_emails(
     *,
     worker_id: str,
     batch_size: int = 10,
-    lease_seconds: int = EMAIL_LEASE_SECONDS,
 ) -> list[dict[str, Any]]:
-    """Claim up to ``batch_size`` due emails ordered by priority (auth > alert > run)."""
+    """Claim emails to send: account mails first, then alerts, then run results."""
     cur = await conn.execute(
         """
         UPDATE outbound_emails
@@ -193,7 +190,7 @@ async def claim_due_emails(
         RETURNING id, user_id, kind, to_address, subject, body_text, body_html,
                   attempts, created_at
         """,
-        (worker_id, lease_seconds, batch_size),
+        (worker_id, EMAIL_LEASE_SECONDS, batch_size),
     )
     rows = await cur.fetchall()
     await conn.execute(
@@ -245,9 +242,7 @@ async def dispatch_email_batch(
         except Exception as exc:
             err_text = _safe_error_text(exc)
             permanent = _is_permanent_smtp_error(exc) or attempts >= MAX_EMAIL_ATTEMPTS
-            smtp_code = (
-                int(exc.code) if isinstance(exc, aiosmtplib.SMTPResponseException) else None
-            )
+            smtp_code = int(exc.code) if isinstance(exc, aiosmtplib.SMTPResponseException) else None
             logger.warning(
                 "email_send_failed",
                 email_id=str(email_id),
@@ -309,7 +304,7 @@ async def dispatch_email_batch(
             await conn.commit()
             continue
 
-        # Success: scrub auth secrets post-send (notifications.md §5.2).
+        # Mails with a verify or reset link must not stay readable in the database.
         scrubbed_body = (
             "[scrubbed]" if kind in ("verify_email", "password_reset") else str(row["body_text"])
         )
@@ -360,7 +355,6 @@ async def dispatch_email_batch(
 
 
 async def update_outbox_backlog_metrics(conn: AsyncConnection[Any]) -> dict[str, int]:
-    """Update D-79 C-5 ``wk_email_outbox_backlog{status}`` gauges."""
     cur = await conn.execute(
         "SELECT status, count(*)::int AS cnt FROM outbound_emails GROUP BY status"
     )
@@ -378,7 +372,7 @@ async def send_direct_operator_alert(
     details: dict[str, Any] | None = None,
     send_fn: SendEmailFn | None = None,
 ) -> dict[str, bool]:
-    """Bypass ``outbound_emails`` for ``EmailOutboxStalled`` / critical alerts."""
+    """Send an alert without the queue, for when the queue itself is stuck."""
     webhook_ok = False
     smtp_ok = False
 
@@ -418,8 +412,6 @@ async def send_direct_operator_alert(
 
 
 class EmailDispatcher:
-    """Periodic worker coroutine polling ``outbound_emails`` every 5 seconds."""
-
     def __init__(
         self,
         *,

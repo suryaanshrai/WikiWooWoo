@@ -1,4 +1,4 @@
-"""Worker run admission, lease heartbeat, cancellation, and 30s SIGTERM drain (M4)."""
+"""Takes runs from the queue and executes them."""
 
 from __future__ import annotations
 
@@ -16,15 +16,13 @@ import psycopg
 import structlog
 
 from wikiwoowoo.core.config import Settings
-from wikiwoowoo.db.repos import runs as runs_repo
+from wikiwoowoo.db.repos import run_endings, run_queue
 
 logger = structlog.get_logger(__name__)
 
 
 @dataclass(slots=True)
 class RunExecutionContext:
-    """Context handed to the pluggable ``RunExecutor`` (wired to LangGraph in M5)."""
-
     run_id: uuid.UUID
     worker_id: str
     run_row: dict[str, Any]
@@ -36,29 +34,12 @@ class RunExecutionContext:
 RunExecutor = Callable[[RunExecutionContext], Awaitable[None]]
 
 
-async def unimplemented_executor(ctx: RunExecutionContext) -> None:
-    """Placeholder executor used before M5 wires the LangGraph agent graphs."""
-    async with ctx.pool.connection() as conn:
-        await runs_repo.fail_run(
-            conn,
-            run_id=ctx.run_id,
-            end_reason="internal_error",
-            error_payload={
-                "code": "agent_not_configured",
-                "message": "Research agent runner is not wired in this build.",
-            },
-            worker_id=ctx.worker_id,
-            browser_ack_seconds=ctx.settings.BROWSER_ACK_SECONDS,
-        )
-        await conn.commit()
-
-
 def default_worker_id() -> str:
     return f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
 
 
 class RunWorker:
-    """Admits queued runs under advisory lock 7001 and executes them with lease heartbeats."""
+    """Renews the lease of each run it executes, so other workers leave it alone."""
 
     def __init__(
         self,
@@ -66,17 +47,16 @@ class RunWorker:
         pool: Any,
         db_url: str,
         settings: Settings,
-        executor: RunExecutor | None = None,
+        executor: RunExecutor,
         worker_id: str | None = None,
         poll_interval_seconds: float = 2.0,
         heartbeat_interval_seconds: float | None = None,
         heartbeat_file: Path | None = Path("/tmp/heartbeat"),  # noqa: S108
-        drain_timeout_seconds: float = 30.0,
     ) -> None:
         self._pool = pool
         self._db_url = db_url
         self._settings = settings
-        self._executor: RunExecutor = executor or unimplemented_executor
+        self._executor = executor
         self.worker_id = worker_id or default_worker_id()
         self._poll_interval = poll_interval_seconds
         self._heartbeat_interval = (
@@ -85,7 +65,6 @@ class RunWorker:
             else float(settings.RUN_HEARTBEAT_SECONDS)
         )
         self._heartbeat_file = heartbeat_file
-        self._drain_timeout = drain_timeout_seconds
 
         self._active_tasks: dict[uuid.UUID, asyncio.Task[None]] = {}
         self._cancel_events: dict[uuid.UUID, asyncio.Event] = {}
@@ -110,12 +89,12 @@ class RunWorker:
         self._hb_task = asyncio.create_task(self._worker_heartbeat_loop(), name="wk-worker-hb")
 
     async def admit_once(self) -> uuid.UUID | None:
-        """Attempt to admit and launch a single eligible queued run."""
+        """Start the next queued run, if there is one and a slot is free."""
         if self._draining or len(self._active_tasks) >= self._settings.WORKER_MAX_RUNS:
             return None
 
         async with self._pool.connection() as conn:
-            run_row = await runs_repo.admit_next_run(
+            run_row = await run_queue.admit_next_run(
                 conn,
                 worker_id=self.worker_id,
                 global_max_active_runs=self._settings.GLOBAL_MAX_ACTIVE_RUNS,
@@ -150,9 +129,8 @@ class RunWorker:
         if task is not None and not task.done():
             task.cancel()
 
-    async def drain(self, timeout_seconds: float | None = None) -> int:
-        """Gracefully stop admitting, wait up to ``timeout_seconds``, and requeue survivors."""
-        timeout = self._drain_timeout if timeout_seconds is None else timeout_seconds
+    async def drain(self, timeout_seconds: float) -> int:
+        """Stop taking runs, wait for the open ones, and put the rest back in the queue."""
         self._draining = True
         self._stop_event.set()
         self._wake_event.set()
@@ -183,7 +161,7 @@ class RunWorker:
             return 0
 
         tasks = [t for _, t in running]
-        done, pending = await asyncio.wait(tasks, timeout=timeout)
+        done, pending = await asyncio.wait(tasks, timeout=timeout_seconds)
         _ = done
         if not pending:
             return 0
@@ -198,16 +176,13 @@ class RunWorker:
 
         async with self._pool.connection() as conn:
             for rid in pending_ids:
-                moved = await runs_repo.requeue_run_on_drain(
+                moved = await run_queue.requeue_run_on_drain(
                     conn, run_id=rid, worker_id=self.worker_id
                 )
                 if moved:
                     requeued += 1
             await conn.commit()
         return requeued
-
-    async def stop(self) -> int:
-        return await self.drain(self._drain_timeout)
 
     async def _execute_run(
         self,
@@ -232,7 +207,7 @@ class RunWorker:
             if run_row["mode"] == "fast"
             else self._settings.RUN_MAX_ACTIVE_SECONDS_DETAILED
         )
-        # REL-5: stop here, not only in the leader sweep, so the slot is free when we say so.
+        # Stop here, not only in the leader's sweep, so the slot is free when we say so.
         timer = asyncio.timeout(max(0.0, limit_s - int(run_row["active_ms"]) / 1000))
         try:
             async with timer:
@@ -240,7 +215,7 @@ class RunWorker:
         except asyncio.CancelledError:
             if cancel_event.is_set():
                 async with self._pool.connection() as conn:
-                    await runs_repo.finalize_run_cancelled(
+                    await run_endings.finalize_run_cancelled(
                         conn,
                         run_id=run_id,
                         end_reason="user_cancelled",
@@ -256,11 +231,11 @@ class RunWorker:
                     "run_execution_failed", run_id=str(run_id), error=type(exc).__name__
                 )
             async with self._pool.connection() as conn:
-                await runs_repo.fail_run(
+                await run_endings.fail_run(
                     conn,
                     run_id=run_id,
                     end_reason="timeout" if timed_out else "internal_error",
-                    error_payload=runs_repo.timeout_error(limit_s)
+                    error_payload=run_endings.timeout_error(limit_s)
                     if timed_out
                     else {
                         "code": "internal_error",
@@ -291,7 +266,7 @@ class RunWorker:
             asked_at = clock()
             try:
                 async with asyncio.timeout_at(lease_until), self._pool.connection() as conn:
-                    still_owned, cancel_requested = await runs_repo.renew_run_lease(
+                    still_owned, cancel_requested = await run_queue.renew_run_lease(
                         conn,
                         run_id=run_id,
                         worker_id=self.worker_id,
@@ -327,8 +302,7 @@ class RunWorker:
             self._wake_event.clear()
             try:
                 while (
-                    not self._draining
-                    and len(self._active_tasks) < self._settings.WORKER_MAX_RUNS
+                    not self._draining and len(self._active_tasks) < self._settings.WORKER_MAX_RUNS
                 ):
                     admitted = await self.admit_once()
                     if admitted is None:
@@ -392,9 +366,7 @@ class RunWorker:
         await self._touch_heartbeat()
         while not self._stop_event.is_set():
             with suppress(TimeoutError):
-                await asyncio.wait_for(
-                    self._stop_event.wait(), timeout=self._heartbeat_interval
-                )
+                await asyncio.wait_for(self._stop_event.wait(), timeout=self._heartbeat_interval)
             if self._stop_event.is_set():
                 break
             await self._touch_heartbeat()

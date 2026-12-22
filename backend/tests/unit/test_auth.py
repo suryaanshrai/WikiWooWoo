@@ -1,4 +1,4 @@
-"""Unit tests for M1 auth crypto, JWT rotation, revocation cache, HMAC, Turnstile, and cursors."""
+"""Passwords, tokens, captcha, client addresses and page cursors."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from wikiwoowoo.auth.tokens import (
 )
 from wikiwoowoo.auth.turnstile import TURNSTILE_VERIFY_URL, TurnstileVerifier
 from wikiwoowoo.core.errors import BadRequestError, UnauthorizedError, ValidationAppError
-from wikiwoowoo.db.repos.chats import decode_chat_cursor, encode_chat_cursor
+from wikiwoowoo.db.cursor import decode_cursor, encode_cursor
 from wikiwoowoo.db.repos.limits import TokenBucketLimiter
 
 
@@ -46,7 +46,7 @@ def test_argon2id_params_and_constant_time_verify() -> None:
 
 @pytest.mark.unit
 def test_password_email_and_name_validation() -> None:
-    assert validate_password_policy("a-strong-passphrase") == "a-strong-passphrase"
+    validate_password_policy("a-strong-passphrase")
     with pytest.raises(ValidationAppError):
         validate_password_policy("short")
     with pytest.raises(ValidationAppError):
@@ -58,16 +58,16 @@ def test_password_email_and_name_validation() -> None:
     with pytest.raises(ValidationAppError):
         normalize_email("not-an-email")
 
-    assert validate_clean_name("  Ada  ", field_name="display_name") == "Ada"
+    assert validate_clean_name("  Ada  ", field_name="display_name", max_len=60) == "Ada"
     with pytest.raises(ValidationAppError):
-        validate_clean_name("bad\x00name", field_name="display_name")
+        validate_clean_name("bad\x00name", field_name="display_name", max_len=60)
 
 
 @pytest.mark.unit
 def test_jwt_issue_decode_kid_rotation_and_expiry() -> None:
     uid = uuid.uuid4()
     fam = uuid.uuid4()
-    mgr1 = JWTManager("secret-key-one-at-least-32-bytes!", active_kid="k1")
+    mgr1 = JWTManager("secret-key-one-at-least-32-bytes!")
     tok1 = mgr1.issue(user_id=uid, session_family_id=fam)
 
     claims = mgr1.decode(tok1)
@@ -77,18 +77,15 @@ def test_jwt_issue_decode_kid_rotation_and_expiry() -> None:
     assert "runs:write" in claims.scopes
 
     # Key rotation: k2 signs new tokens while k1 stays valid for verification.
-    mgr2 = JWTManager("secret-key-two-at-least-32-bytes!", active_kid="k2")
-    mgr2.add_verification_key("k1", "secret-key-one-at-least-32-bytes!")
+    mgr2 = JWTManager("k2:secret-key-two-at-least-32-bytes!,k1:secret-key-one-at-least-32-bytes!")
     tok2 = mgr2.issue(user_id=uid, session_family_id=fam)
     assert mgr2.decode(tok1).kid == "k1"
     assert mgr2.decode(tok2).kid == "k2"
 
-    # Unknown kid rejected
-    mgr_other = JWTManager("other-secret-at-least-32-bytes!!", active_kid="k9")
+    mgr_other = JWTManager("k9:other-secret-at-least-32-bytes!!,k8:unused")
     with pytest.raises(UnauthorizedError):
         mgr2.decode(mgr_other.issue(user_id=uid, session_family_id=fam))
 
-    # Expired token raises token_expired
     expired = mgr1.issue(user_id=uid, session_family_id=fam, ttl_seconds=10, now=1000)
     with pytest.raises(UnauthorizedError) as exc_info:
         mgr1.decode(expired)
@@ -134,40 +131,39 @@ def test_personal_token_hmac_roundtrip() -> None:
 @pytest.mark.unit
 @respx.mock
 async def test_turnstile_verifier_and_kill_switch() -> None:
-    verifier = TurnstileVerifier(secret_key="test-secret", env_enabled=True)
+    client = httpx.AsyncClient()
+    verifier = TurnstileVerifier(secret_key="test-secret", env_enabled=True, http_client=client)
 
-    # Success
+    async def verify(token: str) -> None:
+        await verifier.verify(token, remote_ip="198.51.100.10", db_flag_enabled=True)
+
     route = respx.post(TURNSTILE_VERIFY_URL).mock(
         return_value=httpx.Response(200, json={"success": True})
     )
-    await verifier.verify("good-token", remote_ip="198.51.100.10")
+    await verify("good-token")
     assert route.called
 
-    # Rejected token
     respx.post(TURNSTILE_VERIFY_URL).mock(
         return_value=httpx.Response(200, json={"success": False, "error-codes": ["invalid-input"]})
     )
     with pytest.raises(BadRequestError) as exc_info:
-        await verifier.verify("bad-token")
+        await verify("bad-token")
     assert exc_info.value.code == "captcha_failed"
 
-    # Missing token
     with pytest.raises(BadRequestError) as exc_info:
-        await verifier.verify("")
+        await verify("")
     assert exc_info.value.code == "captcha_failed"
 
-    # Upstream HTTP error
     respx.post(TURNSTILE_VERIFY_URL).mock(return_value=httpx.Response(502))
     with pytest.raises(BadRequestError) as exc_info:
-        await verifier.verify("any-token")
+        await verify("any-token")
     assert exc_info.value.code == "captcha_failed"
 
-    # Kill switch via DB flag
-    await verifier.verify(None, db_flag_enabled=False)
-
-    # Kill switch via env
-    disabled = TurnstileVerifier(secret_key=None, env_enabled=False)
-    await disabled.verify(None, db_flag_enabled=True)
+    # Either switch turns the check off.
+    await verifier.verify(None, remote_ip="198.51.100.10", db_flag_enabled=False)
+    disabled = TurnstileVerifier(secret_key="", env_enabled=False, http_client=client)
+    await disabled.verify(None, remote_ip="198.51.100.10", db_flag_enabled=True)
+    await client.aclose()
 
 
 @pytest.mark.unit
@@ -183,11 +179,9 @@ def test_client_ip_extraction_and_rate_bucket() -> None:
         }
         return Request(scope)
 
-    # Trusted proxy forwards client IP
     req = make_request("172.30.0.1", "203.0.113.5, 172.30.0.1")
     assert extract_client_ip(req, "172.30.0.1") == "203.0.113.5"
 
-    # Untrusted peer cannot spoof X-Forwarded-For
     spoof = make_request("198.51.100.99", "10.0.0.1")
     assert extract_client_ip(spoof, "172.30.0.1") == "198.51.100.99"
 
@@ -208,13 +202,13 @@ def test_chat_cursor_and_csp_policy() -> None:
 
     now = datetime.fromtimestamp(int(time.time()), tz=UTC)
     cid = uuid.uuid4()
-    encoded = encode_chat_cursor(now, cid)
-    ts_out, cid_out = decode_chat_cursor(encoded)
+    encoded = encode_cursor(now, cid)
+    ts_out, cid_out = decode_cursor(encoded)
     assert ts_out == now
     assert cid_out == cid
 
     with pytest.raises(BadRequestError) as exc_info:
-        decode_chat_cursor("!!!invalid!!!")
+        decode_cursor("!!!invalid!!!")
     assert exc_info.value.code == "invalid_cursor"
 
     assert "https://challenges.cloudflare.com" in CSP_POLICY

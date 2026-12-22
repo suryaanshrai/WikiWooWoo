@@ -1,4 +1,4 @@
-"""Integration tests for wikiwoowoo collection reset (FR-13, D-26) and history survival."""
+"""Resetting the article collection keeps the run history."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def _seed_collection_and_run_history(
     completed_run_id = new_uuid7()
     running_run_id = new_uuid7() if include_running_run else None
     topic_id = new_uuid7()
-    page_id = 19987  # e.g. Mercury
+    page_id = 19987
 
     with conn.transaction():
         conn.execute(
@@ -67,7 +67,6 @@ def _seed_collection_and_run_history(
                 (running_run_id, user_id, chat_id, b"\x03" * 32),
             )
 
-        # Shared collection rows
         conn.execute(
             """
             INSERT INTO articles (
@@ -116,7 +115,7 @@ def _seed_collection_and_run_history(
         assert chunk_row is not None
         chunk_id = chunk_row["id"]
 
-        # History & Phase 0 snapshots (no FKs to collection)
+        # The run history does not refer to the collection.
         conn.execute(
             """
             INSERT INTO run_articles (run_id, page_id, relation, title, url, rev_id)
@@ -194,7 +193,6 @@ def test_collection_reset_refuses_active_runs_then_forces_and_preserves_history(
     seeded = _seed_collection_and_run_history(db_conn, include_running_run=True)
     runner = CliRunner()
 
-    # 1. Without --force, active running run causes refusal & restores admission_paused
     refused = runner.invoke(app, ["collection", "reset", "--yes", "--db-url", test_db_url])
     assert refused.exit_code != 0
     assert "active running run" in refused.output.lower()
@@ -207,8 +205,6 @@ def test_collection_reset_refuses_active_runs_then_forces_and_preserves_history(
     articles_count = db_conn.execute("SELECT count(*) AS c FROM articles").fetchone()
     assert articles_count is not None and articles_count["c"] == 1
 
-    # 2. With --force --yes, active run becomes failed/collection_reset, collection is emptied,
-    #    and completed run history + Phase 0 snapshots survive intact.
     forced = runner.invoke(
         app, ["collection", "reset", "--force", "--yes", "--db-url", test_db_url]
     )
@@ -218,7 +214,6 @@ def test_collection_reset_refuses_active_runs_then_forces_and_preserves_history(
         row = db_conn.execute(f"SELECT count(*) AS c FROM {table}").fetchone()  # noqa: S608
         assert row is not None and row["c"] == 0, f"{table} was not truncated"
 
-    # Active run forced to failed/collection_reset + notification + event
     forced_run = db_conn.execute(
         "SELECT status, end_reason, lease_owner FROM runs WHERE id = %s",
         (seeded["running_run_id"],),
@@ -233,7 +228,6 @@ def test_collection_reset_refuses_active_runs_then_forces_and_preserves_history(
     ).fetchone()
     assert notif is not None and notif["status"] == "pending_browser"
 
-    # History & Phase 0 snapshots intact
     completed_run_id = seeded["completed_run_id"]
     snapshot_tables = (
         "answers",
@@ -250,7 +244,6 @@ def test_collection_reset_refuses_active_runs_then_forces_and_preserves_history(
         ).fetchone()
         assert row is not None and int(str(row["c"])) >= 1, f"{table} lost snapshot rows"
 
-    # operator_audit recorded the actions
     audit = db_conn.execute(
         "SELECT count(*) AS c FROM operator_audit WHERE command = 'collection reset'"
     ).fetchone()

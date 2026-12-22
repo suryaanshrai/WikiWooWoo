@@ -1,4 +1,4 @@
-"""Domain exception hierarchy mapped to the standard HTTP error envelope."""
+"""Errors the API turns into HTTP responses."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from wikiwoowoo.core.ids import new_error_id
 
 
 class AppError(Exception):
-    """Base domain error producing the standard API error envelope (SEC-4)."""
+    """Base class: carries the HTTP status, a stable code and safe details for the client."""
 
     http_status: int = 500
     default_code: str = "internal_error"
@@ -33,7 +33,6 @@ class AppError(Exception):
         self.error_id = error_id or new_error_id()
 
     def to_envelope(self) -> dict[str, Any]:
-        """Serialize into the canonical JSON error envelope."""
         payload: dict[str, Any] = {
             "code": self.code,
             "message": self.message,
@@ -46,63 +45,49 @@ class AppError(Exception):
 
 
 class BadRequestError(AppError):
-    """HTTP 400 error for malformed requests, cursors, or tokens."""
-
     http_status = 400
     default_code = "invalid_request"
 
 
 class UnauthorizedError(AppError):
-    """HTTP 401 error for missing, expired, or invalid credentials/tokens."""
-
     http_status = 401
     default_code = "unauthenticated"
 
 
 class ForbiddenError(AppError):
-    """HTTP 403 error for disabled/unverified accounts, missing scopes, or CSRF failures."""
-
     http_status = 403
     default_code = "forbidden"
 
 
 class NotFoundError(AppError):
-    """HTTP 404 error (also returned for foreign-owned resources per MU-1)."""
+    """Also raised for things that belong to another user, so nobody learns that they exist."""
 
     http_status = 404
     default_code = "not_found"
 
 
 class ConflictError(AppError):
-    """HTTP 409 error for idempotency mismatches or invalid state transitions."""
-
     http_status = 409
     default_code = "invalid_state"
 
 
 class ValidationAppError(AppError):
-    """HTTP 422 error for schema/input validation failures."""
-
     http_status = 422
     default_code = "validation_error"
 
 
 class RateLimitedError(AppError):
-    """HTTP 429 error for rate limits, daily quotas, or concurrent stream caps."""
-
     http_status = 429
     default_code = "rate_limited"
 
 
 class ServiceCapacityError(AppError):
-    """HTTP 503 error for global spend cap or Postgres unavailability."""
-
     http_status = 503
     default_code = "service_capacity_reached"
 
 
 class ConfigError(AppError):
-    """Startup or configuration validation error."""
+    """A setting or config file is wrong; the process must not start."""
 
     http_status = 500
     default_code = "configuration_error"

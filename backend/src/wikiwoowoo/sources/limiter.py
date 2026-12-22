@@ -1,4 +1,4 @@
-"""Shared Postgres Wikimedia concurrency and rate limiter (ADR-014, D-40, D-63)."""
+"""One request limit towards Wikimedia for all workers together, kept in Postgres."""
 
 from __future__ import annotations
 
@@ -25,18 +25,19 @@ from wikiwoowoo.core.metrics import (
 
 logger = get_logger(__name__)
 
+BURST_CAPACITY = 10
 PERMIT_LEASE_SECONDS = 60
 WAITING_EVENT_THRESHOLD_SECONDS = 2.0
 FAST_POLL_AFTER_SECONDS = 10.0
-DEFAULT_MAX_WAIT_SECONDS = 120.0
+MAX_WAIT_SECONDS = 120.0
 
 
 class LimiterWaitTimeoutError(TimeoutError):
-    """Raised when waiting for a Wikimedia permit/token exceeds max_wait_seconds."""
+    pass
 
 
 class SearchFallbackTriggered(Exception):
-    """Raised when a search waits longer than ``fallback_wait_seconds`` (D-63)."""
+    """The search waited long enough to try the backup search."""
 
     def __init__(self, waited_seconds: float) -> None:
         super().__init__(f"Wikimedia limiter wait exceeded {waited_seconds:.2f}s")
@@ -45,8 +46,6 @@ class SearchFallbackTriggered(Exception):
 
 @dataclass(frozen=True, slots=True)
 class PermitHandle:
-    """Acquired Wikimedia concurrency slot."""
-
     slot: int
     holder: str
     run_id: UUID | None
@@ -62,13 +61,11 @@ async def try_acquire_permit_and_token(
     rate_per_min: int | None = None,
     capacity: int | None = None,
 ) -> tuple[int | None, float]:
-    """Attempt atomically to acquire one ``wiki_permits`` slot and debit one token.
+    """Take a free slot and one token, or nothing at all.
 
-    Returns ``(slot, wait_hint_seconds)``. If ``slot`` is ``None``, no permit or token
-    was consumed and ``wait_hint_seconds`` indicates the minimum time before retrying.
-    Caller must commit the transaction.
+    Returns ``(slot, wait_seconds)``; without a slot, ``wait_seconds`` says when to try again.
+    The caller commits.
     """
-    # Check global blocked_until and optionally sync configured refill rate / capacity
     cur = await conn.execute(
         """
         SELECT tokens, capacity, refill_per_sec, updated_at, blocked_until,
@@ -88,7 +85,7 @@ async def try_acquire_permit_and_token(
         return None, min(blocked_rem, 1.0)
     wk_wiki_blocked.set(0)
 
-    # First check if a permit slot is free (or lease-expired)
+    # A slot whose lease ran out belonged to a worker that died.
     pcur = await conn.execute(
         """
         SELECT slot
@@ -105,7 +102,7 @@ async def try_acquire_permit_and_token(
 
     slot = int(prow["slot"])
 
-    # Debit 1 token with inline refill calculation using Postgres clock
+    # The refill since the last request is added in the same statement, by the database clock.
     refill_expr = (
         float(rate_per_min) / 60.0 if rate_per_min is not None else float(row["refill_per_sec"])
     )
@@ -135,7 +132,6 @@ async def try_acquire_permit_and_token(
     )
     trow = await tcur.fetchone()
     if trow is None:
-        # No token available yet; do not hold permit.
         wait_hint = 1.0 / refill_expr if refill_expr > 0 else 0.5
         return None, min(wait_hint, 1.0)
 
@@ -166,7 +162,7 @@ async def release_permit(
     slot: int,
     holder: str,
 ) -> None:
-    """Release a Wikimedia permit slot and notify waiters on ``wk_wiki``."""
+    """Free a slot and wake the workers that wait for one."""
     await conn.execute(
         """
         UPDATE wiki_permits
@@ -191,7 +187,7 @@ async def set_global_backoff(
     conn: AsyncConnection[Any],
     retry_after_seconds: float,
 ) -> None:
-    """Set global Wikimedia ``blocked_until`` after 429 or 503 with Retry-After."""
+    """Stop all workers for a while, because Wikimedia told one of them to slow down."""
     seconds = max(0.5, float(retry_after_seconds))
     await conn.execute(
         """
@@ -214,7 +210,7 @@ async def consume_token_only(
     rate_per_min: int | None = None,
     capacity: int | None = None,
 ) -> tuple[bool, float]:
-    """Consume one rate-limiter token without acquiring an extra permit (used for retries)."""
+    """Take a token for a retry, which already holds a slot."""
     cur = await conn.execute(
         """
         SELECT capacity, refill_per_sec,
@@ -266,25 +262,17 @@ async def consume_token_only(
 
 
 class WikiLimiter:
-    """Service-wide Postgres-backed Wikimedia permit & rate limiter (ADR-014)."""
-
     def __init__(
         self,
         pool: AsyncConnectionPool[psycopg.AsyncConnection[Any]],
         *,
         db_url: str | None = None,
         rate_per_min: int = 150,
-        capacity: int = 10,
-        lease_seconds: int = PERMIT_LEASE_SECONDS,
-        max_wait_seconds: float = DEFAULT_MAX_WAIT_SECONDS,
         waiting_event_threshold: float = WAITING_EVENT_THRESHOLD_SECONDS,
     ) -> None:
         self._pool = pool
         self._db_url = db_url
         self._rate_per_min = rate_per_min
-        self._capacity = capacity
-        self._lease_seconds = lease_seconds
-        self._max_wait_seconds = max_wait_seconds
         self._waiting_event_threshold = waiting_event_threshold
 
     async def _wait_for_notify_or_sleep(
@@ -312,15 +300,14 @@ class WikiLimiter:
         op: str,
         max_wait_seconds: float | None = None,
     ) -> None:
-        """Wait until one rate-limiter token can be debited (for retry attempts)."""
-        limit = self._max_wait_seconds if max_wait_seconds is None else max_wait_seconds
+        limit = MAX_WAIT_SECONDS if max_wait_seconds is None else max_wait_seconds
         start = time.monotonic()
         while True:
             async with self._pool.connection() as conn:
                 ok, hint = await consume_token_only(
                     conn,
                     rate_per_min=self._rate_per_min,
-                    capacity=self._capacity,
+                    capacity=BURST_CAPACITY,
                 )
                 await conn.commit()
             if ok:
@@ -334,7 +321,6 @@ class WikiLimiter:
             await asyncio.sleep(sleep_for)
 
     async def record_backoff(self, retry_after_seconds: float) -> None:
-        """Persist global ``blocked_until`` into ``wiki_limiter``."""
         async with self._pool.connection() as conn:
             await set_global_backoff(conn, retry_after_seconds)
             await conn.commit()
@@ -348,24 +334,20 @@ class WikiLimiter:
         run_id: UUID | None = None,
         on_waiting: Callable[[float], Awaitable[None]] | None = None,
         fallback_wait_seconds: float | None = None,
-        max_wait_seconds: float | None = None,
-        use_listen: bool = True,
     ) -> AsyncIterator[PermitHandle]:
-        """Acquire one permit + token, waiting on ``wk_wiki`` + jittered polling.
+        """Wait for a slot and a token.
 
-        If ``fallback_wait_seconds`` is set (for searches, D-63) and waited time exceeds
-        it, raises ``SearchFallbackTriggered`` without acquiring a permit.
-        If wait exceeds ``waiting_event_threshold`` (2s), calls ``on_waiting`` once.
+        After 2 seconds ``on_waiting`` is called once. Searches may give ``fallback_wait_seconds``:
+        after that time ``SearchFallbackTriggered`` is raised.
         """
         start = time.monotonic()
-        wait_limit = self._max_wait_seconds if max_wait_seconds is None else max_wait_seconds
-        deadline = start + wait_limit
+        deadline = start + MAX_WAIT_SECONDS
         waiting_emitted = False
         slot: int | None = None
         notify_conn: psycopg.AsyncConnection[Any] | None = None
 
         try:
-            if use_listen and self._db_url:
+            if self._db_url:
                 try:
                     notify_conn = await psycopg.AsyncConnection.connect(
                         self._db_url, autocommit=True, row_factory=dict_row
@@ -382,9 +364,8 @@ class WikiLimiter:
                         conn,
                         holder=holder,
                         run_id=run_id,
-                        lease_seconds=self._lease_seconds,
                         rate_per_min=self._rate_per_min,
-                        capacity=self._capacity,
+                        capacity=BURST_CAPACITY,
                     )
                     await conn.commit()
 
@@ -409,7 +390,7 @@ class WikiLimiter:
                         f"Timed out waiting for Wikimedia permit ({op}) after {waited:.2f}s"
                     )
 
-                # Spec: waiters over 10 s retry every 50 ms; otherwise jittered 100-500 ms.
+                # After 10 seconds, try more often than newcomers, so that nobody waits for ever.
                 if waited > FAST_POLL_AFTER_SECONDS:
                     sleep_for = 0.05
                 else:

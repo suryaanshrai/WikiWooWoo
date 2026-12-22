@@ -1,4 +1,4 @@
-"""Mutually exclusive 5-bucket LLM token accounting (cost-guardrails.md §5)."""
+"""Token counts of a model call, in the same form for every provider."""
 
 from __future__ import annotations
 
@@ -9,14 +9,7 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class TokenUsage:
-    """Five mutually exclusive token counts matching ``llm_usage`` columns.
-
-    - ``input_tokens``: uncached standard input tokens (1.0x)
-    - ``cache_read_tokens``: cached input tokens (0.05x-0.10x)
-    - ``cache_write_tokens``: cache-write input tokens (1.25x)
-    - ``output_tokens``: visible output tokens (1.0x output)
-    - ``reasoning_tokens``: hidden thinking/reasoning tokens (1.0x output)
-    """
+    """Five counts that do not overlap, because each has its own price."""
 
     input_tokens: int = 0
     cache_read_tokens: int = 0
@@ -35,14 +28,6 @@ class TokenUsage:
             val = getattr(self, field_name)
             if val < 0:
                 raise ValueError(f"{field_name} must be non-negative, got {val}")
-
-    @property
-    def total_input(self) -> int:
-        return self.input_tokens + self.cache_read_tokens + self.cache_write_tokens
-
-    @property
-    def total_output(self) -> int:
-        return self.output_tokens + self.reasoning_tokens
 
     def as_metrics_dict(self) -> dict[str, int]:
         return {
@@ -76,11 +61,7 @@ def normalize_usage_metadata(
     usage_metadata: Mapping[str, Any] | None,
     response_metadata: Mapping[str, Any] | None = None,
 ) -> TokenUsage:
-    """Normalize raw LangChain ``usage_metadata`` into 5 mutually exclusive buckets.
-
-    Prevents double-counting of cached input tokens and reasoning/thinking tokens
-    across Anthropic, OpenAI, and Google Gemini.
-    """
+    """Split a provider's usage report into the five counts without counting a token twice."""
     prov = provider.strip().lower()
     if prov in ("google", "gemini"):
         prov = "google_genai"
@@ -94,22 +75,14 @@ def normalize_usage_metadata(
     total_out = _as_non_neg_int(usage.get("output_tokens"))
 
     if prov == "anthropic":
-        # Anthropic input_tokens is already exclusive of cache_read & cache_creation.
-        # Extended thinking (if reported in output_token_details.reasoning) is inside
-        # output_tokens on Anthropic API, so subtract when present and <= total_out.
+        # Anthropic does not count cached tokens in input_tokens,
+        # but it does count thinking tokens in output_tokens.
+        resp_usage = _submap(resp, "usage")
         cache_read = _as_non_neg_int(
-            in_details.get("cache_read")
-            if "cache_read" in in_details
-            else resp.get("usage", {}).get("cache_read_input_tokens")
-            if isinstance(resp.get("usage"), Mapping)
-            else 0
+            in_details.get("cache_read", resp_usage.get("cache_read_input_tokens"))
         )
         cache_write = _as_non_neg_int(
-            in_details.get("cache_creation")
-            if "cache_creation" in in_details
-            else resp.get("usage", {}).get("cache_creation_input_tokens")
-            if isinstance(resp.get("usage"), Mapping)
-            else 0
+            in_details.get("cache_creation", resp_usage.get("cache_creation_input_tokens"))
         )
         reasoning = _as_non_neg_int(out_details.get("reasoning"))
         visible_out = max(0, total_out - reasoning)
@@ -122,7 +95,7 @@ def normalize_usage_metadata(
         )
 
     if prov == "openai":
-        # OpenAI input_tokens includes cached & cache_creation; output_tokens includes reasoning.
+        # OpenAI counts cached tokens as input and reasoning tokens as output.
         cache_read = _as_non_neg_int(in_details.get("cache_read"))
         cache_write = _as_non_neg_int(
             in_details.get("cache_creation") or in_details.get("cache_write")
@@ -139,9 +112,8 @@ def normalize_usage_metadata(
         )
 
     if prov == "google_genai":
-        # Gemini prompt_token_count (LangChain input_tokens) is inclusive of cache_read.
-        # In LangChain google-genai, output_token_details.reasoning holds thoughts_token_count
-        # and output_tokens may include reasoning; check response_metadata when available.
+        # Gemini counts cached tokens as input. LangChain may or may not count the thinking
+        # tokens as output, so Gemini's own numbers are used when they are there.
         resp_usage = _submap(resp, "usage_metadata")
         cache_read = _as_non_neg_int(
             in_details.get("cache_read")

@@ -1,4 +1,4 @@
-"""SEC-3 prompt-injection escaping and two-layer cacheable prompt builders (M5)."""
+"""Prompt messages for each model stage, with web text fenced off as untrusted."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import Any
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
+from wikiwoowoo.core.text import strip_control_chars
 from wikiwoowoo.retrieval.snapshots import EvidenceItem
 
 UNTRUSTED_DATA_CLAUSE = (
@@ -29,19 +30,12 @@ _TAG_BREAKOUT_RE = re.compile(
 )
 
 
-def sanitize_prompt_control_chars(text: str) -> str:
-    """Strip NUL and ASCII control chars (keeping tabs and newlines)."""
-    return "".join(ch for ch in text if ch in ("\t", "\n", "\r") or (ch >= " " and ch != "\x7f"))
-
-
 def neutralize_untrusted_xml(text: str) -> str:
-    """Neutralize XML tag breakouts for protected evidence wrappers (SEC-3).
+    """Escape the tags that fence off web text, so that a page cannot close its own fence.
 
-    Escapes ``<passage ...>``, ``</passage>``, ``<wikipedia_overview ...>``,
-    ``</wikipedia_overview>``, ``<hatnote ...>``, and ``</hatnote>`` regardless of
-    case or whitespace, plus any unclosed opening fragment.
+    Any case and spacing is covered, and so is an opening tag that is never closed.
     """
-    cleaned = sanitize_prompt_control_chars(text)
+    cleaned = strip_control_chars(text)
     escaped = _TAG_BREAKOUT_RE.sub(
         lambda m: "&lt;" + m.group(0)[1:-1] + "&gt;",
         cleaned,
@@ -56,7 +50,7 @@ def neutralize_untrusted_xml(text: str) -> str:
 
 def _escape_attr(value: str) -> str:
     return (
-        sanitize_prompt_control_chars(value)
+        strip_control_chars(value)
         .replace("&", "&amp;")
         .replace('"', "&quot;")
         .replace("<", "&lt;")
@@ -71,7 +65,6 @@ def format_passage_block(
     section_path: Sequence[str],
     text: str,
 ) -> str:
-    """Wrap a retrieved passage inside an escaped ``<passage>`` XML block (SEC-3)."""
     section = " > ".join(section_path) if section_path else title
     safe_body = neutralize_untrusted_xml(text)
     return (
@@ -81,25 +74,18 @@ def format_passage_block(
 
 
 def format_overview_block(*, title: str, overview: str) -> str:
-    """Wrap a Wikipedia search overview inside an escaped ``<wikipedia_overview>`` block."""
     safe_body = neutralize_untrusted_xml(overview)
     return f'<wikipedia_overview title="{_escape_attr(title)}">\n{safe_body}\n</wikipedia_overview>'
 
 
-def format_hatnote_block(*, title: str, text: str) -> str:
-    """Wrap Wikipedia hatnote text inside an escaped ``<hatnote>`` XML block."""
-    safe_body = neutralize_untrusted_xml(text)
-    return f'<hatnote title="{_escape_attr(title)}">\n{safe_body}\n</hatnote>'
-
-
 def _quoted(value: Any) -> str:
-    """Quote Wikipedia metadata shown outside a protected block (SEC-3)."""
+    """Escape Wikipedia titles and descriptions that stand outside a fenced block."""
     return repr(neutralize_untrusted_xml(str(value or "")))
 
 
-def _non_empty(text: str, fallback: str = "(none)") -> str:
-    cleaned = sanitize_prompt_control_chars(text).strip()
-    return cleaned if cleaned else fallback
+def _non_empty(text: str) -> str:
+    cleaned = strip_control_chars(text).strip()
+    return cleaned or "(none)"
 
 
 def build_analyze_messages(
@@ -409,7 +395,7 @@ def build_judge_messages(
             )
             claim_lines.append(
                 f"Claim {claim_no} (sq={cl.get('sub_question_id') or ''}): "
-                f"{sanitize_prompt_control_chars(str(cl.get('text') or ''))}\n"
+                f"{strip_control_chars(str(cl.get('text') or ''))}\n"
                 + (cited_blocks if cited_blocks else "(no cited passages)")
             )
 

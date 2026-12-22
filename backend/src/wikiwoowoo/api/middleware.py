@@ -1,4 +1,4 @@
-"""Security headers/CSP middleware and HTTP request observability (OBS-1, OBS-2, D-78)."""
+"""Security headers, request logs and request metrics for every response."""
 
 from __future__ import annotations
 
@@ -32,8 +32,6 @@ CSP_POLICY = (
 
 
 class SecurityAndObservabilityMiddleware(BaseHTTPMiddleware):
-    """Apply app-managed security headers/CSP and emit OBS-1 logs + OBS-2 metrics."""
-
     async def dispatch(
         self,
         request: Request,
@@ -45,7 +43,6 @@ class SecurityAndObservabilityMiddleware(BaseHTTPMiddleware):
 
         response = await call_next(request)
 
-        # Security headers (07-deployment/reverse-proxy.md §7, D-78)
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
         response.headers.setdefault("Content-Security-Policy", CSP_POLICY)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")

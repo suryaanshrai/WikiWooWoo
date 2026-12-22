@@ -1,4 +1,4 @@
-"""Elected maintenance leader using session advisory lock (ADR-009, D-70)."""
+"""Regular maintenance jobs, run by one elected worker."""
 
 from __future__ import annotations
 
@@ -24,27 +24,24 @@ from wikiwoowoo.core.metrics import (
     wk_spend_capped,
 )
 from wikiwoowoo.db.repos import events as events_repo
-from wikiwoowoo.db.repos import ledger as ledger_repo
+from wikiwoowoo.db.repos import llm_costs, run_clarifications, run_endings, run_queue
 from wikiwoowoo.db.repos import notifications as notif_repo
-from wikiwoowoo.db.repos import runs as runs_repo
-from wikiwoowoo.db.repos import users as users_repo
+from wikiwoowoo.db.repos.service_flags import get_service_flags, set_service_flag
 from wikiwoowoo.indexing.purge import purge_expired_articles
 from wikiwoowoo.worker.alerts import AlertNotifier, evaluate_alerts, ping_heartbeat
 from wikiwoowoo.worker.emails import (
-    SendEmailFn,
     send_direct_operator_alert,
     update_outbox_backlog_metrics,
 )
 
 logger = structlog.get_logger(__name__)
 
-# Session-level advisory lock key (noted in docs/spec/PROGRESS.md; §20.10).
 LEADER_LOCK_KEY = 7002
 _PRUNE_BATCH = 200
 
 
 class MaintenanceLeader:
-    """Runs singleton periodic maintenance jobs while holding ``LEADER_LOCK_KEY``."""
+    """The worker that holds the advisory lock ``LEADER_LOCK_KEY`` runs the jobs."""
 
     def __init__(
         self,
@@ -52,12 +49,10 @@ class MaintenanceLeader:
         pool: Any,
         db_url: str,
         settings: Settings,
-        send_alert_fn: SendEmailFn | None = None,
     ) -> None:
         self._pool = pool
         self._db_url = db_url
         self._settings = settings
-        self._send_alert_fn = send_alert_fn
 
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
@@ -66,7 +61,7 @@ class MaintenanceLeader:
         self._last_rollover_day: date | None = None
         self._last_daily_purge_day: date | None = None
         self._last_outbox_alert_ts: float = 0.0
-        self._notifier = AlertNotifier(settings, send_alert_fn)
+        self._notifier = AlertNotifier(settings)
 
     @property
     def is_leader(self) -> bool:
@@ -87,15 +82,15 @@ class MaintenanceLeader:
         self._is_leader = False
 
     async def run_5s_jobs(self, conn: AsyncConnection[Any]) -> dict[str, int]:
-        """Escalate due browser notifications and push changed ``queue.position`` signals."""
+        """Email overdue notifications and tell waiting users their new place in the queue."""
         escalated = await notif_repo.escalate_due_browser_notifications(
             conn,
             public_base_url=self._settings.PUBLIC_BASE_URL,
             require_verified_email=self._settings.EMAIL_VERIFICATION_ENABLED,
             include_answer_summary=self._settings.EMAIL_INCLUDE_ANSWER_SUMMARY,
         )
-        flags = await users_repo.get_service_flags(conn)
-        positions = await runs_repo.list_queue_positions(
+        flags = await get_service_flags(conn)
+        positions = await run_queue.list_queue_positions(
             conn,
             per_user_max_active_runs=self._settings.PER_USER_MAX_ACTIVE_RUNS,
             spend_capped=flags.spend_capped,
@@ -127,22 +122,21 @@ class MaintenanceLeader:
         return {"escalated": escalated, "queue_signals": pushed}
 
     async def run_10s_jobs(self, conn: AsyncConnection[Any]) -> dict[str, Any]:
-        """Sweep expired run leases, REL-5 active-time timeouts, and orphaned LLM reserves."""
-        lease_res = await runs_repo.sweep_expired_leases(
+        """Clean up after dead workers and end runs that took too long."""
+        lease_res = await run_queue.sweep_expired_leases(
             conn,
-            max_attempts=runs_repo.MAX_RUN_ATTEMPTS,
             browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS,
         )
-        await runs_repo.cancel_waiting_runs_of_disabled_users(conn)
+        await run_endings.cancel_waiting_runs_of_disabled_users(conn)
         await conn.commit()  # freed slots must not depend on the sweeps below
-        timed_out = await runs_repo.sweep_rel5_timeouts(
+        timed_out = await run_endings.fail_overdue_runs(
             conn,
             fast_max_seconds=self._settings.RUN_MAX_ACTIVE_SECONDS_FAST,
             detailed_max_seconds=self._settings.RUN_MAX_ACTIVE_SECONDS_DETAILED,
             browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS,
         )
         await conn.commit()
-        orphaned = await ledger_repo.sweep_orphaned_reservations(
+        orphaned = await llm_costs.sweep_orphaned_reservations(
             conn,
             older_than_seconds=120,
             global_daily_cap_usd=self._settings.GLOBAL_DAILY_SPEND_CAP_USD,
@@ -151,7 +145,6 @@ class MaintenanceLeader:
         return {"leases": lease_res, "timed_out": timed_out, "orphaned_llm": orphaned}
 
     async def run_15s_gauges(self, conn: AsyncConnection[Any]) -> None:
-        """Refresh Postgres-backed Prometheus gauges."""
         active_cur = await conn.execute(
             "SELECT mode, count(*)::int AS cnt FROM runs WHERE status = 'running' GROUP BY mode"
         )
@@ -177,7 +170,7 @@ class MaintenanceLeader:
 
         await update_outbox_backlog_metrics(conn)
 
-        flags = await users_repo.get_service_flags(conn)
+        flags = await get_service_flags(conn)
         wk_spend_capped.set(1 if flags.spend_capped else 0)
 
         today = datetime.now(UTC).date()
@@ -193,12 +186,12 @@ class MaintenanceLeader:
         wk_maintenance_job_last_success_timestamp.labels(job="db_gauges").set(time.time())
 
     async def run_60s_jobs(self, conn: AsyncConnection[Any]) -> dict[str, int]:
-        """Send 30m clarification reminders, expire 3h clarifications, and check outbox stall."""
-        reminded = await runs_repo.sweep_clarification_reminders(
+        """Handle clarifications nobody answered, and send operator alerts."""
+        reminded = await run_clarifications.send_clarification_reminders(
             conn,
             reminder_before=self._settings.CLARIFICATION_REMINDER_BEFORE,
         )
-        expired = await runs_repo.sweep_expired_clarifications(
+        expired = await run_clarifications.expire_clarifications(
             conn,
             browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS,
         )
@@ -238,29 +231,22 @@ class MaintenanceLeader:
                 alert_name="EmailOutboxStalled",
                 summary=f"{stalled_count} outbound email(s) stuck older than 15 minutes.",
                 details={"stalled_count": stalled_count},
-                send_fn=self._send_alert_fn,
             )
         return True
 
     async def run_midnight_rollover(self, conn: AsyncConnection[Any]) -> bool:
-        """Clear ``service_flags.spend_capped`` at 00:00 UTC and wake admission.
+        """Lift the spend cap when a new UTC day starts.
 
         Also runs when a new leader starts, so it must not lift a cap reached today.
         """
         today = datetime.now(UTC).date()
         if self._last_rollover_day == today:
             return False
-        spend = await ledger_repo.check_daily_spend_cap(
+        spend = await llm_costs.check_daily_spend_cap(
             conn, global_daily_cap_usd=self._settings.GLOBAL_DAILY_SPEND_CAP_USD, day=today
         )
         if not spend.is_capped:
-            await conn.execute(
-                """
-                INSERT INTO service_flags (key, value, updated_at)
-                VALUES ('spend_capped', 'false'::jsonb, now())
-                ON CONFLICT (key) DO UPDATE SET value = 'false'::jsonb, updated_at = now()
-                """
-            )
+            await set_service_flag(conn, "spend_capped", False)
             wk_spend_capped.set(0)
             await conn.execute("SELECT pg_notify('wk_queue', 'midnight_rollover')")
         self._last_rollover_day = today
@@ -291,7 +277,7 @@ class MaintenanceLeader:
             )
             old_rows = await old_cur.fetchall()
             for row in old_rows:
-                await runs_repo.delete_checkpoint_thread(conn, row["id"])
+                await run_endings.delete_checkpoint_thread(conn, row["id"])
                 await conn.execute(
                     "UPDATE budget_ledger SET result = NULL"
                     " WHERE run_id = %s AND result IS NOT NULL",
@@ -301,7 +287,7 @@ class MaintenanceLeader:
             pruned += len(old_rows)
             if len(old_rows) < _PRUNE_BATCH:
                 break
-        for sql in (  # database-ops.md 4: auth and rate cleanup
+        for sql in (
             "DELETE FROM email_verifications WHERE created_at < now() - interval '7 days'",
             "DELETE FROM password_resets WHERE created_at < now() - interval '7 days'",
             "DELETE FROM auth_sessions WHERE expires_at < now() - interval '30 days'",

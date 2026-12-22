@@ -1,4 +1,4 @@
-"""ModelGateway: cross-provider fallback, circuit breaker, cost reservation, and metrics."""
+"""Calls the models: tries them in order, keeps to the cost caps and retries broken answers."""
 
 from __future__ import annotations
 
@@ -13,8 +13,9 @@ from uuid import UUID, uuid4
 
 from langchain_core.messages import BaseMessage, HumanMessage
 from psycopg_pool import AsyncConnectionPool
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
+from wikiwoowoo.core.config import SecretsBundle
 from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.core.metrics import (
     wk_llm_call_duration_seconds,
@@ -23,142 +24,52 @@ from wikiwoowoo.core.metrics import (
     wk_llm_fallbacks_total,
     wk_llm_tokens_total,
 )
-from wikiwoowoo.db.repos.ledger import (
+from wikiwoowoo.db.repos.llm_costs import (
     abandon_llm_cost,
     reserve_llm_cost,
     settle_llm_cost,
 )
 from wikiwoowoo.llm.breaker import CircuitBreaker
 from wikiwoowoo.llm.errors import (
-    CostReserveReachedError,
     InvalidModelOutputError,
     ModelRefusalError,
     PromptTooLargeError,
     ProviderSafetyBlockError,
     ProviderUnavailableError,
-    TransientProviderError,
 )
 from wikiwoowoo.llm.factory import (
     build_chat_model,
-    check_response_safety_and_refusal,
     message_char_count,
-    parse_model_spec,
     prepare_messages_for_provider,
 )
 from wikiwoowoo.llm.presets import (
     ModelPresetsConfig,
-    PresetConfig,
     StageConfig,
     compute_answer_reserve_usd,
+    parse_model_spec,
+    provider_api_key,
 )
 from wikiwoowoo.llm.pricing import PricingConfig, estimate_input_tokens
+from wikiwoowoo.llm.responses import (
+    check_response_safety_and_refusal,
+    is_sdk_parse_error,
+    is_transient_provider_exception,
+    parse_response,
+    was_cut_off,
+)
 from wikiwoowoo.llm.usage import TokenUsage, normalize_usage_metadata
 
 logger = get_logger(__name__)
 
 WRITER_STAGES: frozenset[str] = frozenset({"write", "rewrite"})
-NODE_TIMEOUT_BACKSTOP_SECONDS = 300.0
+MAX_CALL_SECONDS = 300.0
 
 ModelBuilder = Callable[..., Any]
-EventEmitter = Callable[[str, dict[str, Any]], Awaitable[None]]
-
-_TRANSIENT_HTTP_STATUSES: frozenset[int] = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
-
-
-def _extract_secret(secrets: object | None, provider: str) -> str | None:
-    if secrets is None:
-        return None
-    field_map = {
-        "anthropic": "anthropic_api_key",
-        "openai": "openai_api_key",
-        "google_genai": "gemini_api_key",
-    }
-    secret = getattr(secrets, field_map.get(provider, ""), None)
-    if secret is None:
-        return None
-    val = secret.get_secret_value()
-    return str(val) if val else None
-
-
-def is_transient_provider_exception(exc: BaseException) -> bool:
-    """Classify retryable/fallback-eligible provider exceptions (429, 5xx, timeout, conn)."""
-    if isinstance(exc, (TransientProviderError, TimeoutError, asyncio.TimeoutError)):
-        return True
-    if isinstance(exc, (ConnectionError, OSError)):
-        return True
-    status_code = getattr(exc, "status_code", None) or getattr(exc, "code", None)
-    if isinstance(status_code, int) and status_code in _TRANSIENT_HTTP_STATUSES:
-        return True
-    name = type(exc).__name__.lower()
-    if any(
-        token in name
-        for token in (
-            "ratelimit",
-            "timeout",
-            "connection",
-            "apiconnection",
-            "internalserver",
-            "serviceunavailable",
-            "overloaded",
-            "resourceexhausted",
-            "deadlineexceeded",
-        )
-    ):
-        return True
-    return False
-
-
-def _is_sdk_parse_error(exc: Exception) -> bool:
-    """OpenAI's SDK raises on unparseable output instead of returning the raw message."""
-    return isinstance(exc, ValidationError) or type(exc).__name__ == "LengthFinishReasonError"
-
-
-def _was_cut_off(raw: Any, parse_err: Exception | None) -> bool:
-    """True when the response stopped at the output token limit."""
-    meta = getattr(raw, "response_metadata", None) or {}
-    details = meta.get("incomplete_details") or {}
-    reasons = {
-        str(meta.get("stop_reason")).lower(),
-        str(meta.get("finish_reason")).lower(),
-        str(details.get("reason") if isinstance(details, dict) else "").lower(),
-    }
-    return (
-        bool(reasons & {"max_tokens", "length", "max_output_tokens"})
-        or type(parse_err).__name__ == "LengthFinishReasonError"
-        or "EOF while parsing" in str(parse_err)
-    )
-
-
-def _extract_raw_and_parsed[T: BaseModel](
-    response: Any, schema: type[T]
-) -> tuple[Any, T | None, Exception | None]:
-    if isinstance(response, dict) and ("raw" in response or "parsed" in response):
-        raw = response.get("raw")
-        parsed = response.get("parsed")
-        parse_err = response.get("parsing_error")
-        if parse_err is not None:
-            err = parse_err if isinstance(parse_err, Exception) else ValueError(str(parse_err))
-            return raw, None, err
-        if parsed is None:
-            return raw, None, ValueError("Structured output returned parsed=None")
-        if isinstance(parsed, schema):
-            return raw, parsed, None
-        try:
-            return raw, schema.model_validate(parsed), None
-        except Exception as exc:
-            return raw, None, exc
-    if isinstance(response, schema):
-        return response, response, None
-    return (
-        response,
-        None,
-        ValueError(f"Unexpected structured output payload type: {type(response).__name__}"),
-    )
 
 
 @dataclass(frozen=True, slots=True)
 class GatewayResult[T: BaseModel]:
-    """Successful structured LLM call output with accounting and fallback metadata."""
+    """The parsed answer, which model gave it and what it cost."""
 
     parsed: T
     model_spec: str
@@ -172,236 +83,57 @@ class GatewayResult[T: BaseModel]:
     attempts: int
 
 
-class ModelGateway:
-    """Orchestrates structured LLM calls with per-model reservations, breaker, and fallback."""
+@dataclass(frozen=True, slots=True)
+class _Request:
+    """What stays the same while the models of a stage are tried one after another."""
 
+    stage: str
+    config: StageConfig
+    mode: str
+    run_id: UUID | None
+    cost_cap_usd: Decimal | None
+    trace_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Response[T: BaseModel]:
+    """``parsed`` is None when the answer does not fit the schema; it is billed all the same."""
+
+    raw: Any
+    parsed: T | None
+    parse_error: Exception | None
+    tokens: TokenUsage
+    cost_usd: Decimal
+    pricing_version: str
+    latency_ms: int
+
+
+class ModelGateway:
     def __init__(
         self,
         *,
         presets: ModelPresetsConfig,
         pricing: PricingConfig,
-        secrets: object | None = None,
+        secrets: SecretsBundle | None = None,
         db_pool: AsyncConnectionPool[Any] | None = None,
-        breaker: CircuitBreaker | None = None,
         model_builder: ModelBuilder | None = None,
         max_concurrency_anthropic: int = 15,
         max_concurrency_openai: int = 20,
         max_concurrency_google: int = 15,
-        worker_count: int = 1,
         global_daily_cap_usd: Decimal | None = None,
-        event_emitter: EventEmitter | None = None,
     ) -> None:
         self._presets = presets
         self._pricing = pricing
         self._secrets = secrets
         self._db_pool = db_pool
-        self._breaker = breaker or CircuitBreaker()
+        self._breaker = CircuitBreaker()
         self._model_builder: ModelBuilder = model_builder or build_chat_model
         self._global_daily_cap_usd = global_daily_cap_usd
-        self._event_emitter = event_emitter
-        wc = max(1, worker_count)
         self._semaphores: dict[str, asyncio.Semaphore] = {
-            "anthropic": asyncio.Semaphore(max(1, max_concurrency_anthropic // wc)),
-            "openai": asyncio.Semaphore(max(1, max_concurrency_openai // wc)),
-            "google_genai": asyncio.Semaphore(max(1, max_concurrency_google // wc)),
+            "anthropic": asyncio.Semaphore(max_concurrency_anthropic),
+            "openai": asyncio.Semaphore(max_concurrency_openai),
+            "google_genai": asyncio.Semaphore(max_concurrency_google),
         }
-
-    @property
-    def breaker(self) -> CircuitBreaker:
-        return self._breaker
-
-    def _resolve_preset(
-        self, *, mode: str, preset_id: str | None
-    ) -> tuple[str, PresetConfig]:
-        if preset_id is not None:
-            return preset_id, self._presets.get_preset(preset_id)
-        return self._presets.get_active_preset(mode)
-
-    @staticmethod
-    def _sdk_max_retries(stage: str) -> int:
-        # D-78: SDK max_retries=1 on non-writer stages, 2 on writer/rewrite.
-        return 2 if stage in WRITER_STAGES else 1
-
-    async def _emit_fallback(
-        self, *, stage: str, from_model: str, to_model: str, reason: str
-    ) -> None:
-        wk_llm_fallbacks_total.labels(
-            stage=stage, from_model=from_model, to_model=to_model, reason=reason
-        ).inc()
-        if self._event_emitter is not None:
-            await self._event_emitter(
-                "model.fallback",
-                {
-                    "stage": stage,
-                    "from_model": from_model,
-                    "to_model": to_model,
-                    "reason": reason,
-                },
-            )
-
-    def _record_success_metrics(
-        self,
-        *,
-        provider: str,
-        model_name: str,
-        stage: str,
-        mode: str,
-        latency_ms: int,
-        tokens: TokenUsage,
-        cost_usd: Decimal,
-    ) -> None:
-        wk_llm_calls_total.labels(
-            provider=provider, model=model_name, stage=stage, outcome="ok"
-        ).inc()
-        wk_llm_call_duration_seconds.labels(
-            provider=provider, model=model_name, stage=stage
-        ).observe(latency_ms / 1000.0)
-        for kind, count in tokens.as_metrics_dict().items():
-            if count > 0:
-                wk_llm_tokens_total.labels(
-                    provider=provider, model=model_name, stage=stage, token_kind=kind
-                ).inc(count)
-        wk_llm_cost_usd_total.labels(
-            provider=provider, model=model_name, stage=stage, mode=mode
-        ).inc(float(cost_usd))
-
-    async def _reserve_if_db(
-        self,
-        *,
-        run_id: UUID | None,
-        call_key: str,
-        stage: str,
-        provider: str,
-        model_name: str,
-        reserved_usd: Decimal,
-        fallback_from: str | None,
-        effective_cap_usd: Decimal | None,
-    ) -> str:
-        """Reserve the call and return its ``llm_usage`` key.
-
-        A node that runs again after a crash calls the model again, so it needs its own row:
-        reusing the old one would skip the cap check and lose the second charge.
-        """
-        if self._db_pool is None or run_id is None:
-            return call_key
-        async with self._db_pool.connection() as conn:
-            async with conn.transaction():
-                key = call_key
-                for attempt in itertools.count(1):
-                    res = await reserve_llm_cost(
-                        conn,
-                        run_id=run_id,
-                        call_key=key,
-                        stage=stage,
-                        provider=provider,
-                        model=model_name,
-                        reserved_usd=reserved_usd,
-                        fallback_from=fallback_from,
-                        effective_cap_usd=effective_cap_usd,
-                    )
-                    if not res.is_replay:
-                        break
-                    if res.state == "reserved":
-                        await abandon_llm_cost(
-                            conn,
-                            run_id=run_id,
-                            call_key=key,
-                            global_daily_cap_usd=self._global_daily_cap_usd,
-                        )
-                    key = f"{call_key}:r{attempt}"
-                return key
-
-    async def _settle_if_db(
-        self,
-        *,
-        run_id: UUID | None,
-        call_key: str,
-        actual_usd: Decimal,
-        tokens: TokenUsage,
-        pricing_version: str,
-        latency_ms: int,
-        trace_id: str | None,
-    ) -> None:
-        if self._db_pool is None or run_id is None:
-            return
-        async with self._db_pool.connection() as conn:
-            async with conn.transaction():
-                await settle_llm_cost(
-                    conn,
-                    run_id=run_id,
-                    call_key=call_key,
-                    actual_usd=actual_usd,
-                    tokens=tokens,
-                    pricing_version=pricing_version,
-                    latency_ms=latency_ms,
-                    trace_id=trace_id,
-                    global_daily_cap_usd=self._global_daily_cap_usd,
-                )
-
-    async def _abandon_if_db(self, *, run_id: UUID | None, call_key: str) -> None:
-        if self._db_pool is None or run_id is None:
-            return
-        async with self._db_pool.connection() as conn:
-            async with conn.transaction():
-                await abandon_llm_cost(
-                    conn,
-                    run_id=run_id,
-                    call_key=call_key,
-                    global_daily_cap_usd=self._global_daily_cap_usd,
-                )
-
-    async def _invoke_once[T: BaseModel](
-        self,
-        *,
-        model_spec: str,
-        provider: str,
-        model_name: str,
-        stage_name: str,
-        stage_cfg: StageConfig,
-        schema: type[T],
-        messages: Sequence[BaseMessage],
-    ) -> tuple[Any, T | None, Exception | None, TokenUsage, Decimal, str, int]:
-        prepared = prepare_messages_for_provider(
-            messages,
-            provider=provider,
-            model_name=model_name,
-            prompt_cache=stage_cfg.prompt_cache,
-        )
-        model = self._model_builder(
-            model_spec,
-            max_output_tokens=stage_cfg.max_output_tokens,
-            timeout_seconds=stage_cfg.timeout_seconds,
-            max_retries=self._sdk_max_retries(stage_name),
-            api_key=_extract_secret(self._secrets, provider),
-        )
-        runnable = model.with_structured_output(
-            schema, method="json_schema", include_raw=True
-        )
-        backstop = min(NODE_TIMEOUT_BACKSTOP_SECONDS, max(stage_cfg.timeout_seconds * 3, 60.0))
-        start = time.monotonic()
-        async with asyncio.timeout(backstop):
-            try:
-                response = await runnable.ainvoke(prepared)
-            except Exception as exc:
-                if not _is_sdk_parse_error(exc):
-                    raise
-                response = {"raw": None, "parsed": None, "parsing_error": exc}
-        latency_ms = int((time.monotonic() - start) * 1000)
-
-        raw, parsed, parse_err = _extract_raw_and_parsed(response, schema)
-        check_response_safety_and_refusal(provider, raw)
-
-        usage_meta = getattr(raw, "usage_metadata", None) if raw is not None else None
-        resp_meta = getattr(raw, "response_metadata", None) if raw is not None else None
-        tokens = normalize_usage_metadata(provider, usage_meta, resp_meta)
-        if raw is None:
-            # The provider billed this call but the SDK dropped the usage: assume the worst case.
-            tokens = TokenUsage(
-                input_tokens=estimate_input_tokens(message_char_count(messages), provider),
-                output_tokens=stage_cfg.max_output_tokens,
-            )
-        actual_usd, pricing_version = self._pricing.compute_actual_cost_usd(model_spec, tokens)
-        return raw, parsed, parse_err, tokens, actual_usd, pricing_version, latency_ms
 
     async def invoke_structured[T: BaseModel](
         self,
@@ -415,326 +147,330 @@ class ModelGateway:
         preset_id: str | None = None,
         is_pre_write: bool = False,
         cost_cap_usd: Decimal | None = None,
-        answer_reserve_usd: Decimal | None = None,
         trace_id: str | None = None,
     ) -> GatewayResult[T]:
-        """Execute a structured-output stage through the explicit fallback chain."""
-        resolved_preset_id, preset = self._resolve_preset(mode=mode, preset_id=preset_id)
-        stage_cfg = preset.stages.get(stage)
-        if stage_cfg is None:
-            raise ValueError(f"Stage {stage!r} is not defined in preset {resolved_preset_id!r}")
+        """Ask the models of a stage in order until one gives an answer that fits ``schema``.
 
-        effective_cap_usd: Decimal | None = None
+        A model that fails is followed by the next one. A model that answers in the wrong form
+        gets one more chance, and then the stage fails.
+        """
+        if preset_id is None:
+            preset_id, preset = self._presets.get_active_preset(mode)
+        else:
+            preset = self._presets.get_preset(preset_id)
+        config = preset.stages.get(stage)
+        if config is None:
+            raise ValueError(f"Stage {stage!r} is not defined in preset {preset_id!r}")
+
         if is_pre_write and cost_cap_usd is not None:
-            reserve = (
-                answer_reserve_usd
-                if answer_reserve_usd is not None
-                else compute_answer_reserve_usd(preset, self._pricing)
-            )
-            effective_cap_usd = max(Decimal("0"), cost_cap_usd - reserve)
-        elif cost_cap_usd is not None:
-            effective_cap_usd = cost_cap_usd
+            answer_reserve = compute_answer_reserve_usd(preset, self._pricing)
+            cost_cap_usd = max(Decimal("0"), cost_cap_usd - answer_reserve)
+        request = _Request(stage, config, mode, run_id, cost_cap_usd, trace_id)
 
-        candidates = self._breaker.select_chain(stage_cfg.chain)
-        primary_spec = stage_cfg.chain[0]
-        last_failed_spec: str | None = None
+        models = self._breaker.select_chain(config.chain)
+        failed_model: str | None = None
         last_error: Exception | None = None
-        total_attempts = 0
-        char_count = message_char_count(messages)
 
-        for idx, model_spec in enumerate(candidates):
+        for position, model_spec in enumerate(models):
             provider, model_name = parse_model_spec(model_spec)
-            fallback_from = last_failed_spec or (
-                primary_spec if model_spec != primary_spec else None
-            )
-            attempt_key = call_key if idx == 0 else f"{call_key}:fb{idx}"
-            reserved_usd = self._pricing.estimate_reservation_from_chars(
+            fallback_from = failed_model
+            if fallback_from is None and model_spec != config.chain[0]:
+                fallback_from = config.chain[0]
+            key = await self._reserve(
+                request,
                 model_spec,
-                char_count=char_count,
-                max_output_tokens=stage_cfg.max_output_tokens,
-                prompt_cache=stage_cfg.prompt_cache,
+                call_key if position == 0 else f"{call_key}:fb{position}",
+                messages,
+                fallback_from,
             )
+            if fallback_from is not None and position == 0:
+                _count_fallback(stage, fallback_from, model_spec, "circuit_open")
 
-            attempt_key = await self._reserve_if_db(
-                run_id=run_id,
-                call_key=attempt_key,
-                stage=stage,
+            async with self._semaphores[provider]:
+                attempts = position + 1
+                try:
+                    response = await self._call_model(request, model_spec, schema, messages)
+                except Exception as exc:
+                    await self._abandon(run_id, key)
+                    reason = _fallback_reason(exc)
+                    if reason is None:
+                        raise
+                    self._record_failure(request, model_spec, reason, exc)
+                    failed_model, last_error = model_spec, exc
+                    if position + 1 < len(models):
+                        _count_fallback(stage, model_spec, models[position + 1], reason)
+                    continue
+
+                await self._settle(request, key, response)
+                if response.parsed is None:
+                    attempts += 1
+                    response = await self._retry_wrong_form(
+                        request, model_spec, key, schema, messages, response, fallback_from
+                    )
+
+            assert response.parsed is not None
+            self._record_success(request, model_spec, response)
+            return GatewayResult(
+                parsed=response.parsed,
+                model_spec=model_spec,
                 provider=provider,
                 model_name=model_name,
-                reserved_usd=reserved_usd,
                 fallback_from=fallback_from,
-                effective_cap_usd=effective_cap_usd,
+                tokens=response.tokens,
+                cost_usd=response.cost_usd,
+                pricing_version=response.pricing_version,
+                latency_ms=response.latency_ms,
+                attempts=attempts,
             )
 
-            if fallback_from is not None and idx == 0:
-                await self._emit_fallback(
-                    stage=stage,
-                    from_model=fallback_from,
-                    to_model=model_spec,
-                    reason="circuit_open",
-                )
-
-            sem = self._semaphores[provider]
-            async with sem:
-                total_attempts += 1
-                try:
-                    (
-                        _raw,
-                        parsed,
-                        parse_err,
-                        tokens,
-                        actual_usd,
-                        pricing_version,
-                        latency_ms,
-                    ) = await self._invoke_once(
-                        model_spec=model_spec,
-                        provider=provider,
-                        model_name=model_name,
-                        stage_name=stage,
-                        stage_cfg=stage_cfg,
-                        schema=schema,
-                        messages=messages,
-                    )
-                except CostReserveReachedError:
-                    await self._abandon_if_db(run_id=run_id, call_key=attempt_key)
-                    raise
-                except PromptTooLargeError as exc:
-                    await self._abandon_if_db(run_id=run_id, call_key=attempt_key)
-                    wk_llm_calls_total.labels(
-                        provider=provider, model=model_name, stage=stage, outcome="prompt_too_large"
-                    ).inc()
-                    last_failed_spec = model_spec
-                    last_error = exc
-                    if idx + 1 < len(candidates):
-                        await self._emit_fallback(
-                            stage=stage,
-                            from_model=model_spec,
-                            to_model=candidates[idx + 1],
-                            reason="prompt_too_large",
-                        )
-                    continue
-                except (ProviderSafetyBlockError, ModelRefusalError) as exc:
-                    await self._abandon_if_db(run_id=run_id, call_key=attempt_key)
-                    reason = (
-                        "safety_block"
-                        if isinstance(exc, ProviderSafetyBlockError)
-                        else "refusal"
-                    )
-                    if isinstance(exc, ProviderSafetyBlockError):
-                        self._breaker.record_failure(model_spec)
-                    wk_llm_calls_total.labels(
-                        provider=provider, model=model_name, stage=stage, outcome=reason
-                    ).inc()
-                    logger.warning(
-                        "llm_model_blocked_or_refused",
-                        run_id=str(run_id) if run_id else None,
-                        stage=stage,
-                        provider=provider,
-                        model=model_name,
-                        reason=reason,
-                    )
-                    last_failed_spec = model_spec
-                    last_error = exc
-                    if idx + 1 < len(candidates):
-                        await self._emit_fallback(
-                            stage=stage,
-                            from_model=model_spec,
-                            to_model=candidates[idx + 1],
-                            reason=reason,
-                        )
-                    continue
-                except Exception as exc:
-                    if not is_transient_provider_exception(exc):
-                        await self._abandon_if_db(run_id=run_id, call_key=attempt_key)
-                        raise
-                    await self._abandon_if_db(run_id=run_id, call_key=attempt_key)
-                    self._breaker.record_failure(model_spec)
-                    wk_llm_calls_total.labels(
-                        provider=provider, model=model_name, stage=stage, outcome="transient_error"
-                    ).inc()
-                    logger.warning(
-                        "llm_transient_failure",
-                        run_id=str(run_id) if run_id else None,
-                        stage=stage,
-                        provider=provider,
-                        model=model_name,
-                        error_type=type(exc).__name__,
-                    )
-                    last_failed_spec = model_spec
-                    last_error = exc
-                    if idx + 1 < len(candidates):
-                        await self._emit_fallback(
-                            stage=stage,
-                            from_model=model_spec,
-                            to_model=candidates[idx + 1],
-                            reason="transient_error",
-                        )
-                    continue
-
-                # Non-transient response received: settle billing (even if JSON parse failed!).
-                await self._settle_if_db(
-                    run_id=run_id,
-                    call_key=attempt_key,
-                    actual_usd=actual_usd,
-                    tokens=tokens,
-                    pricing_version=pricing_version,
-                    latency_ms=latency_ms,
-                    trace_id=trace_id,
-                )
-
-                if parse_err is None and parsed is not None:
-                    self._breaker.record_success(model_spec)
-                    self._record_success_metrics(
-                        provider=provider,
-                        model_name=model_name,
-                        stage=stage,
-                        mode=mode,
-                        latency_ms=latency_ms,
-                        tokens=tokens,
-                        cost_usd=actual_usd,
-                    )
-                    return GatewayResult(
-                        parsed=parsed,
-                        model_spec=model_spec,
-                        provider=provider,
-                        model_name=model_name,
-                        fallback_from=fallback_from,
-                        tokens=tokens,
-                        cost_usd=actual_usd,
-                        pricing_version=pricing_version,
-                        latency_ms=latency_ms,
-                        attempts=total_attempts,
-                    )
-
-                _meta = getattr(_raw, "response_metadata", None) or {}
-                logger.warning(
-                    "llm_parse_error",
-                    stage=stage,
-                    model=model_spec,
-                    stop_reason=_meta.get("stop_reason") or _meta.get("finish_reason"),
-                    error=f"{type(parse_err).__name__}: {str(parse_err)[:400]}",
-                )
-                # Parse error: retry SAME model ONCE with error hint; never fall back.
-                hint = (
-                    (
-                        "Your previous response was cut off at the output limit of "
-                        f"{stage_cfg.max_output_tokens} tokens, so it was unusable. Return a "
-                        "complete but much shorter response, at most half that length: keep "
-                        "only the most important items."
-                    )
-                    if _was_cut_off(_raw, parse_err)
-                    else (
-                        "Your previous response did not match the required JSON schema. "
-                        f"Validation error: {type(parse_err).__name__}."
-                    )
-                )
-                wk_llm_calls_total.labels(
-                    provider=provider, model=model_name, stage=stage, outcome="parse_error"
-                ).inc()
-                retry_key = f"{attempt_key}:parse_retry"
-                retry_messages = [
-                    *messages,
-                    HumanMessage(
-                        content=f"{hint} Return valid JSON strictly matching the schema "
-                        "with all required fields."
-                    ),
-                ]
-                retry_reserved = self._pricing.estimate_reservation_from_chars(
-                    model_spec,
-                    char_count=message_char_count(retry_messages),
-                    max_output_tokens=stage_cfg.max_output_tokens,
-                    prompt_cache=stage_cfg.prompt_cache,
-                )
-                retry_key = await self._reserve_if_db(
-                    run_id=run_id,
-                    call_key=retry_key,
-                    stage=stage,
-                    provider=provider,
-                    model_name=model_name,
-                    reserved_usd=retry_reserved,
-                    fallback_from=fallback_from,
-                    effective_cap_usd=effective_cap_usd,
-                )
-                total_attempts += 1
-                try:
-                    (
-                        _r_raw,
-                        r_parsed,
-                        r_parse_err,
-                        r_tokens,
-                        r_actual_usd,
-                        r_pricing_version,
-                        r_latency_ms,
-                    ) = await self._invoke_once(
-                        model_spec=model_spec,
-                        provider=provider,
-                        model_name=model_name,
-                        stage_name=stage,
-                        stage_cfg=stage_cfg,
-                        schema=schema,
-                        messages=retry_messages,
-                    )
-                except CostReserveReachedError:
-                    await self._abandon_if_db(run_id=run_id, call_key=retry_key)
-                    raise
-                except Exception as exc:
-                    await self._abandon_if_db(run_id=run_id, call_key=retry_key)
-                    raise InvalidModelOutputError(
-                        f"Parse retry failed for stage {stage!r} on {model_spec}: "
-                        f"{type(exc).__name__}"
-                    ) from exc
-
-                await self._settle_if_db(
-                    run_id=run_id,
-                    call_key=retry_key,
-                    actual_usd=r_actual_usd,
-                    tokens=r_tokens,
-                    pricing_version=r_pricing_version,
-                    latency_ms=r_latency_ms,
-                    trace_id=trace_id,
-                )
-                if r_parse_err is None and r_parsed is not None:
-                    self._breaker.record_success(model_spec)
-                    self._record_success_metrics(
-                        provider=provider,
-                        model_name=model_name,
-                        stage=stage,
-                        mode=mode,
-                        latency_ms=r_latency_ms,
-                        tokens=r_tokens,
-                        cost_usd=r_actual_usd,
-                    )
-                    return GatewayResult(
-                        parsed=r_parsed,
-                        model_spec=model_spec,
-                        provider=provider,
-                        model_name=model_name,
-                        fallback_from=fallback_from,
-                        tokens=r_tokens,
-                        cost_usd=r_actual_usd,
-                        pricing_version=r_pricing_version,
-                        latency_ms=r_latency_ms,
-                        attempts=total_attempts,
-                    )
-                wk_llm_calls_total.labels(
-                    provider=provider,
-                    model=model_name,
-                    stage=stage,
-                    outcome="invalid_model_output",
-                ).inc()
-                raise InvalidModelOutputError(
-                    f"Model {model_spec} returned invalid structured output twice "
-                    f"for stage {stage!r}"
-                )
-
         raise ProviderUnavailableError(
-            f"All models failed for stage {stage!r} in preset {resolved_preset_id!r}",
+            f"All models failed for stage {stage!r} in preset {preset_id!r}",
             details={
                 "stage": stage,
-                "preset_id": resolved_preset_id,
+                "preset_id": preset_id,
                 "last_error": type(last_error).__name__ if last_error else "unknown",
             },
         )
+
+    async def _retry_wrong_form[T: BaseModel](
+        self,
+        request: _Request,
+        model_spec: str,
+        first_key: str,
+        schema: type[T],
+        messages: Sequence[BaseMessage],
+        first: _Response[T],
+        fallback_from: str | None,
+    ) -> _Response[T]:
+        """Ask the same model once more, telling it what was wrong with its answer."""
+        metadata = getattr(first.raw, "response_metadata", None) or {}
+        logger.warning(
+            "llm_parse_error",
+            stage=request.stage,
+            model=model_spec,
+            stop_reason=metadata.get("stop_reason") or metadata.get("finish_reason"),
+            error=f"{type(first.parse_error).__name__}: {str(first.parse_error)[:400]}",
+        )
+        _count_call(request.stage, model_spec, "parse_error")
+
+        messages = [*messages, _wrong_form_hint(first, request.config.max_output_tokens)]
+        key = await self._reserve(
+            request, model_spec, f"{first_key}:parse_retry", messages, fallback_from
+        )
+        try:
+            response = await self._call_model(request, model_spec, schema, messages)
+        except Exception as exc:
+            await self._abandon(request.run_id, key)
+            raise InvalidModelOutputError(
+                f"Parse retry failed for stage {request.stage!r} on {model_spec}: "
+                f"{type(exc).__name__}"
+            ) from exc
+        await self._settle(request, key, response)
+        if response.parsed is None:
+            _count_call(request.stage, model_spec, "invalid_model_output")
+            raise InvalidModelOutputError(
+                f"Model {model_spec} returned invalid structured output twice "
+                f"for stage {request.stage!r}"
+            )
+        return response
+
+    async def _call_model[T: BaseModel](
+        self,
+        request: _Request,
+        model_spec: str,
+        schema: type[T],
+        messages: Sequence[BaseMessage],
+    ) -> _Response[T]:
+        provider, model_name = parse_model_spec(model_spec)
+        config = request.config
+        prepared = prepare_messages_for_provider(
+            messages,
+            provider=provider,
+            model_name=model_name,
+            prompt_cache=config.prompt_cache,
+        )
+        model = self._model_builder(
+            model_spec,
+            max_output_tokens=config.max_output_tokens,
+            timeout_seconds=config.timeout_seconds,
+            max_retries=2 if request.stage in WRITER_STAGES else 1,
+            api_key=provider_api_key(self._secrets, provider) or None,
+        )
+        runnable = model.with_structured_output(schema, method="json_schema", include_raw=True)
+        # The SDK retries on its own, so allow for three tries of the stage's own timeout.
+        time_limit = min(MAX_CALL_SECONDS, max(config.timeout_seconds * 3, 60.0))
+        start = time.monotonic()
+        async with asyncio.timeout(time_limit):
+            try:
+                answer = await runnable.ainvoke(prepared)
+            except Exception as exc:
+                if not is_sdk_parse_error(exc):
+                    raise
+                answer = {"raw": None, "parsed": None, "parsing_error": exc}
+        latency_ms = int((time.monotonic() - start) * 1000)
+
+        raw = answer["raw"]
+        check_response_safety_and_refusal(provider, raw)
+        parsed, parse_error = parse_response(answer, schema)
+        if raw is None:
+            # The provider billed this call but the SDK dropped the usage: assume the worst case.
+            tokens = TokenUsage(
+                input_tokens=estimate_input_tokens(message_char_count(messages), provider),
+                output_tokens=config.max_output_tokens,
+            )
+        else:
+            tokens = normalize_usage_metadata(
+                provider,
+                getattr(raw, "usage_metadata", None),
+                getattr(raw, "response_metadata", None),
+            )
+        cost_usd, pricing_version = self._pricing.compute_actual_cost_usd(model_spec, tokens)
+        return _Response(raw, parsed, parse_error, tokens, cost_usd, pricing_version, latency_ms)
+
+    async def _reserve(
+        self,
+        request: _Request,
+        model_spec: str,
+        call_key: str,
+        messages: Sequence[BaseMessage],
+        fallback_from: str | None,
+    ) -> str:
+        """Reserve the call and return its ``llm_usage`` key.
+
+        A node that runs again after a crash calls the model again, so it needs its own row:
+        reusing the old one would skip the cap check and lose the second charge.
+        """
+        provider, model_name = parse_model_spec(model_spec)
+        reserved_usd = self._pricing.estimate_reservation_from_chars(
+            model_spec,
+            char_count=message_char_count(messages),
+            max_output_tokens=request.config.max_output_tokens,
+            prompt_cache=request.config.prompt_cache,
+        )
+        if self._db_pool is None or request.run_id is None:
+            return call_key
+        key = call_key
+        async with self._db_pool.connection() as conn, conn.transaction():
+            for repeat in itertools.count(1):
+                reservation = await reserve_llm_cost(
+                    conn,
+                    run_id=request.run_id,
+                    call_key=key,
+                    stage=request.stage,
+                    provider=provider,
+                    model=model_name,
+                    reserved_usd=reserved_usd,
+                    fallback_from=fallback_from,
+                    effective_cap_usd=request.cost_cap_usd,
+                )
+                if not reservation.is_replay:
+                    break
+                if reservation.state == "reserved":
+                    await abandon_llm_cost(
+                        conn,
+                        run_id=request.run_id,
+                        call_key=key,
+                        global_daily_cap_usd=self._global_daily_cap_usd,
+                    )
+                key = f"{call_key}:r{repeat}"
+        return key
+
+    async def _settle(self, request: _Request, call_key: str, response: _Response[Any]) -> None:
+        if self._db_pool is None or request.run_id is None:
+            return
+        async with self._db_pool.connection() as conn, conn.transaction():
+            await settle_llm_cost(
+                conn,
+                run_id=request.run_id,
+                call_key=call_key,
+                actual_usd=response.cost_usd,
+                tokens=response.tokens,
+                pricing_version=response.pricing_version,
+                latency_ms=response.latency_ms,
+                trace_id=request.trace_id,
+                global_daily_cap_usd=self._global_daily_cap_usd,
+            )
+
+    async def _abandon(self, run_id: UUID | None, call_key: str) -> None:
+        if self._db_pool is None or run_id is None:
+            return
+        async with self._db_pool.connection() as conn, conn.transaction():
+            await abandon_llm_cost(
+                conn,
+                run_id=run_id,
+                call_key=call_key,
+                global_daily_cap_usd=self._global_daily_cap_usd,
+            )
+
+    def _record_failure(
+        self, request: _Request, model_spec: str, reason: str, exc: Exception
+    ) -> None:
+        # A refusal or an oversized prompt says nothing about the health of the model.
+        if reason in ("transient_error", "safety_block"):
+            self._breaker.record_failure(model_spec)
+        _count_call(request.stage, model_spec, reason)
+        logger.warning(
+            "llm_call_failed",
+            run_id=str(request.run_id) if request.run_id else None,
+            stage=request.stage,
+            model=model_spec,
+            reason=reason,
+            error_type=type(exc).__name__,
+        )
+
+    def _record_success(self, request: _Request, model_spec: str, response: _Response[Any]) -> None:
+        self._breaker.record_success(model_spec)
+        _count_call(request.stage, model_spec, "ok")
+        provider, model_name = parse_model_spec(model_spec)
+        labels = {"provider": provider, "model": model_name, "stage": request.stage}
+        wk_llm_call_duration_seconds.labels(**labels).observe(response.latency_ms / 1000.0)
+        for kind, count in response.tokens.as_metrics_dict().items():
+            if count > 0:
+                wk_llm_tokens_total.labels(**labels, token_kind=kind).inc(count)
+        wk_llm_cost_usd_total.labels(**labels, mode=request.mode).inc(float(response.cost_usd))
+
+
+def _fallback_reason(exc: Exception) -> str | None:
+    """Why the next model should be tried, or None when that would not help."""
+    if isinstance(exc, PromptTooLargeError):
+        return "prompt_too_large"
+    if isinstance(exc, ProviderSafetyBlockError):
+        return "safety_block"
+    if isinstance(exc, ModelRefusalError):
+        return "refusal"
+    return "transient_error" if is_transient_provider_exception(exc) else None
+
+
+def _wrong_form_hint(response: _Response[Any], max_output_tokens: int) -> HumanMessage:
+    if was_cut_off(response.raw, response.parse_error):
+        problem = (
+            "Your previous response was cut off at the output limit of "
+            f"{max_output_tokens} tokens, so it was unusable. Return a "
+            "complete but much shorter response, at most half that length: keep "
+            "only the most important items."
+        )
+    else:
+        problem = (
+            "Your previous response did not match the required JSON schema. "
+            f"Validation error: {type(response.parse_error).__name__}."
+        )
+    return HumanMessage(
+        content=f"{problem} Return valid JSON strictly matching the schema "
+        "with all required fields."
+    )
+
+
+def _count_call(stage: str, model_spec: str, outcome: str) -> None:
+    provider, model_name = parse_model_spec(model_spec)
+    wk_llm_calls_total.labels(
+        provider=provider, model=model_name, stage=stage, outcome=outcome
+    ).inc()
+
+
+def _count_fallback(stage: str, from_model: str, to_model: str, reason: str) -> None:
+    wk_llm_fallbacks_total.labels(
+        stage=stage, from_model=from_model, to_model=to_model, reason=reason
+    ).inc()
 
 
 def make_embedding_usage_recorder(
@@ -743,7 +479,8 @@ def make_embedding_usage_recorder(
     pricing: PricingConfig,
     global_daily_cap_usd: Decimal | None = None,
 ) -> Callable[..., Awaitable[None]]:
-    """Build a ``UsageRecorder`` callback wiring M2 ``EmbeddingClient`` to ``llm_usage``."""
+    """Return the callback with which ``EmbeddingClient`` books the cost of its calls."""
+
     async def _record(
         *,
         run_id: UUID | None,

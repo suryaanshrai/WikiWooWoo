@@ -9,27 +9,30 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
 from wikiwoowoo.agent.candidates import fetch_action, fetch_sends, new_candidates, unread
+from wikiwoowoo.agent.deps import AgentDeps
+from wikiwoowoo.agent.evidence import load_evidence_by_label, retrieve_passages
+from wikiwoowoo.agent.progress import set_run_phase
 from wikiwoowoo.agent.prompts import build_judge_messages, build_pick_articles_messages
 from wikiwoowoo.agent.schemas import JudgeVerdict, PickArticlesOutput
+from wikiwoowoo.agent.search_tools import search_wikipedia
 from wikiwoowoo.agent.shared_nodes import (
     FAST_EVIDENCE_LIMIT,
     FAST_EXTRA_EVIDENCE,
     LLM_RETRY_POLICY,
     call_model,
     make_shared_nodes,
+    needs_clarification,
     retrieval_query,
     support_by_claim_text,
 )
 from wikiwoowoo.agent.state import ResearchState
-from wikiwoowoo.agent.tools import (
-    AgentDeps,
-    exec_retrieve_passages,
-    exec_search_wikipedia,
-    load_all_run_evidence_map,
-    set_run_phase,
-)
 from wikiwoowoo.agent.validator import extract_numbers_years_and_proper_nouns
 from wikiwoowoo.core.logging import get_logger
+from wikiwoowoo.db.repos.tool_budget import (
+    MAX_FAILED_FETCHES_PER_RUN,
+    MAX_FETCHES_PER_RUN,
+    MAX_SEARCHES_PER_RUN,
+)
 from wikiwoowoo.llm.errors import (
     CostReserveReachedError,
     InvalidModelOutputError,
@@ -61,9 +64,9 @@ def _needs_another_article(state: ResearchState) -> bool:
         and not state.get("revision_round")
         and not state.get("out_of_scope")
         and not state.get("cost_cap_hit")
-        and int(state.get("searches_used") or 0) < 3
-        and int(state.get("fetches_used") or 0) < 3
-        and int(state.get("fetch_failures") or 0) < 3
+        and int(state.get("searches_used") or 0) < MAX_SEARCHES_PER_RUN
+        and int(state.get("fetches_used") or 0) < MAX_FETCHES_PER_RUN
+        and int(state.get("fetch_failures") or 0) < MAX_FAILED_FETCHES_PER_RUN
     )
 
 
@@ -78,7 +81,6 @@ def _query_for(missing: str) -> str:
 
 
 def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
-    """Compile the fast-mode LangGraph pipeline."""
     shared = make_shared_nodes(deps, mode="fast")
 
     async def search(state: ResearchState) -> dict[str, Any]:
@@ -88,14 +90,13 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
             query = _query_for(_missing_parts(state)[0])
         else:
             query = str(state.get("first_query") or state["question"])[:300]
-        status, cands, snap = await exec_search_wikipedia(
+        status, found, budget = await search_wikipedia(
             deps, run_id=run_id, unit_key=f"fast_s{extra_round + 1}", query=query
         )
-        new_cands = new_candidates(state.get("candidates") or [], cands)
         updates: dict[str, Any] = {
-            "candidates": new_cands,
-            "search_log": [f"{query!r}: {status}, {len(cands)} results"],
-            "searches_used": snap["searches_used"],
+            "candidates": new_candidates(state.get("candidates") or [], found),
+            "search_log": [f"{query!r}: {status}, {len(found)} results"],
+            "searches_used": budget.searches_used,
             "revision_round": extra_round,
         }
         if status == "budget_exhausted":
@@ -106,7 +107,7 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         eligible = unread(state.get("candidates") or [], state.get("article_outcomes") or [])
         by_id = {int(c["page_id"]): c for c in eligible}
         extra_round = int(state.get("revision_round") or 0)
-        fetches_left = 3 - max(
+        fetches_left = MAX_FETCHES_PER_RUN - max(
             int(state.get("fetches_used") or 0), int(state.get("fetch_failures") or 0)
         )
         # Compared subjects and chosen meanings are always read; the model fills the rest.
@@ -155,15 +156,15 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         ]
         if state.get("revision_round"):
             queries = [(" ".join(_missing_parts(state)), FAST_EXTRA_EVIDENCE)]
-        call_idx = int(state.get("retrieve_calls") or 0)
+        call_no = int(state.get("retrieve_calls") or 0)
         labels: list[str] = []
         for query, k in queries:
-            call_idx += 1
-            items = await exec_retrieve_passages(
-                deps, run_id=run_id, query=query, mode="fast", k=k, call_idx=call_idx
+            call_no += 1
+            items = await retrieve_passages(
+                deps, run_id=run_id, query=query, mode="fast", k=k, call_no=call_no
             )
             labels.extend(i.label for i in items)
-        return {"evidence_labels": labels, "retrieve_calls": call_idx}
+        return {"evidence_labels": labels, "retrieve_calls": call_no}
 
     async def light_judge(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
@@ -171,7 +172,6 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         if not raw_draft:
             return {}
         await set_run_phase(deps, run_id, "judging")
-        ev_map = await load_all_run_evidence_map(deps, run_id=run_id)
         val_report = state.get("validation_report") or {}
         try:
             res = await call_model(
@@ -183,10 +183,10 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                     question=state["question"],
                     sub_questions=list(state.get("sub_questions") or []),
                     draft=raw_draft,
-                    evidence_by_label=ev_map,
+                    evidence_by_label=await load_evidence_by_label(deps, run_id),
                     drift_warnings=list(val_report.get("drift_warnings") or []),
-                    searches_left=max(0, 3 - int(state.get("searches_used") or 0)),
-                    fetches_left=max(0, 3 - int(state.get("fetches_used") or 0)),
+                    searches_left=MAX_SEARCHES_PER_RUN - int(state.get("searches_used") or 0),
+                    fetches_left=MAX_FETCHES_PER_RUN - int(state.get("fetches_used") or 0),
                     revision_round=0,
                     light=True,
                 ),
@@ -206,22 +206,12 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
             return "write"
         if state.get("cost_cap_hit"):
             return "retrieve"
-        if (
-            deps.settings.FAST_CLARIFY_POSITION == "before_search"
-            and state.get("interactive")
-            and state.get("ambiguity_options")
-            and not state.get("clarification_answer")
-        ):
+        if deps.settings.FAST_CLARIFY_POSITION == "before_search" and needs_clarification(state):
             return "clarify"
         return "search"
 
     def route_after_search(state: ResearchState) -> str:
-        if (
-            deps.settings.FAST_CLARIFY_POSITION == "after_search"
-            and state.get("interactive")
-            and state.get("ambiguity_options")
-            and not state.get("clarification_answer")
-        ):
+        if deps.settings.FAST_CLARIFY_POSITION == "after_search" and needs_clarification(state):
             return "clarify"
         return "pick_articles"
 

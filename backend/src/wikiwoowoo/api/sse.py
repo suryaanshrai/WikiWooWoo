@@ -1,4 +1,4 @@
-"""SSE EventHub (LISTEN wk_events / wk_user), wire framing, and per-user stream caps (ADR-012)."""
+"""Live events: one Postgres LISTEN connection that wakes all open streams of this process."""
 
 from __future__ import annotations
 
@@ -33,7 +33,6 @@ def format_sse_frame(
     data: dict[str, Any],
     event_id: int | str | None = None,
 ) -> str:
-    """Serialize one SSE event frame with optional ``id:`` line."""
     lines: list[str] = []
     if event_id is not None:
         lines.append(f"id: {event_id}")
@@ -44,10 +43,7 @@ def format_sse_frame(
 
 
 class EventHub:
-    """In-process fanout hub backed by one dedicated Postgres ``LISTEN`` connection.
-
-    Also enforces the per-user concurrent SSE stream cap across both run and user streams.
-    """
+    """Wakes open streams when Postgres announces something, and limits streams per user."""
 
     def __init__(
         self,
@@ -80,7 +76,7 @@ class EventHub:
             return self._user_stream_counts.get(user_id, 0)
 
     def acquire_stream(self, user_id: uuid.UUID, *, stream_type: str) -> None:
-        """Reserve one concurrent SSE slot for ``user_id`` or raise HTTP 429."""
+        """Take one of the user's stream places or raise a 429."""
         with self._stream_lock:
             current = self._user_stream_counts.get(user_id, 0)
             if current >= self._max_streams_per_user:
@@ -94,7 +90,6 @@ class EventHub:
         wk_sse_connections_active.labels(stream_type=stream_type).inc()
 
     def release_stream(self, user_id: uuid.UUID, *, stream_type: str) -> None:
-        """Release a previously reserved SSE slot for ``user_id``."""
         with self._stream_lock:
             current = self._user_stream_counts.get(user_id, 0)
             if current <= 1:
@@ -163,7 +158,7 @@ class EventHub:
             try:
                 q.put_nowait(seq)
             except asyncio.QueueFull:
-                # Subscriber will re-read all missing rows from Postgres on next wakeup.
+                # Nothing is lost: the stream reads all missing rows from Postgres when it wakes.
                 pass
 
     def _dispatch_user_notify(self, payload: str) -> None:

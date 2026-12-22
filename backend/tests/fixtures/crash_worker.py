@@ -1,4 +1,4 @@
-"""Standalone worker process for the cross-process kill -9 fault test.
+"""A worker process that the crash test kills.
 
 Usage: python crash_worker.py <hold|finish> <ready_file>   (DB url in WK_TEST_DB_URL)
 
@@ -19,8 +19,7 @@ from langgraph.graph import END, START, StateGraph
 
 from wikiwoowoo.core.config import SecretsBundle, Settings
 from wikiwoowoo.db.pools import configure_windows_event_loop, create_app_pool
-from wikiwoowoo.db.repos import ledger as ledger_repo
-from wikiwoowoo.db.repos import runs as runs_repo
+from wikiwoowoo.db.repos import run_endings, tool_budget
 from wikiwoowoo.worker.runner import RunExecutionContext, RunWorker
 
 
@@ -47,8 +46,8 @@ async def main(mode: str, ready: Path) -> None:
     async def executor(ctx: RunExecutionContext) -> None:
         async def spend(_: S) -> S:
             async with ctx.pool.connection() as conn:
-                res = await ledger_repo.reserve_search(conn, run_id=ctx.run_id, unit_key="q1")
-                await ledger_repo.settle_search(
+                res = await tool_budget.reserve_search(conn, run_id=ctx.run_id, unit_key="q1")
+                await tool_budget.settle_search(
                     conn, run_id=ctx.run_id, unit_key="q1", succeeded=True, result={"n": 1}
                 )
                 await conn.commit()
@@ -60,7 +59,7 @@ async def main(mode: str, ready: Path) -> None:
                 await asyncio.to_thread(ready.write_text, "ready")
                 await asyncio.sleep(3600)
             async with ctx.pool.connection() as conn:
-                await runs_repo.complete_run(
+                await run_endings.complete_run(
                     conn,
                     run_id=ctx.run_id,
                     end_reason="answered",

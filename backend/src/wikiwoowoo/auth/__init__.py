@@ -1,1 +1,1 @@
-"""Authentication, token, password, Turnstile, and IP utilities (SEC-1, D-54/69/76)."""
+"""Passwords, tokens, captcha and client addresses."""

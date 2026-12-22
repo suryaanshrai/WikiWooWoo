@@ -1,5 +1,5 @@
 # ruff: noqa: E501, S311
-"""Locust scenarios S1-S7 (docs/05-performance/load-and-observability.md section 2).
+"""Load test scenarios S1 to S7.
 
 Select a scenario by class name:  locust -f loadtest/locustfile.py -H http://127.0.0.1:18080 S1Steady
 Users are pre-seeded with seed_users.py (load0..loadN-1@example.test). Env: WK_LOAD_USERS (pool size),
@@ -54,7 +54,7 @@ class WikiUser(HttpUser):
     def on_start(self) -> None:
         self.email = f"load{next(_idx) % POOL}@example.test"
         self.token = ""
-        for _ in range(4):  # SEC-5 login rate limit is per IP: honour Retry-After
+        for _ in range(4):  # the login limit counts per address
             with self.client.post(
                 "/v1/auth/login", json={"email": self.email, "password": PASSWORD},
                 name="login", catch_response=True,

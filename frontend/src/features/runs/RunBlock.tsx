@@ -17,7 +17,7 @@ const DONE_LABEL: Record<string, string> = {
   expired: 'Expired',
 }
 
-/** FR-6: whether the finish notification arrived or is waiting for another attempt. */
+/** Whether the finish notification arrived or is waiting for another attempt. */
 function notificationText(n: { status: string; attempts: number }): string | null {
   switch (n.status) {
     case 'delivered_browser':

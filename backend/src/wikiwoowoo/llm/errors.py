@@ -1,4 +1,4 @@
-"""Domain exceptions for LLM gateway, providers, structured output, and cost caps."""
+"""Errors of the model gateway."""
 
 from __future__ import annotations
 
@@ -6,26 +6,24 @@ from wikiwoowoo.core.errors import AppError
 
 
 class LLMError(AppError):
-    """Base error for LLM gateway operations."""
-
     http_status = 502
     default_code = "llm_error"
 
 
 class TransientProviderError(LLMError):
-    """Retryable/fallback-eligible error (429, 5xx, timeout, connection failure)."""
+    """The provider is busy or unreachable; another model may answer."""
 
     default_code = "provider_transient_error"
 
 
 class ProviderSafetyBlockError(LLMError):
-    """Gemini prompt/response safety block (converted from non-raising response metadata)."""
+    """Gemini blocked the prompt or the answer."""
 
     default_code = "provider_safety_block"
 
 
 class ModelRefusalError(LLMError):
-    """Explicit model refusal (non-retryable on same model; may fall back once)."""
+    """The model refused to answer."""
 
     default_code = "model_refusal"
 
@@ -37,27 +35,27 @@ class OutputParseError(LLMError):
 
 
 class InvalidModelOutputError(LLMError):
-    """Structured output remained invalid after the allowed single retry."""
+    """The answer did not fit the schema, twice."""
 
     default_code = "invalid_model_output"
 
 
 class ProviderUnavailableError(LLMError):
-    """Every model in the stage's fallback chain failed."""
+    """Every model of the stage failed."""
 
     http_status = 503
     default_code = "provider_unavailable"
 
 
 class CostReserveReachedError(LLMError):
-    """Reservation would exceed per-run cap or pre-write research budget."""
+    """The call could cost more than the run may still spend."""
 
     http_status = 409
     default_code = "cost_cap"
 
 
 class PromptTooLargeError(LLMError):
-    """Prompt exceeds a hard model token cliff (e.g. Haiku 5.5 > 95k tokens)."""
+    """The prompt is over the model's input limit."""
 
     http_status = 400
     default_code = "prompt_too_large"

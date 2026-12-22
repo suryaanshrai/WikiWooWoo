@@ -1,18 +1,17 @@
-"""Chats repository enforcing MU-1 UserContext isolation and cursor pagination (FR-17)."""
+"""Queries for the chats of one user."""
 
 from __future__ import annotations
 
-import base64
-import json
 import uuid
 from datetime import datetime
 from typing import Any, Literal
 
 from psycopg import AsyncConnection
 
-from wikiwoowoo.core.errors import BadRequestError, ConflictError, NotFoundError
+from wikiwoowoo.core.errors import ConflictError, NotFoundError
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.context import UserContext
+from wikiwoowoo.db.cursor import decode_cursor, encode_cursor
 
 ChatStatusFilter = Literal["active", "archived", "all"]
 ChatStatus = Literal["active", "archived"]
@@ -41,36 +40,12 @@ _SUMMARY_SELECT = """
 """
 
 
-def encode_chat_cursor(sort_ts: datetime, chat_id: uuid.UUID) -> str:
-    """Encode an opaque base64url cursor from ``(sort_ts, chat_id)``."""
-    raw = json.dumps(
-        {"ts": sort_ts.isoformat(), "id": str(chat_id)},
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
-
-
-def decode_chat_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
-    """Decode a chat pagination cursor or raise BadRequestError('invalid_cursor')."""
-    try:
-        padded = cursor + "=" * (-len(cursor) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
-        if not isinstance(payload, dict) or "ts" not in payload or "id" not in payload:
-            raise ValueError("Missing cursor keys")
-        ts = datetime.fromisoformat(str(payload["ts"]))
-        chat_id = uuid.UUID(str(payload["id"]))
-        return ts, chat_id
-    except Exception as exc:
-        raise BadRequestError("Invalid pagination cursor.", code="invalid_cursor") from exc
-
-
 async def create_chat(
     conn: AsyncConnection[Any],
     ctx: UserContext,
     *,
     title: str = "New research",
 ) -> dict[str, Any]:
-    """Create a new active chat owned by ``ctx.user_id``."""
     ctx.require_scope("runs:write")
     chat_id = new_uuid7()
     cur = await conn.execute(
@@ -97,7 +72,6 @@ async def list_chats(
     limit: int = 20,
     cursor: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, bool]:
-    """Return a page of chats owned by ``ctx.user_id`` ordered by recency."""
     ctx.require_scope("runs:read")
     conditions = ["c.user_id = %s"]
     params: list[Any] = [ctx.user_id]
@@ -107,7 +81,7 @@ async def list_chats(
         params.append(status)
 
     if cursor is not None:
-        sort_ts, cursor_id = decode_chat_cursor(cursor)
+        sort_ts, cursor_id = decode_cursor(cursor)
         conditions.append("(COALESCE(c.last_run_at, c.created_at), c.id) < (%s, %s)")
         params.extend([sort_ts, cursor_id])
 
@@ -130,7 +104,7 @@ async def list_chats(
     if has_more and page:
         last = page[-1]
         sort_val: datetime = last["last_run_at"] or last["created_at"]
-        next_cursor = encode_chat_cursor(sort_val, last["id"])
+        next_cursor = encode_cursor(sort_val, last["id"])
     return page, next_cursor, has_more
 
 
@@ -139,7 +113,7 @@ async def get_chat_summary(
     ctx: UserContext,
     chat_id: uuid.UUID,
 ) -> dict[str, Any]:
-    """Fetch one chat summary scoped to ``ctx.user_id`` (MU-1 404)."""
+    """Return one chat of the user, or raise 404."""
     ctx.require_scope("runs:read")
     cur = await conn.execute(
         f"""
@@ -159,7 +133,7 @@ async def get_chat_detail(
     ctx: UserContext,
     chat_id: uuid.UUID,
 ) -> dict[str, Any]:
-    """Fetch chat metadata plus ordered run summaries scoped to ``ctx.user_id``."""
+    """Return a chat with its runs, oldest first."""
     summary = await get_chat_summary(conn, ctx, chat_id)
     runs_cur = await conn.execute(
         """
@@ -183,7 +157,7 @@ async def update_chat(
     title: str | None = None,
     status: ChatStatus | None = None,
 ) -> dict[str, Any]:
-    """Rename or archive/unarchive a chat owned by ``ctx.user_id`` (MU-1 404)."""
+    """Rename, archive or restore a chat of the user."""
     ctx.require_scope("runs:write")
     sets: list[str] = ["updated_at = now()"]
     params: list[Any] = []
@@ -198,7 +172,7 @@ async def update_chat(
     cur = await conn.execute(
         f"""
         UPDATE chats
-        SET {', '.join(sets)}
+        SET {", ".join(sets)}
         WHERE id = %s AND user_id = %s
         RETURNING id
         """,  # noqa: S608
@@ -215,7 +189,7 @@ async def ensure_chat_active_for_run(
     ctx: UserContext,
     chat_id: uuid.UUID,
 ) -> dict[str, Any]:
-    """Validate that a chat exists, belongs to ``ctx.user_id``, and is active (409 if archived)."""
+    """Raise 404 if the chat is not the user's and 409 if it is archived."""
     ctx.require_scope("runs:write")
     cur = await conn.execute(
         """

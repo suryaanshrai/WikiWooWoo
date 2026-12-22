@@ -1,4 +1,4 @@
-"""Authenticated user context enforced at the repository boundary (MU-1)."""
+"""Who is calling; every query for private data takes it."""
 
 from __future__ import annotations
 
@@ -13,8 +13,6 @@ DEFAULT_SESSION_SCOPES: frozenset[str] = frozenset({"runs:read", "runs:write", "
 
 @dataclass(frozen=True, slots=True)
 class UserContext:
-    """Immutable caller identity passed to all private repository methods (MU-1)."""
-
     user_id: uuid.UUID
     auth_via: Literal["session", "personal_token"] = "session"
     scopes: frozenset[str] = DEFAULT_SESSION_SCOPES
@@ -27,12 +25,7 @@ class UserContext:
         if self.auth_via not in ("session", "personal_token"):
             raise ValueError(f"Invalid auth_via: {self.auth_via!r}")
 
-    def has_scope(self, scope: str) -> bool:
-        """Return True when the caller holds the requested permission scope."""
-        return scope in self.scopes
-
     def require_scope(self, scope: str) -> None:
-        """Raise ForbiddenError if the caller lacks ``scope``."""
         if scope not in self.scopes:
             raise ForbiddenError(
                 f"Missing required scope: {scope}",

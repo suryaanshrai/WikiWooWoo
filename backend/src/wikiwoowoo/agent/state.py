@@ -1,4 +1,4 @@
-"""Primitive-only ResearchState schema for strict msgpack checkpoints (D-45, M5)."""
+"""The graph state. Only plain JSON values, because it is saved in checkpoints."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ FLOW_VERSION = 2
 
 
 def merge_unique_str(left: list[str], right: list[str]) -> list[str]:
-    """Reducer preserving order while deduplicating evidence labels across branches."""
+    """Join two lists without repeating a label, keeping the order."""
     seen = set(left)
     out = list(left)
     for item in right:
@@ -22,14 +22,10 @@ def merge_unique_str(left: list[str], right: list[str]) -> list[str]:
 
 
 class ResearchState(TypedDict):
-    """JSON/msgpack-primitive graph state stored in Postgres checkpoints.
+    """Article text never goes in here: passages are in ``run_evidence``, the state holds labels."""
 
-    Full article HTML and passage prose never enter graph state; passages live in
-    ``run_evidence`` and state carries only ``evidence_labels`` (``['E1', ...]``).
-    """
-
-    # Immutable run identity (set once at intake)
-    run_id: str  # == LangGraph thread_id
+    # Set once at the start
+    run_id: str  # also the LangGraph thread id
     user_id: str
     chat_id: str
     mode: Literal["fast", "detailed"]
@@ -39,7 +35,7 @@ class ResearchState(TypedDict):
     preset_id: str
     models: dict[str, Any]
 
-    # Analysis & clarification
+    # Analysis and clarification
     out_of_scope: NotRequired[bool]
     out_of_scope_reason: NotRequired[str | None]
     subject_term: NotRequired[str]
@@ -50,7 +46,7 @@ class ResearchState(TypedDict):
     non_interactive_dual: NotRequired[bool]
     clarification_answer: NotRequired[dict[str, Any] | None]
 
-    # Planning & research loop
+    # Planning and research loop
     first_query: NotRequired[str]
     pinned_page_ids: NotRequired[list[int]]  # compared subjects or chosen meanings: always read
     sub_questions: NotRequired[list[dict[str, Any]]]
@@ -58,7 +54,7 @@ class ResearchState(TypedDict):
     research_turns: NotRequired[int]
     retrieve_calls: NotRequired[int]
 
-    # Ledger mirrors (advisory for prompts; Postgres budget_ledger is authoritative)
+    # Copies for the prompts; the real budget is in the budget_ledger table
     searches_used: NotRequired[int]
     fetches_used: NotRequired[int]
     fetch_failures: NotRequired[int]
@@ -66,13 +62,13 @@ class ResearchState(TypedDict):
     cost_cap_hit: NotRequired[bool]
     budget_exhausted_flag: NotRequired[bool]
 
-    # Candidate & article tracking (reducers support parallel Send branches)
+    # Reducers merge what the parallel fetch branches return
     candidates: Annotated[list[dict[str, Any]], operator.add]
     article_outcomes: Annotated[list[dict[str, Any]], operator.add]
     evidence_labels: Annotated[list[str], merge_unique_str]
     search_log: NotRequired[Annotated[list[str], operator.add]]
 
-    # Writing, validation & judge
+    # Writing, validation and judge
     draft: NotRequired[dict[str, Any] | None]
     validation_report: NotRequired[dict[str, Any] | None]
     citations: NotRequired[list[dict[str, Any]]]

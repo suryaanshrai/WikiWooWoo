@@ -1,4 +1,4 @@
-"""Shared collection repository (no user_id scoping; MU-1, D-51, ADR-010)."""
+"""Queries for the article collection that all users share."""
 
 from __future__ import annotations
 
@@ -21,8 +21,6 @@ ACTIVE_RUN_STATUSES = ("queued", "running", "awaiting_clarification")
 
 @dataclass(frozen=True, slots=True)
 class ArticleStatus:
-    """Summary row from ``articles``."""
-
     page_id: int
     title: str
     canonical_url: str
@@ -41,8 +39,6 @@ class ArticleStatus:
 
 @dataclass(frozen=True, slots=True)
 class ChunkWrite:
-    """Prepared chunk ready for insertion into ``chunks``."""
-
     section_index: int
     ordinal: int
     context_prefix: str
@@ -74,7 +70,6 @@ async def get_article_status(
     conn: AsyncConnection[Any],
     page_id: int,
 ) -> ArticleStatus | None:
-    """Fetch current status of a collection article."""
     cur = await conn.execute(
         """
         SELECT page_id, title, canonical_url, rev_id, status, ingested_at, expires_at,
@@ -93,7 +88,7 @@ async def lookup_collection_status(
     conn: AsyncConnection[Any],
     page_ids: Sequence[int],
 ) -> dict[int, dict[str, Any]]:
-    """Return ``in_collection`` annotations for search candidates (FR-12)."""
+    """Tell for each page id whether the collection already holds the article."""
     ids = [int(pid) for pid in page_ids]
     if not ids:
         return {}
@@ -130,7 +125,7 @@ async def link_run_article(
     rev_id: int | None = None,
     reason: str | None = None,
 ) -> None:
-    """Idempotently record a run-to-article relation (no FK to collection)."""
+    """Record what a run did with an article; repeating it changes nothing."""
     await conn.execute(
         """
         INSERT INTO run_articles (run_id, page_id, relation, title, url, rev_id, reason)
@@ -146,24 +141,22 @@ async def get_reusable_article(
     *,
     page_id: int,
     run_id: UUID | None = None,
-    for_share: bool = True,
 ) -> ArticleStatus | None:
-    """Return article if ``ready`` and unexpired; optionally lock ``FOR SHARE`` & link.
+    """Return the article if it is ready and not expired.
 
-    When ``run_id`` is provided, inserts ``run_articles(relation='reused')`` in the same
-    transaction so purge cannot race between reuse check and link (concurrency-and-budgets.md §4.4).
+    With ``run_id`` it is locked and linked to the run in the same transaction, so the purge job
+    cannot delete it between the check and the link.
     """
-    lock_clause = "FOR SHARE" if for_share else ""
     cur = await conn.execute(
-        f"""
+        """
         SELECT page_id, title, canonical_url, rev_id, status, ingested_at, expires_at,
                purged_at, last_error, truncated, chunk_count, embedding_model, extraction_source
         FROM articles
         WHERE page_id = %s
           AND status = 'ready'
           AND expires_at > now()
-        {lock_clause}
-        """,  # noqa: S608
+        FOR SHARE
+        """,
         (page_id,),
     )
     row = await cur.fetchone()
@@ -192,7 +185,7 @@ async def try_claim_article(
     run_id: UUID,
     lease_seconds: int = 120,
 ) -> bool:
-    """Attempt to claim ingestion ownership via ``ON CONFLICT DO UPDATE`` (ADR-010)."""
+    """Become the only run that downloads this article; false if another run already is."""
     cur = await conn.execute(
         """
         INSERT INTO articles (
@@ -223,7 +216,6 @@ async def renew_article_lease(
     run_id: UUID,
     lease_seconds: int = 120,
 ) -> bool:
-    """Refresh an active ingestion lease if still owned by ``run_id``."""
     cur = await conn.execute(
         """
         UPDATE articles
@@ -250,10 +242,9 @@ async def publish_article(
     index_ttl: timedelta = timedelta(days=7),
     truncated: bool = False,
 ) -> bool:
-    """Atomically publish extracted sections, chunks, raw HTML, and article row.
+    """Save the article with its sections and chunks in one transaction.
 
-    Verifies ``ingest_owner_run == run_id`` under ``FOR UPDATE`` first; returns ``False``
-    if ownership was lost (e.g. lease expired during pause).
+    Returns false if another run has taken over the claim in the meantime.
     """
     # Megabytes of HTML: off the event loop, and before the row lock is taken.
     raw_gz = await asyncio.to_thread(gzip.compress, raw_html, 6) if raw_html is not None else None
@@ -404,7 +395,7 @@ async def mark_article_failed(
     run_id: UUID,
     reason: str,
 ) -> bool:
-    """Release an ingestion claim as ``failed`` and notify waiting runs."""
+    """Give up the claim and wake the runs that wait for this article."""
     cur = await conn.execute(
         """
         UPDATE articles
@@ -430,7 +421,7 @@ async def purge_expired_batch(
     *,
     batch_size: int = 100,
 ) -> int:
-    """Purge up to ``batch_size`` expired articles not used by active runs (D-51).
+    """Delete up to ``batch_size`` expired articles that no active run uses.
 
     A failed or abandoned re-fetch keeps the old rows and their ``expires_at``, so those count too.
     """
@@ -474,54 +465,3 @@ async def purge_expired_batch(
         (victim_ids,),
     )
     return len(victim_ids)
-
-
-async def purge_single_article(
-    conn: AsyncConnection[Any],
-    page_id: int,
-) -> str:
-    """Purge one article if no active run references it.
-
-    Returns ``'purged'``, ``'active_run'``, or ``'not_found'``.
-    """
-    locked = await conn.execute(
-        """
-        SELECT page_id
-        FROM articles
-        WHERE page_id = %s
-        FOR UPDATE
-        """,
-        (page_id,),
-    )
-    if await locked.fetchone() is None:
-        return "not_found"
-
-    active = await conn.execute(
-        """
-        SELECT r.id
-        FROM run_articles ra
-        JOIN runs r ON r.id = ra.run_id
-        WHERE ra.page_id = %s
-          AND r.status = ANY(%s)
-        LIMIT 1
-        """,
-        (page_id, list(ACTIVE_RUN_STATUSES)),
-    )
-    if await active.fetchone() is not None:
-        return "active_run"
-
-    await conn.execute("DELETE FROM chunks WHERE page_id = %s", (page_id,))
-    await conn.execute("DELETE FROM sections WHERE page_id = %s", (page_id,))
-    await conn.execute("DELETE FROM article_sources WHERE page_id = %s", (page_id,))
-    await conn.execute(
-        """
-        UPDATE articles
-        SET status = 'purged',
-            purged_at = now(),
-            chunk_count = 0,
-            expires_at = NULL
-        WHERE page_id = %s
-        """,
-        (page_id,),
-    )
-    return "purged"

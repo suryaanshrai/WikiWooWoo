@@ -1,4 +1,4 @@
-"""Eval runner (`evals/run.py`, M7): executes planned cases against Postgres."""
+"""Runs the planned cases against an eval database and saves what each run produced."""
 
 from __future__ import annotations
 
@@ -42,8 +42,8 @@ from evals.smoke_fixtures import (
     ScriptedSmokeWikimedia,
     build_smoke_fixtures,
 )
+from wikiwoowoo.agent.deps import AgentDeps
 from wikiwoowoo.agent.runner import AgentRunner, build_default_agent_runner
-from wikiwoowoo.agent.tools import AgentDeps
 from wikiwoowoo.core.config import Settings, load_settings
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.context import UserContext
@@ -52,6 +52,7 @@ from wikiwoowoo.db.pools import (
     create_app_pool,
     create_checkpointer_pool,
 )
+from wikiwoowoo.db.repos import run_clarifications, run_endings, run_queue, run_submission
 from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.llm.embeddings import EmbeddingClient
@@ -215,7 +216,7 @@ async def _seed_articles(
         sub, _ = await _submit(
             conn, ctx, chat_id, settings, "seed", "Seed articles", "fast", "seed"
         )
-        await runs_repo.cancel_run(conn, ctx, sub["run_id"])
+        await run_endings.cancel_run(conn, ctx, sub["run_id"])
         await conn.commit()
     for entry in await wiki.lookup_titles(titles):
         outcome = await pipeline.ensure_article(
@@ -249,7 +250,7 @@ async def _submit(
     preset: str,
     interactive: bool = True,
 ) -> tuple[dict[str, Any], bool]:
-    return await runs_repo.submit_run(
+    return await run_submission.submit_run(
         conn,
         ctx,
         request_id=request_id,
@@ -455,7 +456,7 @@ async def _run_case(
 
     t0 = time.perf_counter()
     async with app_pool.connection() as conn:
-        admitted = await runs_repo.admit_next_run(conn, worker_id=worker_id)
+        admitted = await run_queue.admit_next_run(conn, worker_id=worker_id)
         await conn.commit()
     assert admitted is not None
     await runner(
@@ -484,10 +485,10 @@ async def _run_case(
         if reply_text:
             opt_id, free_text = _match_clarification_option(raw_opts, str(reply_text))
             async with app_pool.connection() as conn:
-                await runs_repo.reply_clarification(
+                await run_clarifications.reply_clarification(
                     conn, user_ctx, run_id, option_id=opt_id, free_text=free_text
                 )
-                admitted_resume = await runs_repo.admit_next_run(conn, worker_id=worker_id)
+                admitted_resume = await run_queue.admit_next_run(conn, worker_id=worker_id)
                 await conn.commit()
             if admitted_resume is not None:
                 await runner(
@@ -505,7 +506,7 @@ async def _run_case(
                     "SET expires_at = now() - interval '1 minute' WHERE run_id = %s",
                     (run_id,),
                 )
-                await runs_repo.sweep_expired_clarifications(conn)
+                await run_clarifications.expire_clarifications(conn)
                 await conn.commit()
 
     latency_ms = (time.perf_counter() - t0) * 1000.0

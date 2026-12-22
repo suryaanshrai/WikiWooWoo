@@ -1,4 +1,4 @@
-"""Leader-side PG alert evaluator (OPS-3, D-73): fires webhook/email, pings HEARTBEAT_URL."""
+"""Decides from the database which operator alerts to send."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import structlog
 from psycopg import AsyncConnection
 
 from wikiwoowoo.core.config import Settings
-from wikiwoowoo.db.repos import users as users_repo
+from wikiwoowoo.db.repos.service_flags import get_service_flags
 from wikiwoowoo.worker.emails import SendEmailFn, send_direct_operator_alert
 
 logger = structlog.get_logger(__name__)
@@ -31,7 +31,6 @@ class Alert:
 
 
 async def evaluate_alerts(conn: AsyncConnection[Any], settings: Settings) -> list[Alert]:
-    """Return alerts currently firing, derived from Postgres state only."""
     out: list[Alert] = []
 
     row = await (
@@ -44,7 +43,7 @@ async def evaluate_alerts(conn: AsyncConnection[Any], settings: Settings) -> lis
     if row and row["total"] > 0 and row["live"] == 0:
         out.append(Alert("WorkerHeartbeatMissed", "critical", "No worker heartbeat in 60s.", {}))
 
-    flags = await users_repo.get_service_flags(conn)
+    flags = await get_service_flags(conn)
     sp = await (
         await conn.execute(
             "SELECT spent_usd, reserved_usd FROM daily_spend WHERE day = %s",
@@ -99,7 +98,7 @@ async def evaluate_alerts(conn: AsyncConnection[Any], settings: Settings) -> lis
 
 
 class AlertNotifier:
-    """Per-name cooldown de-duplication around ``send_direct_operator_alert``."""
+    """Sends an alert once and then stays quiet about it for a while."""
 
     def __init__(self, settings: Settings, send_fn: SendEmailFn | None = None) -> None:
         self._settings = settings
@@ -129,7 +128,7 @@ class AlertNotifier:
 
 
 async def ping_heartbeat(url: str) -> bool:
-    """GET the external dead-man's-switch URL (HEARTBEAT_URL)."""
+    """Tell an outside service that we are alive; it raises the alarm when this stops."""
     if not url:
         return False
     try:

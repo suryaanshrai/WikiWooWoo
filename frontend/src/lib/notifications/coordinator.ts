@@ -15,7 +15,7 @@ export const useToasts = create<{ toasts: Toast[]; push: (t: Toast) => void; dis
   dismiss: (id) => set((s) => ({ toasts: s.toasts.filter((x) => x.id !== id) })),
 }))
 
-export interface DueNotification {
+interface DueNotification {
   id: string
   title: string
   body: string
@@ -26,7 +26,7 @@ export interface DueNotification {
 
 const RING = 'wk_seen_notifications'
 const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('wk-notifications') : null
-export const ackDelays = { retry: [2000, 5000] as number[] }
+const ackDelays = { retry: [2000, 5000] as number[] }
 
 /** Claim an id in the shared localStorage ring (last 50, pruned after 10 min). True if this tab won. */
 function claim(id: string): boolean {

@@ -1,4 +1,4 @@
-"""Pydantic v2 request and response schemas for runs, notifications, and SSE (M4)."""
+"""Request and response bodies for runs, notifications and streams."""
 
 from __future__ import annotations
 

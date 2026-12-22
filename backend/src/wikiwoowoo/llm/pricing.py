@@ -1,4 +1,4 @@
-"""Versioned pricing config and reservation/settlement cost calculators (cost-guardrails.md)."""
+"""Model prices with the date they start, and the cost of a call."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ _CLAUDE_TOKEN_MULTIPLIER = 1.3
 
 
 def quantize_usd(value: Decimal) -> Decimal:
-    """Quantize a USD amount to match Postgres ``numeric(12,6)``."""
+    """Round to six decimals, like the database columns."""
     return value.quantize(_USD_QUANT, rounding=ROUND_HALF_UP)
 
 
@@ -46,7 +46,7 @@ def _to_decimal(val: Any, field_name: str, model_id: str) -> Decimal:
 
 @dataclass(frozen=True, slots=True)
 class PricingRate:
-    """Single effective-dated rate row (USD per 1M tokens)."""
+    """Prices in USD per million tokens."""
 
     effective_from: datetime
     version: str
@@ -57,7 +57,7 @@ class PricingRate:
 
 
 def estimate_input_tokens(char_count: int, provider: str) -> int:
-    """Conservative input token estimate: ``ceil(char_count / 3.2) * multiplier``."""
+    """Estimate on the high side: 3.2 characters per token, and 30% more for Claude."""
     if char_count <= 0:
         return 0
     base = math.ceil(char_count / _CHARS_PER_TOKEN)
@@ -67,26 +67,15 @@ def estimate_input_tokens(char_count: int, provider: str) -> int:
     return base
 
 
-def _provider_from_model_id(model_id: str) -> str:
-    if ":" in model_id:
-        return model_id.split(":", 1)[0].strip().lower()
-    return ""
-
-
 class PricingConfig:
-    """In-memory versioned model pricing lookup."""
-
     def __init__(self, rates: dict[str, list[PricingRate]]) -> None:
         self._rates: dict[str, tuple[PricingRate, ...]] = {
             model_id: tuple(sorted(entries, key=lambda r: r.effective_from))
             for model_id, entries in rates.items()
         }
 
-    def has_model(self, model_id: str) -> bool:
-        return model_id in self._rates
-
     def get_rate(self, model_id: str, *, at: datetime | None = None) -> PricingRate:
-        """Return the rate row active at UTC timestamp ``at`` (defaults to now)."""
+        """Return the price at that time (default: now)."""
         entries = self._rates.get(model_id)
         if not entries:
             raise ConfigError(f"Model {model_id!r} is missing from pricing.yaml")
@@ -112,12 +101,10 @@ class PricingConfig:
         prompt_cache: bool = False,
         at: datetime | None = None,
     ) -> Decimal:
-        """Compute worst-case pre-call reservation USD."""
+        """The most a call can cost."""
         rate = self.get_rate(model_id, at=at)
         worst_input = (
-            max(rate.input_per_1m, rate.cache_write_per_1m)
-            if prompt_cache
-            else rate.input_per_1m
+            max(rate.input_per_1m, rate.cache_write_per_1m) if prompt_cache else rate.input_per_1m
         )
         raw = (
             Decimal(max(0, est_input_tokens)) * worst_input
@@ -134,8 +121,7 @@ class PricingConfig:
         prompt_cache: bool = False,
         at: datetime | None = None,
     ) -> Decimal:
-        """Estimate worst-case reservation USD from raw prompt character length."""
-        provider = _provider_from_model_id(model_id)
+        provider = model_id.split(":", 1)[0]
         est_tokens = estimate_input_tokens(char_count, provider)
         return self.estimate_reservation_usd(
             model_id,
@@ -152,7 +138,7 @@ class PricingConfig:
         *,
         at: datetime | None = None,
     ) -> tuple[Decimal, str]:
-        """Compute exact settled USD from 5 mutually exclusive token counts."""
+        """Return the cost of a finished call and the price version used."""
         rate = self.get_rate(model_id, at=at)
         raw = (
             Decimal(tokens.input_tokens) * rate.input_per_1m
@@ -164,7 +150,6 @@ class PricingConfig:
 
 
 def load_pricing_config(path: Path) -> PricingConfig:
-    """Parse and validate ``config/pricing.yaml``."""
     if not path.exists():
         raise ConfigError(f"pricing.yaml not found at {path}")
     try:

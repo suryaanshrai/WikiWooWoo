@@ -1,4 +1,4 @@
-"""Strict structured-output schema rules (D-45, llm-providers.md §3.1)."""
+"""Rules every answer schema must follow, so that all providers accept it."""
 
 from __future__ import annotations
 
@@ -8,8 +8,6 @@ from pydantic import BaseModel, ConfigDict
 
 
 class StrictLLMOutput(BaseModel):
-    """Base Pydantic model for cross-provider ``json_schema`` structured outputs."""
-
     model_config = ConfigDict(extra="forbid")
 
 
@@ -46,13 +44,10 @@ def _walk_object_required(node: Any, path: str, problems: list[str]) -> None:
 
 
 def validate_structured_schema(model_cls: type[BaseModel]) -> list[str]:
-    """Validate that a Pydantic output model satisfies cross-provider strict rules.
+    """Raise unless the schema works with every provider's strict mode.
 
-    Checks:
-    1. ``extra='forbid'`` (``additionalProperties: false`` on all nested objects).
-    2. Explicit ``title``.
-    3. All fields required on the root and all nested objects (no optional defaults).
-    4. No ``anyOf``/``oneOf`` constructs (OpenAI strict & Gemini ``$defs`` portability).
+    It needs a title, no extra fields, no optional fields and no ``anyOf`` or ``oneOf``, at every
+    level.
     """
     problems: list[str] = []
     if model_cls.model_config.get("extra") != "forbid":

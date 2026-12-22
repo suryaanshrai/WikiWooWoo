@@ -1,4 +1,4 @@
-"""Unit tests for UserContext, UUIDv7/fingerprinting, and domain error envelopes."""
+"""User context, ids and error replies."""
 
 from __future__ import annotations
 
@@ -28,8 +28,6 @@ def test_user_context_immutability_and_scopes() -> None:
         token_id=new_uuid7(),
     )
 
-    assert ctx.has_scope("runs:read") is True
-    assert ctx.has_scope("runs:write") is False
     ctx.require_scope("runs:read")
 
     with pytest.raises(ForbiddenError) as exc_info:

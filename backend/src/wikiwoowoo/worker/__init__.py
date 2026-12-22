@@ -1,1 +1,1 @@
-"""Background worker, maintenance leader, and outbound email dispatcher (M4)."""
+"""Background worker: runs, emails and maintenance."""

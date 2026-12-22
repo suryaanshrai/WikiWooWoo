@@ -1,4 +1,4 @@
-"""Collection management and DB stats CLI commands (FR-13, D-26, D-70)."""
+"""Commands for the shared article collection and database statistics."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import typer
 
 from wikiwoowoo.cli.common import connect_sync, get_migrate_db_url, record_audit
 from wikiwoowoo.core.ids import new_uuid7
+from wikiwoowoo.db.repos.service_flags import SET_FLAG_SQL
 
 collection_app = typer.Typer(help="Shared collection operations (reset).")
 article_app = typer.Typer(help="Single-article collection remedies.")
@@ -19,15 +20,7 @@ db_app = typer.Typer(help="Database statistics and diagnostics.")
 
 
 def _set_admission(conn: Any, value: dict[str, Any] | bool) -> None:
-    conn.execute(
-        """
-        INSERT INTO service_flags (key, value, updated_at)
-        VALUES ('admission_paused', %s::jsonb, now())
-        ON CONFLICT (key) DO UPDATE
-            SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
-        """,
-        (json.dumps(value),),
-    )
+    conn.execute(SET_FLAG_SQL, ("admission_paused", json.dumps(value)))
 
 
 @contextmanager
@@ -58,11 +51,9 @@ def collection_reset(
     yes: Annotated[
         bool, typer.Option("--yes", help="Confirm destructive truncation of collection tables.")
     ] = False,
-    db_url: Annotated[
-        str | None, typer.Option("--db-url", help="Override db_migrate_url.")
-    ] = None,
+    db_url: Annotated[str | None, typer.Option("--db-url", help="Override db_migrate_url.")] = None,
 ) -> None:
-    """Pause admission, truncate shared collection tables, and resume admission (FR-13, D-26)."""
+    """Pause admission, truncate shared collection tables, and resume admission."""
     if not yes:
         typer.confirm(
             "This will truncate chunks, sections, article_sources, and articles "
@@ -196,11 +187,9 @@ def _fetch_collection_counts(conn: Any) -> dict[str, int]:
 def article_purge(
     page_id: Annotated[int, typer.Argument(help="Wikipedia page_id to purge.")],
     yes: Annotated[bool, typer.Option("--yes", help="Confirm purging this article.")] = False,
-    db_url: Annotated[
-        str | None, typer.Option("--db-url", help="Override db_migrate_url.")
-    ] = None,
+    db_url: Annotated[str | None, typer.Option("--db-url", help="Override db_migrate_url.")] = None,
 ) -> None:
-    """Purge a single article from the shared collection while keeping a slim tombstone (D-70)."""
+    """Purge a single article from the shared collection while keeping a slim tombstone."""
     if not yes:
         typer.confirm(f"Purge article page_id={page_id} from collection?", abort=True)
 
@@ -254,9 +243,7 @@ def article_purge(
 
 @db_app.command("stats")
 def db_stats(
-    db_url: Annotated[
-        str | None, typer.Option("--db-url", help="Override db_migrate_url.")
-    ] = None,
+    db_url: Annotated[str | None, typer.Option("--db-url", help="Override db_migrate_url.")] = None,
 ) -> None:
     """Print table sizes, live/expired chunk counts, HNSW bytes/chunk, and connections."""
     url = get_migrate_db_url(db_url)

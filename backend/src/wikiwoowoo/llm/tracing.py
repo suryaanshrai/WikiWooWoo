@@ -1,4 +1,4 @@
-"""Langfuse Cloud tracing with mandatory SEC-4 pre-export redaction (OBS-3, D-72)."""
+"""Sends traces of model calls to Langfuse, with personal data removed first."""
 
 from __future__ import annotations
 
@@ -76,7 +76,6 @@ def _mask_ipv4(match: re.Match[str]) -> str:
 
 
 def redact_trace_string(value: str) -> str:
-    """Scrub emails, tokens, API keys, credentials, and IPv4s from trace text."""
     text = _BEARER_RE.sub(rf"\1{REDACTED}", value)
     text = _WWT_TOKEN_RE.sub(REDACTED, text)
     text = _URL_CREDS_RE.sub(rf"\1{REDACTED}\2", text)
@@ -87,11 +86,7 @@ def redact_trace_string(value: str) -> str:
 
 
 def redact_trace_data(data: Any, **_kwargs: Any) -> Any:
-    """Pre-export Langfuse masking function enforcing SEC-4 and D-72.
-
-    Strips emails, authorization/cookie headers, passwords, bearer/refresh/personal
-    tokens (``wwt_*``), Turnstile tokens, secrets, API keys, and raw IPs.
-    """
+    """Remove personal data and secrets from everything that leaves for Langfuse."""
     if isinstance(data, dict):
         cleaned: dict[Any, Any] = {}
         for k, v in data.items():
@@ -110,11 +105,7 @@ def redact_trace_data(data: Any, **_kwargs: Any) -> Any:
 
 
 class LangfuseTracer:
-    """Fault-isolated Langfuse Cloud client wrapper (ADR-008, D-72).
-
-    All tracing/flush errors are caught and logged at WARNING; they never fail or
-    stall a research run. Postgres remains the billing authority.
-    """
+    """Langfuse may be down: its errors are logged and never stop a run."""
 
     def __init__(
         self,
@@ -123,12 +114,9 @@ class LangfuseTracer:
         host: str = "https://cloud.langfuse.com",
         public_key: str | None = None,
         secret_key: str | None = None,
-        timeout_seconds: int = LANGFUSE_TIMEOUT_SECONDS,
         client: Any | None = None,
     ) -> None:
         self._enabled = bool(enabled and ((public_key and secret_key) or client is not None))
-        self._host = host
-        self._timeout_seconds = timeout_seconds
         self._client: Any | None = client
 
         if self._enabled and self._client is None:
@@ -139,7 +127,7 @@ class LangfuseTracer:
                     public_key=public_key,
                     secret_key=secret_key,
                     host=host,
-                    timeout=timeout_seconds,
+                    timeout=LANGFUSE_TIMEOUT_SECONDS,
                     mask=redact_trace_data,
                 )
             except Exception as exc:
@@ -165,7 +153,6 @@ class LangfuseTracer:
         preset_id: str,
         flow_version: int,
     ) -> Any | None:
-        """Create a per-run Langfuse CallbackHandler tagged with opaque IDs (never email)."""
         if not self.enabled:
             return None
         try:
@@ -198,7 +185,7 @@ class LangfuseTracer:
         preset_id: str,
         flow_version: int,
     ) -> dict[str, Any]:
-        """Build LangChain ``config['metadata']`` payload with opaque identifiers only."""
+        """Only opaque ids, never an email address."""
         return {
             "langfuse_trace_id": str(run_id),
             "langfuse_session_id": str(chat_id),
@@ -213,7 +200,6 @@ class LangfuseTracer:
         }
 
     def flush_safely(self) -> bool:
-        """Flush pending Langfuse spans; drops on error without raising (ADR-008)."""
         if not self.enabled or self._client is None:
             return False
         try:

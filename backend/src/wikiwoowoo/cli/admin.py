@@ -1,7 +1,8 @@
-"""Operator admin CLI commands (users, spend-cap, report, flags, invites, outbox, alert, audit)."""
+"""Operator commands: users, spend cap, reports, flags, invites, mail outbox and alerts."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 from datetime import UTC, date, datetime
@@ -15,10 +16,12 @@ from wikiwoowoo.cli.common import (
     current_actor,
     get_migrate_db_url,
     record_audit,
-    try_load_settings,
 )
+from wikiwoowoo.core.config import load_settings
+from wikiwoowoo.db.repos.service_flags import SET_FLAG_SQL
+from wikiwoowoo.worker.emails import send_direct_operator_alert
 
-users_app = typer.Typer(help="Operator user moderation and quotas (D-79 C-6 plural).")
+users_app = typer.Typer(help="Operator user moderation and quotas.")
 spend_cap_app = typer.Typer(help="Inspect and adjust global daily spend cap state.")
 report_app = typer.Typer(help="Spend and billing reconciliation reports.")
 flags_app = typer.Typer(help="Runtime kill switches stored in service_flags.")
@@ -48,9 +51,7 @@ def users_list(
                 "ORDER BY created_at DESC LIMIT 100"
             ).fetchall()
     for r in rows:
-        typer.echo(
-            f"{r['id']}  {r['email']}  status={r['status']}  quota={r['daily_run_quota']}"
-        )
+        typer.echo(f"{r['id']}  {r['email']}  status={r['status']}  quota={r['daily_run_quota']}")
 
 
 @users_app.command("disable")
@@ -133,7 +134,7 @@ def users_quota(
     daily_quota: Annotated[int, typer.Argument(min=0, help="Daily run quota override.")],
     db_url: Annotated[str | None, typer.Option("--db-url")] = None,
 ) -> None:
-    """Set a custom per-user daily run quota (D-55)."""
+    """Set a custom per-user daily run quota."""
     url = get_migrate_db_url(db_url)
     with connect_sync(url) as conn:
         with conn.transaction():
@@ -183,7 +184,7 @@ def spend_cap_set(
     cap_usd: Annotated[str, typer.Argument(help="New daily cap override in USD.")],
     db_url: Annotated[str | None, typer.Option("--db-url")] = None,
 ) -> None:
-    """Set the spend cap for the rest of this UTC day and clear spend_capped (D-67)."""
+    """Set the spend cap for the rest of this UTC day and clear spend_capped."""
     amount = Decimal(cap_usd)
     if amount <= 0:
         typer.echo("cap_usd must be > 0", err=True)
@@ -192,21 +193,8 @@ def spend_cap_set(
     today = datetime.now(UTC).date()
     with connect_sync(url) as conn:
         with conn.transaction():
-            conn.execute(
-                """
-                INSERT INTO service_flags (key, value, updated_at)
-                VALUES ('spend_capped', 'false'::jsonb, now())
-                ON CONFLICT (key) DO UPDATE SET value = 'false'::jsonb, updated_at = now()
-                """
-            )
-            conn.execute(
-                """
-                INSERT INTO service_flags (key, value, updated_at)
-                VALUES ('daily_spend_cap_override_usd', %s::jsonb, now())
-                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
-                """,
-                (json.dumps(str(amount)),),
-            )
+            conn.execute(SET_FLAG_SQL, ("spend_capped", json.dumps(False)))
+            conn.execute(SET_FLAG_SQL, ("daily_spend_cap_override_usd", json.dumps(str(amount))))
             conn.execute("UPDATE daily_spend SET capped_at = NULL WHERE day = %s", (today,))
             conn.execute("SELECT pg_notify('wk_queue', 'spend_cap_cleared')")
             record_audit(
@@ -272,32 +260,23 @@ def flags_set(
     ],
     db_url: Annotated[str | None, typer.Option("--db-url")] = None,
 ) -> None:
-    """Set a runtime kill-switch flag in service_flags and audit it (C-6)."""
+    """Set a runtime kill-switch flag in service_flags and audit it."""
     try:
         parsed_val = json.loads(value)
     except json.JSONDecodeError:
         parsed_val = value
-    json_payload = json.dumps(parsed_val)
 
     url = get_migrate_db_url(db_url)
     with connect_sync(url) as conn:
         with conn.transaction():
-            conn.execute(
-                """
-                INSERT INTO service_flags (key, value, updated_at)
-                VALUES (%s, %s::jsonb, now())
-                ON CONFLICT (key) DO UPDATE
-                    SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
-                """,
-                (key, json_payload),
-            )
+            conn.execute(SET_FLAG_SQL, (key, json.dumps(parsed_val)))
             record_audit(
                 conn,
                 command="flags set",
                 args={"key": key, "value": parsed_val},
                 result={"key": key, "value": parsed_val},
             )
-    typer.echo(f"Set service_flags[{key!r}] = {json_payload}")
+    typer.echo(f"Set service_flags[{key!r}] = {json.dumps(parsed_val)}")
 
 
 @invites_app.command("create")
@@ -305,7 +284,7 @@ def invites_create(
     uses: Annotated[int, typer.Option("--uses", min=1, help="Maximum redemptions.")] = 1,
     db_url: Annotated[str | None, typer.Option("--db-url")] = None,
 ) -> None:
-    """Create an operator invite code for invite_only registration mode (C-6)."""
+    """Create an operator invite code for invite_only registration mode."""
     code = f"wki_{secrets.token_urlsafe(12)}"
     url = get_migrate_db_url(db_url)
     with connect_sync(url) as conn:
@@ -330,7 +309,7 @@ def invites_create(
 def outbox_stats(
     db_url: Annotated[str | None, typer.Option("--db-url")] = None,
 ) -> None:
-    """Print outbound_emails backlog counts grouped by status (C-6)."""
+    """Print outbound_emails backlog counts grouped by status."""
     url = get_migrate_db_url(db_url)
     with connect_sync(url) as conn:
         rows = conn.execute(
@@ -347,7 +326,7 @@ def outbox_stats(
 def outbox_retry_failed(
     db_url: Annotated[str | None, typer.Option("--db-url")] = None,
 ) -> None:
-    """Requeue failed outbound_emails rows for immediate retry (C-6)."""
+    """Requeue failed outbound_emails rows for immediate retry."""
     url = get_migrate_db_url(db_url)
     with connect_sync(url) as conn:
         with conn.transaction():
@@ -381,12 +360,8 @@ def outbox_retry_failed(
 def alert_test(
     db_url: Annotated[str | None, typer.Option("--db-url")] = None,
 ) -> None:
-    """Send a synthetic operator alert to configured webhook/outbox and audit it (C-6)."""
-    import asyncio
-
-    from wikiwoowoo.worker.emails import send_direct_operator_alert
-
-    settings = try_load_settings()
+    """Send a synthetic operator alert to configured webhook/outbox and audit it."""
+    settings = load_settings()
     sent = asyncio.run(
         send_direct_operator_alert(
             settings,

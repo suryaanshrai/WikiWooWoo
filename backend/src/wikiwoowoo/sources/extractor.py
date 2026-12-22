@@ -1,4 +1,4 @@
-"""Parsoid HTML and TextExtracts article extraction (09-sources/extraction.md, D-32)."""
+"""Turns article HTML into clean text, section by section."""
 
 from __future__ import annotations
 
@@ -49,8 +49,6 @@ _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
 class ExtractionError(ValueError):
-    """Raised when article content cannot be extracted or fails identity validation."""
-
     def __init__(self, reason: str, message: str) -> None:
         super().__init__(message)
         self.reason = reason
@@ -58,8 +56,6 @@ class ExtractionError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class ExtractedSection:
-    """Single extracted article section with path and deep-link anchor."""
-
     section_id: int | None
     path: tuple[str, ...]
     level: int
@@ -71,8 +67,6 @@ class ExtractedSection:
 
 @dataclass(frozen=True, slots=True)
 class ExtractedArticle:
-    """Structured output of Parsoid HTML or TextExtracts extraction."""
-
     page_id: int
     rev_id: int
     title: str
@@ -86,14 +80,13 @@ class ExtractedArticle:
 
 
 def sanitize_text(text: str) -> str:
-    """Strip NUL bytes and normalize Unicode to NFC (pitfalls.md 3.8)."""
+    """Postgres refuses NUL bytes, and equal letters must have equal bytes."""
     if not text:
         return ""
     return unicodedata.normalize("NFC", text.replace("\x00", ""))
 
 
 def strip_html_tags(text: str) -> str:
-    """Remove simple inline HTML tags (e.g. REST search ``searchmatch`` spans)."""
     return sanitize_text(_HTML_TAG_RE.sub("", text)).strip()
 
 
@@ -156,14 +149,14 @@ def build_anchor_url(
     *,
     anchor_verified: bool,
 ) -> str:
-    """Build a D-52 deep link URL; only appends fragment when anchor is verified."""
+    """Link to the section, or to the page when the anchor is not known to exist."""
     if anchor and anchor_verified:
         return f"{canonical_url}#{quote(anchor, safe='_.-:()~,')}"
     return canonical_url
 
 
 def _infobox_text(table: LexborNode) -> str:
-    """Linearize an infobox as ``Label: value`` lines."""
+    """One ``Label: value`` line per row."""
     lines = [_node_text(caption) for caption in table.css("caption")]
     for tr in table.css("tr"):
         # Rows of a table nested in a cell follow as their own ``tr`` matches.
@@ -186,7 +179,7 @@ def _span(cell: LexborNode, attr: str) -> int:
 
 
 def _wikitable_text(table: LexborNode) -> str:
-    """Linearize a data table as ``Header: value; ...`` lines, capped at ``MAX_TABLE_ROWS``."""
+    """One ``Header: value; ...`` line per row, at most ``MAX_TABLE_ROWS`` rows."""
     lines: list[str] = []
     trs: list[LexborNode] = []
     for child in _children(table):
@@ -246,7 +239,6 @@ def _wikitable_text(table: LexborNode) -> str:
 
 
 def _render_list(list_node: LexborNode, *, depth: int = 0) -> list[str]:
-    """Render ``ul``/``ol`` preserving nested indentation."""
     lines: list[str] = []
     items = (child for child in _children(list_node) if child.tag == "li")
     for idx, item in enumerate(items, start=1):
@@ -266,7 +258,7 @@ def _render_list(list_node: LexborNode, *, depth: int = 0) -> list[str]:
 
 
 def _collect_section_parts(node: LexborNode, parts: list[str]) -> bool:
-    """Recursively collect direct content of a Parsoid section (skipping nested sections)."""
+    """Collect the content of a section without its subsections."""
     has_table = False
     inline: list[str] = []
 
@@ -294,12 +286,12 @@ def _collect_section_parts(node: LexborNode, parts: list[str]) -> bool:
                 sec_id = int(raw_sec_id)
             except ValueError:
                 sec_id = -1
-            # Negative section id = template pseudo-section; fold into parent.
-            # Positive section ids are processed separately in document order.
+            # A negative id is not a real section but comes from a template: part of the parent.
+            # Real subsections are handled on their own.
             if sec_id < 0 and _collect_section_parts(child, parts):
                 has_table = True
         elif tag == "table":
-            # Non-wikitable / infobox tables are already handled or dropped.
+            # Layout tables hold no facts; the infobox is read elsewhere.
             if "wikitable" in (child.attributes.get("class") or "").split():
                 tbl_text = _wikitable_text(child)
                 if tbl_text:
@@ -319,7 +311,7 @@ def _collect_section_parts(node: LexborNode, parts: list[str]) -> bool:
 
 
 def _replace_math_nodes(tree: LexborHTMLParser) -> None:
-    """Replace Parsoid ``<math data-mw=...>`` elements with inline ``$TeX$``."""
+    """Replace formulas with their TeX source between dollar signs."""
     for math_node in tree.css("math[data-mw]"):
         raw_attr = math_node.attributes.get("data-mw")
         if not raw_attr:
@@ -341,7 +333,7 @@ def _verify_parsoid_identity(
     expected_rev_id: int,
     header_rev_id: int | None = None,
 ) -> None:
-    """Validate ``content-revision-id``, ``mw:pageId``, and disambiguation meta tag."""
+    """Raise unless this is the page and revision we asked for, and not a disambiguation page."""
     if header_rev_id is not None and header_rev_id != expected_rev_id:
         raise ExtractionError(
             "upstream_error",
@@ -417,7 +409,6 @@ def extract_parsoid_html(
     header_rev_id: int | None = None,
     max_chars: int = MAX_ARTICLE_TEXT_CHARS,
 ) -> ExtractedArticle:
-    """Parse Parsoid HTML into cleaned, section-ordered ``ExtractedArticle``."""
     clean_html = sanitize_text(html)
     tree = LexborHTMLParser(clean_html)
 
@@ -451,7 +442,6 @@ def extract_parsoid_html(
             )
         )
 
-    # Drop hatnotes, infoboxes, and non-wikitable layout tables
     for node in tree.css(".hatnote, table.infobox, table:not(.wikitable)"):
         node.decompose()
 
@@ -524,7 +514,6 @@ def extract_parsoid_html(
             )
         )
 
-    # Insert Infobox pseudo-section right after lead section (if present)
     if infobox_sections:
         insert_at = 1 if sections and sections[0].level == 1 else 0
         sections = sections[:insert_at] + infobox_sections + sections[insert_at:]
@@ -559,7 +548,7 @@ def extract_textextracts(
     canonical_url: str,
     max_chars: int = MAX_ARTICLE_TEXT_CHARS,
 ) -> ExtractedArticle:
-    """Parse Action API TextExtracts plaintext (``exsectionformat=wiki``) fallback."""
+    """Read the plain-text version, used when the HTML has no usable content."""
     clean = sanitize_text(plaintext)
     if not clean.strip():
         raise ExtractionError("empty_content", "TextExtracts returned empty content")

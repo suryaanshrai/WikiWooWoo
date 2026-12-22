@@ -7,7 +7,7 @@ import { isTerminal, type RunDetail, type RunEvent } from '../../lib/types'
 
 const TERMINAL_EVENTS = ['run.finished', 'run.expired', 'run.cancelled']
 
-export type LiveState = 'idle' | 'open' | 'reconnecting' | 'limited'
+type LiveState = 'idle' | 'open' | 'reconnecting' | 'limited'
 
 /** Run detail (REST) + live events (SSE while non-terminal), deduped by seq. */
 export function useRun(runId: string) {

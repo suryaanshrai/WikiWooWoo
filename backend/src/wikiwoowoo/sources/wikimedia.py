@@ -1,4 +1,4 @@
-"""Raw httpx Wikimedia client (D-50, D-79 C-1/C-2, SEC-3, REL-3)."""
+"""Client for the search, lookup and article APIs of English Wikipedia."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ _RETRYABLE_STATUSES = frozenset({429, 502, 503, 504})
 
 
 class WikimediaError(RuntimeError):
-    """Classified error from Wikimedia APIs matching recommendation.md §8."""
+    """``reason`` is a short code that ends up in events and gaps."""
 
     def __init__(
         self,
@@ -66,8 +66,6 @@ class WikimediaError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class SearchCandidate:
-    """Candidate article returned by Wikipedia search or Tavily fallback."""
-
     rank: int
     page_id: int | None
     title: str
@@ -83,8 +81,6 @@ class SearchCandidate:
 
 @dataclass(frozen=True, slots=True)
 class SearchResult:
-    """Outcome of a single search unit."""
-
     query: str
     route: Literal["action", "rest_fallback", "tavily_fallback"]
     candidates: tuple[SearchCandidate, ...]
@@ -94,8 +90,6 @@ class SearchResult:
 
 @dataclass(frozen=True, slots=True)
 class LookupEntry:
-    """Metadata lookup result for a requested title."""
-
     requested_title: str
     page_id: int | None
     title: str | None
@@ -111,8 +105,6 @@ class LookupEntry:
 
 @dataclass(frozen=True, slots=True)
 class FetchResult:
-    """Result of downloading and extracting one Wikipedia article."""
-
     article: ExtractedArticle
     raw_html: bytes | None = None
     raw_bytes: int = 0
@@ -122,7 +114,7 @@ class FetchResult:
 
 
 def build_user_agent(contact: str, *, app_version: str = "0.1.0") -> str:
-    """Build Wikimedia policy-compliant User-Agent (D-79 C-2)."""
+    """Wikimedia asks every client to name itself and a contact."""
     clean_contact = sanitize_text(contact).strip()
     return f"WikiWooWoo/{app_version} ({clean_contact}) httpx/{httpx.__version__}"
 
@@ -165,8 +157,6 @@ def _status_class(status_code: int) -> str:
 
 
 class WikimediaClient:
-    """Async httpx client for English Wikipedia Action & REST APIs."""
-
     def __init__(
         self,
         *,
@@ -339,7 +329,7 @@ class WikimediaClient:
                     bytes=len(body),
                 )
 
-                # Background maxlag returns HTTP 200 with header mediawiki-api-error: maxlag
+                # An overloaded server answers with HTTP 200 and names the error in a header.
                 if status_code == 200 and resp_headers.get("mediawiki-api-error") == "maxlag":
                     retry_after = _parse_retry_after(resp_headers) or 5.0
                     if self._limiter is not None:
@@ -391,8 +381,7 @@ class WikimediaClient:
                         if ra_header is not None and ra_header > MAX_RETRY_AFTER_SECONDS:
                             raise WikimediaError(
                                 "rate_limited",
-                                f"Retry-After {ra_header}s exceeds "
-                                f"{MAX_RETRY_AFTER_SECONDS}s cap",
+                                f"Retry-After {ra_header}s exceeds {MAX_RETRY_AFTER_SECONDS}s cap",
                                 attempts=attempts,
                                 status_code=status_code,
                             )
@@ -495,7 +484,7 @@ class WikimediaClient:
         on_waiting: Callable[[float], Awaitable[None]] | None = None,
         on_tavily_fallback: Callable[[float], Awaitable[None]] | None = None,
     ) -> SearchResult:
-        """Search English Wikipedia (Action API primary, REST fallback, optional Tavily)."""
+        """Try the Action API, then the REST API, then the backup search if it is on."""
         clean_query = sanitize_text(query).strip()[:MAX_SEARCH_QUERY_CHARS]
         if not clean_query:
             return SearchResult(query="", route="action", candidates=(), total_hits=0)
@@ -636,7 +625,7 @@ class WikimediaClient:
             candidates = tuple(
                 SearchCandidate(
                     rank=hit.rank,
-                    page_id=None,  # Resolved at fetch time per D-79 C-7
+                    page_id=None,  # looked up when the article is fetched
                     title=hit.title,
                     description="",
                     overview=hit.overview,
@@ -681,7 +670,7 @@ class WikimediaClient:
             tavily_result = await _try_tavily(trig.waited_seconds)
             if tavily_result is not None:
                 return tavily_result
-            # Tavily unavailable or failed -> continue waiting on Wikimedia limiter
+            # No backup either: keep waiting for Wikipedia.
             return await self._run_with_limiter(
                 op="search",
                 run_id=run_id,
@@ -809,7 +798,7 @@ class WikimediaClient:
         run_id: UUID | None = None,
         on_waiting: Callable[[float], Awaitable[None]] | None = None,
     ) -> list[LookupEntry]:
-        """Resolve Wikipedia article titles (redirects, disambiguation, latest rev_id)."""
+        """Resolve titles: follow redirects and mark disambiguation pages and missing articles."""
         return await self._run_with_limiter(
             op="lookup",
             run_id=run_id,
@@ -829,7 +818,7 @@ class WikimediaClient:
         run_id: UUID | None = None,
         on_waiting: Callable[[float], Awaitable[None]] | None = None,
     ) -> FetchResult:
-        """Fetch and extract an article pinned to ``rev_id``, with TextExtracts fallback."""
+        """Download one revision; if its HTML has no usable text, take the plain-text version."""
         if length_bytes is not None and length_bytes > self._max_wikitext_bytes:
             raise WikimediaError(
                 "too_large",
@@ -946,7 +935,6 @@ class WikimediaClient:
                         str(exc),
                         attempts=attempts,
                     ) from exc
-                # empty_content / parse_error -> fallback to TextExtracts inside same unit
                 logger.warning(
                     "wiki_parsoid_extract_failed_trying_textextracts",
                     page_id=page_id,

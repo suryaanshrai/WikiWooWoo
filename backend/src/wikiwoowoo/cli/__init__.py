@@ -1,1 +1,1 @@
-"""Operator and service CLI package (wikiwoowoo)."""
+"""The ``wikiwoowoo`` command line."""

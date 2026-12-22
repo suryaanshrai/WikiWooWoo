@@ -1,4 +1,4 @@
-"""Group eval bundles into blind batches of 5 for judge subagents (`evals/judge_batches.py`, M7)."""
+"""Groups answers into batches for the judges, who must not know which model wrote them."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ FORBIDDEN_BLIND_KEYS = frozenset(
 
 
 def sanitize_bundle_for_judge(bundle: dict[str, Any]) -> dict[str, Any]:
-    """Ensure no model/preset identifiers leak to the judges."""
     clean = {k: v for k, v in bundle.items() if k not in FORBIDDEN_BLIND_KEYS}
     passages = []
     for p in clean.get("passages") or []:
@@ -39,7 +38,7 @@ def sanitize_bundle_for_judge(bundle: dict[str, Any]) -> dict[str, Any]:
 
 
 def validate_judge_item(item: Any) -> list[str]:
-    """Validate one judge grading object against eval-design.md §3.1 JSON schema."""
+    """Return what is wrong with one reply of a judge."""
     errors: list[str] = []
     if not isinstance(item, dict):
         return ["Item must be a JSON object"]
@@ -83,7 +82,7 @@ def build_judge_batches(
     *,
     batch_size: int = DEFAULT_BATCH_SIZE,
 ) -> list[Path]:
-    """Read bundle.json artifacts for a plan and emit blind batches under ``judges/``."""
+    """Write the batches of a plan to ``judges/`` and return their paths."""
     if batch_size < 1:
         msg = "batch_size must be >= 1"
         raise ValueError(msg)

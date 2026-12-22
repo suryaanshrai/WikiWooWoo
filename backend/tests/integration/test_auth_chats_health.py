@@ -1,4 +1,4 @@
-"""Integration tests for M1: Auth+Mailpit, Refresh/Reuse, 403/409/429, MU-1 404, Health."""
+"""Accounts from registration to logout, personal tokens, chats and health checks."""
 
 from __future__ import annotations
 
@@ -167,7 +167,7 @@ async def _register_and_verify(
 
 
 @pytest.mark.integration
-async def test_full_auth_mailpit_verify_login_refresh_reuse_logout(
+async def test_account_from_registration_to_logout(
     api_env: tuple[Any, httpx.AsyncClient, Settings],
     db_conn: psycopg.Connection[dict[str, object]],
 ) -> None:
@@ -175,7 +175,7 @@ async def test_full_auth_mailpit_verify_login_refresh_reuse_logout(
     email = "ada@example.com"
     pw = "a-very-safe-passphrase-123"
 
-    # Register sends verification email to Mailpit and scrubs token post-send
+    # The link is wiped from the outbox once the mail is sent.
     reg = await client.post(
         "/v1/auth/register",
         json={
@@ -196,7 +196,7 @@ async def test_full_auth_mailpit_verify_login_refresh_reuse_logout(
     assert scrubbed_row["status"] == "sent"
     assert "token=" not in str(scrubbed_row["body_text"])
 
-    # Anti-enumeration: duplicate registration returns identical 202
+    # A known address gets the same reply, so nobody can test who has an account.
     dup = await client.post(
         "/v1/auth/register",
         json={"email": email, "password": pw, "turnstile_token": "valid-turnstile"},
@@ -204,7 +204,6 @@ async def test_full_auth_mailpit_verify_login_refresh_reuse_logout(
     assert dup.status_code == 202
     assert dup.json() == reg.json()
 
-    # Verify via Mailpit link -> 200 + HttpOnly; Secure; SameSite=Strict cookie
     mail_text = await _latest_mailpit_text(email)
     ver_tok = _extract_token_param(mail_text)
     ver = await client.post("/v1/auth/verify", json={"token": ver_tok})
@@ -216,18 +215,16 @@ async def test_full_auth_mailpit_verify_login_refresh_reuse_logout(
     assert "samesite=strict" in set_cookie
     assert "path=/v1/auth" in set_cookie
 
-    # Single-use verification token cannot be reused
+    # The link works once.
     ver_again = await client.post("/v1/auth/verify", json={"token": ver_tok})
     assert ver_again.status_code == 400
     assert ver_again.json()["error"]["code"] == "invalid_token"
 
-    # Login creates a fresh session
     login = await client.post("/v1/auth/login", json={"email": email, "password": pw})
     assert login.status_code == 200
     r1 = login.cookies["wk_refresh"]
     a1 = login.json()["access_token"]
 
-    # GET & PATCH /v1/me
     me_res = await client.get("/v1/me", headers={"Authorization": f"Bearer {a1}"})
     assert me_res.status_code == 200
     assert me_res.json()["email_verified"] is True
@@ -242,7 +239,6 @@ async def test_full_auth_mailpit_verify_login_refresh_reuse_logout(
     assert patch_res.json()["display_name"] == "Ada B."
     assert patch_res.json()["settings"]["default_mode"] == "fast"
 
-    # CSRF enforced on refresh
     no_csrf = await client.post("/v1/auth/refresh", cookies={"wk_refresh": r1})
     assert no_csrf.status_code == 403
     assert no_csrf.json()["error"]["code"] == "csrf_check_failed"
@@ -254,26 +250,23 @@ async def test_full_auth_mailpit_verify_login_refresh_reuse_logout(
     )
     assert bad_origin.status_code == 403
 
-    # Rotate refresh cookie
     ref1 = await client.post("/v1/auth/refresh", headers=CSRF_HEADERS, cookies={"wk_refresh": r1})
     assert ref1.status_code == 200
     r2 = ref1.cookies["wk_refresh"]
     a2 = ref1.json()["access_token"]
     assert r2 != r1
 
-    # Reusing r1 detects reuse and revokes the entire session family
+    # An old cookie used again means theft: the whole session ends.
     reuse = await client.post("/v1/auth/refresh", headers=CSRF_HEADERS, cookies={"wk_refresh": r1})
     assert reuse.status_code == 401
     assert reuse.json()["error"]["code"] == "session_reuse_detected"
 
-    # Even r2 and a2 are now revoked!
     ref2 = await client.post("/v1/auth/refresh", headers=CSRF_HEADERS, cookies={"wk_refresh": r2})
     assert ref2.status_code == 401
     me_after = await client.get("/v1/me", headers={"Authorization": f"Bearer {a2}"})
     assert me_after.status_code == 401
     assert me_after.json()["error"]["code"] == "token_revoked"
 
-    # Re-login and logout
     login2 = await client.post("/v1/auth/login", json={"email": email, "password": pw})
     assert login2.status_code == 200
     r3 = login2.cookies["wk_refresh"]
@@ -283,13 +276,12 @@ async def test_full_auth_mailpit_verify_login_refresh_reuse_logout(
 
 
 @pytest.mark.integration
-async def test_turnstile_enforcement_and_extra_forbid(
+async def test_captcha_is_enforced_and_unknown_fields_are_refused(
     api_env: tuple[Any, httpx.AsyncClient, Settings],
     db_conn: psycopg.Connection[dict[str, object]],
 ) -> None:
     _, client, _ = api_env
 
-    # Invalid Turnstile token -> 400 captcha_failed
     bad = await client.post(
         "/v1/auth/register",
         json={
@@ -302,7 +294,6 @@ async def test_turnstile_enforcement_and_extra_forbid(
     assert bad.status_code == 400
     assert bad.json()["error"]["code"] == "captcha_failed"
 
-    # extra="forbid" rejects unknown/disallowed fields with 422
     extra = await client.post(
         "/v1/auth/register",
         json={
@@ -314,10 +305,8 @@ async def test_turnstile_enforcement_and_extra_forbid(
     assert extra.status_code == 422
     assert extra.json()["error"]["code"] == "validation_error"
 
-    # DB kill switch disables Turnstile enforcement
-    db_conn.execute(
-        "UPDATE service_flags SET value = 'false'::jsonb WHERE key = 'captcha_enabled'"
-    )
+    # The operator can switch the captcha off.
+    db_conn.execute("UPDATE service_flags SET value = 'false'::jsonb WHERE key = 'captcha_enabled'")
     bypass = await client.post(
         "/v1/auth/register",
         json={"email": "human@example.com", "password": "valid-password-12345"},
@@ -327,12 +316,11 @@ async def test_turnstile_enforcement_and_extra_forbid(
 
 
 @pytest.mark.integration
-async def test_unverified_403_personal_tokens_409_and_scopes(
+async def test_personal_tokens_need_a_verified_user_and_respect_scopes(
     api_env: tuple[Any, httpx.AsyncClient, Settings],
 ) -> None:
     app, client, settings = api_env
 
-    # Unverified user can sign in and call /v1/me, but gets 403 on /v1/tokens
     await client.post(
         "/v1/auth/register",
         json={
@@ -359,7 +347,7 @@ async def test_unverified_403_personal_tokens_409_and_scopes(
     assert denied_tok.status_code == 403
     assert denied_tok.json()["error"]["code"] == "email_unverified"
 
-    # Verified user creates up to 10 personal tokens; 11th returns 409
+    # Ten tokens per user.
     access, _ = await _register_and_verify(
         app, client, settings, "tokowner@example.com", ip="203.0.113.31"
     )
@@ -385,7 +373,6 @@ async def test_unverified_403_personal_tokens_409_and_scopes(
     assert eleventh.status_code == 409
     assert eleventh.json()["error"]["code"] == "token_limit_reached"
 
-    # Personal token cannot hit account endpoints or write chats without runs:write
     assert (
         await client.get("/v1/me", headers={"Authorization": f"Bearer {created_raw}"})
     ).status_code == 403
@@ -400,25 +387,21 @@ async def test_unverified_403_personal_tokens_409_and_scopes(
         await client.get("/v1/chats", headers={"Authorization": f"Bearer {created_raw}"})
     ).status_code == 200
 
-    # Revoke personal token -> immediate 401
     del_res = await client.delete(
         f"/v1/tokens/{created_id}", headers={"Authorization": f"Bearer {access}"}
     )
     assert del_res.status_code == 204
-    revoked_use = await client.get(
-        "/v1/chats", headers={"Authorization": f"Bearer {created_raw}"}
-    )
+    revoked_use = await client.get("/v1/chats", headers={"Authorization": f"Bearer {created_raw}"})
     assert revoked_use.status_code == 401
     assert revoked_use.json()["error"]["code"] == "token_revoked"
 
 
 @pytest.mark.integration
-async def test_rate_limits_429_and_password_reset_keeps_tokens(
+async def test_password_reset_ends_sessions_but_keeps_personal_tokens(
     api_env: tuple[Any, httpx.AsyncClient, Settings],
 ) -> None:
     app, client, settings = api_env
 
-    # Register per-IP limit (5/hour)
     for i in range(5):
         r = await client.post(
             "/v1/auth/register",
@@ -443,7 +426,6 @@ async def test_rate_limits_429_and_password_reset_keeps_tokens(
     assert sixth.status_code == 429
     assert "retry-after" in sixth.headers
 
-    # Password reset revokes sessions, keeps personal tokens, and emails notice
     access, refresh_cookie = await _register_and_verify(
         app, client, settings, "reset@example.com", ip="203.0.113.56"
     )
@@ -475,7 +457,6 @@ async def test_rate_limits_429_and_password_reset_keeps_tokens(
     notice = await _latest_mailpit_text("reset@example.com")
     assert "keep-me" in notice
 
-    # Old browser session revoked, personal token still works
     assert (
         await client.post(
             "/v1/auth/refresh",
@@ -519,7 +500,7 @@ async def test_password_reset_also_verifies_the_address(
 
 
 @pytest.mark.integration
-async def test_mu1_isolation_chats_pagination_and_archived_conflict(
+async def test_chats_and_tokens_are_private_and_archived_chats_are_closed(
     api_env: tuple[Any, httpx.AsyncClient, Settings],
 ) -> None:
     app, client, settings = api_env
@@ -540,7 +521,6 @@ async def test_mu1_isolation_chats_pagination_and_archived_conflict(
         assert c.status_code == 201
         chat_ids.append(c.json()["id"])
 
-    # Pagination
     p1 = await client.get("/v1/chats?limit=2", headers={"Authorization": f"Bearer {tok_a}"})
     assert p1.status_code == 200
     assert len(p1.json()["items"]) == 2
@@ -553,7 +533,6 @@ async def test_mu1_isolation_chats_pagination_and_archived_conflict(
     assert len(p2.json()["items"]) == 1
     assert p2.json()["has_more"] is False
 
-    # User A token created
     t_a = await client.post(
         "/v1/tokens",
         json={"name": "secret-a", "scopes": ["runs:read"]},
@@ -562,7 +541,7 @@ async def test_mu1_isolation_chats_pagination_and_archived_conflict(
     assert t_a.status_code == 201
     t_a_id = t_a.json()["id"]
 
-    # MU-1: User B gets 404 (never 403) on User A's resources
+    # 404 and not 403: another user must not learn that it exists.
     assert (
         await client.get(f"/v1/chats/{chat_ids[0]}", headers={"Authorization": f"Bearer {tok_b}"})
     ).status_code == 404
@@ -579,7 +558,6 @@ async def test_mu1_isolation_chats_pagination_and_archived_conflict(
     list_b = await client.get("/v1/chats", headers={"Authorization": f"Bearer {tok_b}"})
     assert list_b.json()["items"] == []
 
-    # Archive chat -> hidden from default list, 409 on new run check
     arch = await client.patch(
         f"/v1/chats/{chat_ids[0]}",
         json={"status": "archived"},
@@ -602,7 +580,7 @@ async def test_mu1_isolation_chats_pagination_and_archived_conflict(
 
 
 @pytest.mark.integration
-async def test_healthz_readyz_and_csp_headers(
+async def test_health_checks_and_security_headers(
     api_env: tuple[Any, httpx.AsyncClient, Settings],
     db_conn: psycopg.Connection[dict[str, object]],
 ) -> None:
@@ -625,19 +603,17 @@ async def test_healthz_readyz_and_csp_headers(
         "spend_capped": False,
     }
 
-    # spend_capped=true still returns 200
+    # A reached spend cap is no reason to restart the service.
     db_conn.execute("UPDATE service_flags SET value = 'true'::jsonb WHERE key = 'spend_capped'")
     rz_cap = await client.get("/readyz")
     assert rz_cap.status_code == 200
     assert rz_cap.json()["spend_capped"] is True
 
-    # Failed listen check returns 503
-    app.state.wk.listen_health_check = lambda: False
+    app.state.wk.event_hub.is_listen_connected = lambda: False
     rz_down = await client.get("/readyz")
     assert rz_down.status_code == 503
     assert rz_down.json()["listen"] == "error"
 
-    # /v1/* responses set Cache-Control: no-store
     unauth = await client.get("/v1/me")
     assert unauth.status_code == 401
     assert unauth.headers["cache-control"] == "no-store"
@@ -658,7 +634,6 @@ async def test_verification_disabled_registers_active_user(
             login = await client.post("/v1/auth/login", json=creds)
             assert login.status_code == 200, login.text
             token = login.json()["access_token"]
-            # Verified-only endpoint works straight away.
             made = await client.post(
                 "/v1/tokens",
                 json={"name": "cli", "scopes": ["runs:read"]},
@@ -682,9 +657,7 @@ async def test_refresh_needs_csrf_header_and_a_live_session(
     cookies = {"wk_refresh": cookie}
 
     # Right origin, header missing: exactly what a cross-site form post could look like.
-    no_header = await client.post(
-        "/v1/auth/refresh", headers={"Origin": BASE_URL}, cookies=cookies
-    )
+    no_header = await client.post("/v1/auth/refresh", headers={"Origin": BASE_URL}, cookies=cookies)
     assert no_header.status_code == 403
     assert no_header.json()["error"]["code"] == "csrf_check_failed"
 
@@ -715,9 +688,7 @@ async def test_mailed_links_expire_and_work_once(
     db_conn.execute("UPDATE email_verifications SET expires_at = now() + interval '1 hour'")
     assert (await client.post("/v1/auth/verify", json={"token": token})).status_code == 200
 
-    asked = await client.post(
-        "/v1/auth/password-reset/request", json={"email": email, **captcha}
-    )
+    asked = await client.post("/v1/auth/password-reset/request", json={"email": email, **captcha})
     assert asked.status_code == 202
     await _flush_emails(app, settings)
     reset = _extract_token_param(await _latest_mailpit_text(email))

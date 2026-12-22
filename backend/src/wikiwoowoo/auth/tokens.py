@@ -1,8 +1,7 @@
-"""JWT access tokens, opaque refresh/email tokens, personal API tokens, and revocation cache."""
+"""Access tokens (JWT), random tokens, personal API tokens and the revocation cache."""
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import hmac
 import re
@@ -17,7 +16,7 @@ import jwt
 from wikiwoowoo.core.errors import UnauthorizedError
 from wikiwoowoo.core.ids import new_uuid7
 
-ACCESS_TOKEN_TTL_SECONDS = 600  # 10 minutes (D-69)
+ACCESS_TOKEN_TTL_SECONDS = 600
 REFRESH_COOKIE_NAME = "wk_refresh"
 REFRESH_COOKIE_PATH = "/v1/auth"
 REFRESH_IDLE_DAYS = 7
@@ -27,41 +26,34 @@ REVOCATION_CACHE_TTL_SECONDS = 30.0
 PERSONAL_TOKEN_RE = re.compile(r"^wwt_([A-Za-z0-9]{8})_([A-Za-z0-9_-]{32,128})$")
 
 
-def generate_url_token(nbytes: int = 32) -> str:
-    """Generate a cryptographically random base64url token without padding."""
-    return base64.urlsafe_b64encode(secrets.token_bytes(nbytes)).rstrip(b"=").decode("ascii")
+def generate_url_token() -> str:
+    """Return 32 random bytes as text that is safe in a URL."""
+    return secrets.token_urlsafe(32)
 
 
 def sha256_bytes(value: str) -> bytes:
-    """Hash an opaque high-entropy token using SHA-256."""
     return hashlib.sha256(value.encode("utf-8")).digest()
 
 
 def hmac_personal_secret(pepper: str, secret: str) -> bytes:
-    """Compute HMAC-SHA256(pepper, secret) for a personal API token (SEC-1)."""
     return hmac.new(pepper.encode("utf-8"), secret.encode("utf-8"), hashlib.sha256).digest()
 
 
 def verify_personal_secret(pepper: str, secret: str, stored_hash: bytes) -> bool:
-    """Constant-time verification of a personal API token secret."""
     expected = hmac_personal_secret(pepper, secret)
     return hmac.compare_digest(expected, bytes(stored_hash))
 
 
 def generate_personal_token(pepper: str) -> tuple[str, str, bytes]:
-    """Generate a personal API token ``wwt_<8-char prefix>_<32-byte base64url>``.
-
-    Returns ``(full_token, prefix, secret_hmac_bytes)``.
-    """
-    # Use hex subset for strictly alphanumeric 8-char prefix matching PERSONAL_TOKEN_RE.
+    """Return ``(full_token, prefix, secret_hmac)``; the full token is shown only once."""
     prefix = secrets.token_hex(4)
-    secret = generate_url_token(32)
+    secret = generate_url_token()
     full_token = f"wwt_{prefix}_{secret}"
     return full_token, prefix, hmac_personal_secret(pepper, secret)
 
 
 def parse_personal_token(raw_token: str) -> tuple[str, str] | None:
-    """Parse ``wwt_<prefix>_<secret>`` into ``(prefix, secret)`` or None."""
+    """Split ``wwt_<prefix>_<secret>`` into prefix and secret, or return None."""
     match = PERSONAL_TOKEN_RE.match(raw_token.strip())
     if not match:
         return None
@@ -70,8 +62,6 @@ def parse_personal_token(raw_token: str) -> tuple[str, str] | None:
 
 @dataclass(frozen=True, slots=True)
 class AccessTokenClaims:
-    """Decoded claims from a validated session access JWT."""
-
     user_id: uuid.UUID
     session_family_id: uuid.UUID
     scopes: frozenset[str]
@@ -82,29 +72,17 @@ class AccessTokenClaims:
 
 
 class JWTManager:
-    """HS256 JWT issuer and verifier with ``kid`` support for key rotation (SEC-4)."""
+    """Signs and checks access tokens; several keys are accepted while keys rotate."""
 
-    def __init__(self, signing_key: str, *, active_kid: str = "k1") -> None:
+    def __init__(self, signing_key: str) -> None:
         if not signing_key:
             raise ValueError("JWT signing key must be non-empty")
-        self._keys: dict[str, str] = {}
-        # Support either a single key or comma-separated "kid:secret,kid2:secret2" for rotation.
+        # One key, or "kid:secret,kid2:secret2" while keys rotate: the first one signs.
+        self._keys = {"k1": signing_key}
         if ":" in signing_key and "," in signing_key:
-            for item in signing_key.split(","):
-                kid, secret = item.split(":", 1)
-                self._keys[kid.strip()] = secret.strip()
-            self._active_kid = next(iter(self._keys))
-        else:
-            self._keys[active_kid] = signing_key
-            self._active_kid = active_kid
-
-    @property
-    def active_kid(self) -> str:
-        return self._active_kid
-
-    def add_verification_key(self, kid: str, secret: str) -> None:
-        """Register an additional key during rotation."""
-        self._keys[kid] = secret
+            pairs = (item.split(":", 1) for item in signing_key.split(","))
+            self._keys = {kid.strip(): secret.strip() for kid, secret in pairs}
+        self._active_kid = next(iter(self._keys))
 
     def issue(
         self,
@@ -115,7 +93,6 @@ class JWTManager:
         ttl_seconds: int = ACCESS_TOKEN_TTL_SECONDS,
         now: int | None = None,
     ) -> str:
-        """Sign and return a short-lived session access JWT."""
         issued_at = int(time.time()) if now is None else now
         payload: dict[str, Any] = {
             "sub": str(user_id),
@@ -133,7 +110,7 @@ class JWTManager:
         )
 
     def decode(self, token: str) -> AccessTokenClaims:
-        """Verify signature/expiry and return typed claims; raises UnauthorizedError."""
+        """Return the claims of a valid token or raise ``UnauthorizedError``."""
         try:
             header = jwt.get_unverified_header(token)
         except jwt.PyJWTError as exc:
@@ -145,7 +122,6 @@ class JWTManager:
 
         secret = self._keys.get(kid) if isinstance(kid, str) else None
         if secret is None:
-            # Reject unknown kid rather than falling back silently.
             raise UnauthorizedError("Unknown token signing key.", code="unauthenticated")
 
         try:
@@ -172,7 +148,7 @@ class JWTManager:
 
 @dataclass(slots=True)
 class RevocationCache:
-    """In-memory revocation cache refreshed every 30 s (SEC-1 §3.2)."""
+    """Ended sessions, disabled users and revoked tokens, reloaded every 30 seconds."""
 
     ttl_seconds: float = REVOCATION_CACHE_TTL_SECONDS
     revoked_families: set[uuid.UUID] = field(default_factory=set)

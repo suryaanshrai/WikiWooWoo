@@ -1,4 +1,4 @@
-"""Plan builder for WikiWooWoo evals (`evals/plan.py`, M7)."""
+"""Decides which cases run, how often, and what that may cost."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from evals.common import (
     write_json,
 )
 
-# Conservative per-run cost estimates (USD) for live pipeline planning.
+# USD per live run, estimated high.
 EST_COST_PER_RUN_USD: dict[str, float] = {
     "fast": 0.03,
     "detailed": 0.12,
@@ -45,7 +45,7 @@ def _split_csv(value: str | None) -> list[str]:
 def resolve_network_mode(
     case: dict[str, Any], force_offline: bool, force_live: bool, cassettes_dir: Path
 ) -> str:
-    """Offline vs live per D-59: regression cases replay offline, but only if recorded."""
+    """Regression cases replay offline if they were recorded; all others run live."""
     if force_offline:
         return "offline"
     if force_live or "regression" not in (case.get("suites") or []):

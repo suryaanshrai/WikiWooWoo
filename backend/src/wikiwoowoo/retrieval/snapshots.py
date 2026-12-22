@@ -1,4 +1,4 @@
-"""run_evidence and run_articles(retrieved) snapshotter (D-52, ADR-011)."""
+"""Copies the passages a run found, so its citations outlive the article collection."""
 
 from __future__ import annotations
 
@@ -18,8 +18,6 @@ MAX_RUN_EVIDENCE = 40
 
 @dataclass(frozen=True, slots=True)
 class EvidenceItem:
-    """Immutable passage snapshot stored in ``run_evidence``."""
-
     run_id: UUID
     label: str
     chunk_id: int
@@ -42,8 +40,6 @@ def _next_label_number(existing_labels: Sequence[str]) -> int:
 
 
 class EvidenceSnapshotter:
-    """Copies retrieved chunks into ``run_evidence`` while guarding against purge races."""
-
     def __init__(self, *, max_evidence: int = MAX_RUN_EVIDENCE) -> None:
         self._max_evidence = max(1, min(MAX_RUN_EVIDENCE, max_evidence))
 
@@ -55,12 +51,12 @@ class EvidenceSnapshotter:
         chunks: Sequence[RetrievedChunk],
         query: str | None = None,
     ) -> list[EvidenceItem]:
-        """Lock referenced articles ``FOR SHARE``, link ``retrieved``, persist ``E1..E40``."""
+        """Store the passages under the labels E1 to E40 and link their articles to the run."""
         if not chunks:
             return []
 
         page_ids = sorted({c.page_id for c in chunks})
-        # Serialize against concurrent TTL purge batches (concurrency-and-budgets.md §4.4).
+        # The purge job must not delete these articles before they are linked to the run.
         await conn.execute(
             """
             SELECT page_id
@@ -73,7 +69,6 @@ class EvidenceSnapshotter:
             (page_ids,),
         )
 
-        # Link each referenced article as 'retrieved'
         seen_pages: set[int] = set()
         for ch in chunks:
             if ch.page_id in seen_pages:
@@ -89,7 +84,6 @@ class EvidenceSnapshotter:
                 rev_id=ch.rev_id,
             )
 
-        # Load existing run_evidence rows for dedupe + next label allocation
         ecur = await conn.execute(
             """
             SELECT label, chunk_id, page_id, rev_id, title, url, section_path, text,
@@ -192,11 +186,7 @@ async def load_run_evidence(
     run_id: UUID,
     limit: int = 16,
 ) -> list[EvidenceItem]:
-    """Load top ``limit`` passages strictly from ``run_evidence`` for ``write``.
-
-    Selects highest-scoring snapshots up to ``limit``, then orders them by
-    ``(page_id, rev_id, chunk_id)`` for coherent reading inside the writer prompt.
-    """
+    """Return the best ``limit`` passages of a run, in reading order."""
     cur = await conn.execute(
         """
         WITH top_ev AS (

@@ -1,4 +1,4 @@
-"""Deterministic citation validator & terminal status decision (100% branch cov)."""
+"""Checks every citation of a draft in code and decides how a run ends."""
 
 from __future__ import annotations
 
@@ -104,8 +104,6 @@ _COMMON_CAPS = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class CitationSnapshot:
-    """Immutable citation record persisted to ``citations`` (D-52)."""
-
     citation_no: int
     page_id: int
     rev_id: int
@@ -132,8 +130,6 @@ class CitationSnapshot:
 
 @dataclass(slots=True)
 class ValidationResult:
-    """Output of ``validate_citations``."""
-
     action: Literal["proceed", "retry_writer"]
     validated_draft: AnswerDraft
     citations: list[CitationSnapshot] = field(default_factory=list)
@@ -197,7 +193,7 @@ def _unsupported_summary_sentences(summary: str, known: set[str]) -> list[dict[s
 
 
 def build_permalink(rev_id: int) -> str:
-    """Build canonical Wikipedia revision permalink strictly from metadata (SEC-3)."""
+    """Link to the exact revision that was read; built from ids, never from model output."""
     return f"https://en.wikipedia.org/w/index.php?oldid={int(rev_id)}"
 
 
@@ -210,11 +206,10 @@ def validate_citations(
     enforce_rejection: bool = True,
     question: str = "",
 ) -> ValidationResult:
-    """Validate claim-level evidence labels and build sequential citation snapshots (FR-4).
+    """Turn evidence labels into citations and reject facts that cite nothing.
 
-    When ``enforce_rejection=False`` (fast-mode eval arm), unknown labels are still
-    dropped and valid labels are still resolved to ``citations`` snapshots, but uncited
-    material claims are not rejected and writer retry is not triggered (D-52, D-65).
+    With ``enforce_rejection=False`` (used by one evaluation arm) uncited facts are kept, but
+    unknown labels are still dropped.
     """
     working = draft.model_copy(deep=True)
     violations: list[dict[str, Any]] = []
@@ -325,7 +320,7 @@ def validate_citations(
             cited[0].text if cited else "The sources did not give a verified answer."
         )
 
-    # Rule 5: enforce is_key cap (<=5) and assign sequential citation_no 1..N.
+    # At most five key claims; citations are numbered in reading order.
     key_count = 0
     for section in working.sections:
         for claim in section.claims:
@@ -376,7 +371,7 @@ def append_systemic_gaps(
     has_evidence: bool,
     out_of_scope: bool,
 ) -> list[GapItem]:
-    """Make the system gaps match what really happened in the run (agent-and-tools.md §9).
+    """Make the system gaps match what really happened in the run.
 
     Adds the ones the writer left out, and corrects the ones it made up: an invented
     truncation is dropped, any other unconfirmed cause becomes a plain ``no_evidence`` gap.
@@ -455,7 +450,7 @@ def decide_terminal_status(
     has_citations: bool,
     budget_exhausted: bool = False,
 ) -> tuple[TerminalStatus, TerminalEndReason]:
-    """Choose terminal status and end_reason following spec §9 priority rules."""
+    """Return the final status and end reason; the first matching rule wins."""
     if not gaps and dropped_claims == 0 and not cost_cap_hit and not out_of_scope:
         return "completed", "answered"
 

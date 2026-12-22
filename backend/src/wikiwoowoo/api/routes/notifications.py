@@ -1,4 +1,4 @@
-"""Notification ACK route (FR-9, REL-4, D-70)."""
+"""Route that confirms a notification was seen in the browser."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ async def ack_notification(
     ctx: SessionCtxDep,
     state: StateDep,
 ) -> NotificationAckResponse:
-    """Acknowledge browser delivery (session JWT only; personal tokens rejected)."""
+    """Mark a notification as seen in the browser, so no email follows."""
     async with state.pools.app_pool.connection() as conn:
         row = await notif_repo.ack_notification(conn, ctx, notification_id)
         await conn.commit()

@@ -1,1 +1,1 @@
-"""External source clients (Wikimedia APIs, Tavily fallback, limiter, extractor)."""
+"""Wikipedia, the backup search and the text extraction."""

@@ -1,4 +1,4 @@
-"""AgentRunner bridging M4 RunWorker and compiled LangGraph graphs (M5)."""
+"""Runs one admitted run through its graph and records how it ended."""
 
 from __future__ import annotations
 
@@ -12,13 +12,13 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
+from wikiwoowoo.agent.deps import AgentDeps
 from wikiwoowoo.agent.detailed_graph import build_detailed_graph
 from wikiwoowoo.agent.fast_graph import build_fast_graph
 from wikiwoowoo.agent.state import FLOW_VERSION
-from wikiwoowoo.agent.tools import AgentDeps
 from wikiwoowoo.core.config import Settings
 from wikiwoowoo.core.logging import get_logger
-from wikiwoowoo.db.repos import runs as runs_repo
+from wikiwoowoo.db.repos import run_clarifications, run_endings
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.llm.errors import InvalidModelOutputError, ProviderUnavailableError
@@ -102,7 +102,7 @@ def _extract_interrupt_payload(part: Any) -> dict[str, Any] | None:
 
 
 def _is_checkpoint_compat_error(exc: BaseException) -> bool:
-    """Detect deserialization/schema errors when resuming across deploys."""
+    """Whether the saved state was written by an older version that this one cannot read."""
     name = type(exc).__name__.lower()
     msg = str(exc).lower()
     if any(
@@ -119,8 +119,6 @@ def _is_checkpoint_compat_error(exc: BaseException) -> bool:
 
 
 class AgentRunner:
-    """Executes queued/resumed runs through compiled fast and detailed LangGraph graphs."""
-
     def __init__(
         self,
         deps: AgentDeps,
@@ -177,7 +175,7 @@ class AgentRunner:
                 await self._checkpointer.adelete_thread(str(run_id))
                 return
         async with self._deps.pool.connection() as conn:
-            await runs_repo.delete_checkpoint_thread(conn, run_id)
+            await run_endings.delete_checkpoint_thread(conn, run_id)
             await conn.commit()
 
     def _build_run_config(
@@ -186,7 +184,7 @@ class AgentRunner:
         *,
         trace_handler: Any | None,
     ) -> dict[str, Any]:
-        # recursion_limit MUST be a top-level key (pitfalls.md 5.7).
+        # LangGraph ignores recursion_limit anywhere but at the top level.
         cfg: dict[str, Any] = {
             "configurable": {
                 "thread_id": str(ctx.run_id),
@@ -214,7 +212,7 @@ class AgentRunner:
         config: dict[str, Any],
         ctx: RunExecutionContext,
     ) -> bool:
-        """Stream graph until completion or interrupt. Returns True if paused."""
+        """Run the graph until it finishes or pauses; true if it paused."""
         async for part in graph.astream(
             graph_input,
             config,
@@ -227,7 +225,7 @@ class AgentRunner:
             intr = _extract_interrupt_payload(part)
             if intr is not None:
                 async with self._deps.pool.connection() as conn:
-                    await runs_repo.pause_for_clarification(
+                    await run_clarifications.pause_for_clarification(
                         conn,
                         run_id=ctx.run_id,
                         worker_id=ctx.worker_id,
@@ -249,7 +247,7 @@ class AgentRunner:
         message: str,
     ) -> None:
         async with self._deps.pool.connection() as conn:
-            await runs_repo.fail_run(
+            await run_endings.fail_run(
                 conn,
                 run_id=ctx.run_id,
                 end_reason=end_reason,  # type: ignore[arg-type]
@@ -260,7 +258,6 @@ class AgentRunner:
             await conn.commit()
 
     async def __call__(self, ctx: RunExecutionContext) -> None:
-        """Execute a run admitted by ``RunWorker``."""
         mode = str(ctx.run_row.get("mode") or "fast")
         prev_reason = str(
             ctx.run_row.get("previous_queued_reason") or ctx.run_row.get("queued_reason") or "new"
@@ -295,7 +292,7 @@ class AgentRunner:
                     # Also after a crash: the user already answered, so never ask again.
                     graph_input = Command(resume=reply)
             if snap is None:
-                # Fresh run: always pass a state dict, never Command (pitfalls.md 6.10).
+                # A new thread has nothing to resume, so it needs a state and not a Command.
                 graph_input = _build_initial_state(
                     ctx.run_row, clarification_answer=reply, interpretation=interp
                 )
@@ -335,7 +332,6 @@ def build_default_agent_runner(
     db_url: str,
     settings: Settings,
 ) -> tuple[AgentRunner, WikimediaClient]:
-    """Assemble production ``AgentRunner`` wired to Postgres, Wikimedia, Gateway, Langfuse."""
     presets = load_presets_config(settings.MODEL_PRESETS_PATH)
     pricing = load_pricing_config(settings.PRICING_CONFIG_PATH)
 
@@ -347,10 +343,7 @@ def build_default_agent_runner(
     tavily_client: TavilySearchClient | None = None
     tavily_credit_check = None
     if settings.TAVILY_FALLBACK_ENABLED and tavily_key:
-        tavily_client = TavilySearchClient(
-            api_key=tavily_key,
-            daily_credit_cap=settings.TAVILY_DAILY_CREDIT_CAP,
-        )
+        tavily_client = TavilySearchClient(api_key=tavily_key)
 
         async def _check_tavily_credit() -> bool:
             async with app_pool.connection() as conn:

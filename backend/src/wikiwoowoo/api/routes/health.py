@@ -1,73 +1,51 @@
-"""Health and readiness probe routes (OPS-3)."""
+"""Health and readiness probes."""
 
 from __future__ import annotations
 
 import asyncio
-from typing import Literal
 
+import structlog
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from wikiwoowoo.api.deps import StateDep
 from wikiwoowoo.api.schemas import HealthResponse, ReadyResponse
-from wikiwoowoo.db.repos import users as users_repo
+from wikiwoowoo.db.repos.service_flags import get_service_flags
 
+logger = structlog.get_logger(__name__)
 router = APIRouter(tags=["health"])
 
 
 @router.get("/healthz", response_model=HealthResponse)
 async def healthz() -> HealthResponse:
-    """Fast event-loop liveness probe (<10 ms); no DB or external calls."""
+    """Alive when it answers; asks no other service."""
     return HealthResponse(status="ok")
 
 
 @router.get("/readyz", response_model=ReadyResponse)
 async def readyz(state: StateDep) -> JSONResponse:
-    """Check Postgres connectivity, Alembic head, EventHub LISTEN, and spend_capped."""
-    db_status: Literal["ok", "error"] = "error"
-    schema_status: Literal["ok", "error"] = "error"
-    listen_status: Literal["ok", "error"] = "ok"
-    spend_capped = False
-
+    """Ready when the database answers, its schema is current and live events are connected."""
+    db_ok = schema_ok = spend_capped = False
     try:
-        async with asyncio.timeout(1.0):
-            async with state.pools.app_pool.connection() as conn:
-                cur = await conn.execute("SELECT 1 AS ok")
-                row = await cur.fetchone()
-                if row and row.get("ok") == 1:
-                    db_status = "ok"
+        async with asyncio.timeout(1.0), state.pools.app_pool.connection() as conn:
+            cur = await conn.execute("SELECT version_num FROM alembic_version LIMIT 1")
+            version = await cur.fetchone()
+            flags = await get_service_flags(conn)
+            expected = state.expected_alembic_head
+            schema_ok = version is not None and expected in (None, version["version_num"])
+            spend_capped = flags.spend_capped
+            db_ok = True
+    except Exception as exc:
+        logger.warning("readiness_check_failed", error=type(exc).__name__)
+        schema_ok = False
+    listen_ok = state.event_hub.is_listen_connected()
 
-                if db_status == "ok":
-                    ver_cur = await conn.execute("SELECT version_num FROM alembic_version LIMIT 1")
-                    ver_row = await ver_cur.fetchone()
-                    current_rev = str(ver_row["version_num"]) if ver_row else None
-                    if current_rev and (
-                        state.expected_alembic_head is None
-                        or current_rev == state.expected_alembic_head
-                    ):
-                        schema_status = "ok"
-
-                    flags = await users_repo.get_service_flags(conn)
-                    spend_capped = flags.spend_capped
-                await conn.commit()
-    except Exception:
-        db_status = "error"
-        schema_status = "error"
-
-    if state.listen_health_check is not None:
-        try:
-            listen_status = "ok" if state.listen_health_check() else "error"
-        except Exception:
-            listen_status = "error"
-    elif db_status != "ok":
-        listen_status = "error"
-
-    ready = db_status == "ok" and schema_status == "ok" and listen_status == "ok"
+    ready = db_ok and schema_ok and listen_ok
     payload = ReadyResponse(
         status="ready" if ready else "not_ready",
-        db=db_status,
-        schema_status=schema_status,
-        listen=listen_status,
+        db="ok" if db_ok else "error",
+        schema_status="ok" if schema_ok else "error",
+        listen="ok" if listen_ok else "error",
         spend_capped=spend_capped,
     )
     return JSONResponse(

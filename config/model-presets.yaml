@@ -5,7 +5,6 @@
 active_presets:
   fast: fast-p6-v1
   detailed: detailed-p6-v1
-  research_map: map-v1
 
 presets:
   fast-p6-v1:
@@ -105,16 +104,3 @@ presets:
           - "anthropic:claude-sonnet-5-5"
           - "openai:gpt-6.2-sol"
           - "google_genai:gemini-4-hydrogen"
-
-  map-v1:
-    mode: research_map
-    stages:
-      map_insights:
-        max_input_tokens: 24000
-        max_output_tokens: 2000
-        timeout_seconds: 60
-        prompt_cache: false
-        chain:
-          - "anthropic:claude-haiku-5-5"
-          - "openai:gpt-6-luna"
-          - "google_genai:gemini-3.1-flash-lite"

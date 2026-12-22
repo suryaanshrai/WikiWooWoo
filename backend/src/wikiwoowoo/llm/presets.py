@@ -1,4 +1,4 @@
-"""Operator model preset loader and startup validator (D-61, D-68, llm-providers.md §2)."""
+"""The operator's model presets, and the checks on them at start."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from wikiwoowoo.core.config import SecretsBundle, reveal
 from wikiwoowoo.core.errors import ConfigError
 from wikiwoowoo.llm.pricing import PricingConfig, quantize_usd
 
@@ -20,32 +21,37 @@ _PROVIDER_SECRET_FIELD: dict[str, str] = {
     "google_genai": "gemini_api_key",
 }
 _ANSWER_RESERVE_BUFFER_USD = Decimal("0.01")
-# Every stage name the agent graphs pass to the gateway.
+# The stages each graph calls.
 REQUIRED_STAGES: dict[str, frozenset[str]] = {
     "fast": frozenset({"analyze", "pick_articles", "write", "judge"}),
     "detailed": frozenset({"analyze", "decompose", "decide", "write", "judge", "rewrite"}),
 }
 
 
-def _split_provider_model(model_spec: str) -> tuple[str, str]:
+def parse_model_spec(model_spec: str) -> tuple[str, str]:
+    """Split ``provider:model``; raise if the provider is not supported."""
     raw = model_spec.strip()
     if ":" not in raw:
-        raise ValueError(f"Model spec must use 'provider:model' format, got {model_spec!r}")
+        raise ValueError(f"Model spec must be 'provider:model', got {model_spec!r}")
     provider, model_name = raw.split(":", 1)
     prov = provider.strip().lower()
     name = model_name.strip()
     if prov not in SUPPORTED_PROVIDERS:
         raise ValueError(
-            f"Unsupported provider {provider!r} in {model_spec!r}; "
-            f"expected one of {sorted(SUPPORTED_PROVIDERS)}"
+            f"Unsupported provider {provider!r}; expected one of {sorted(SUPPORTED_PROVIDERS)}"
         )
     if not name:
         raise ValueError(f"Empty model name in {model_spec!r}")
     return prov, name
 
 
+def provider_api_key(secrets: SecretsBundle | None, provider: str) -> str:
+    """Return the key of a provider, or an empty string when there is none."""
+    return reveal(getattr(secrets, _PROVIDER_SECRET_FIELD[provider], None))
+
+
 def normalize_embedding_pricing_key(embedding_model: str) -> str:
-    """Normalize an embedding model ID to the canonical ``provider:model`` key."""
+    """Return the ``provider:model`` name that pricing.yaml uses."""
     raw = embedding_model.strip()
     if ":" not in raw:
         if raw.startswith("gemini"):
@@ -59,7 +65,7 @@ def normalize_embedding_pricing_key(embedding_model: str) -> str:
 
 
 class StageConfig(BaseModel):
-    """Per-stage token caps, timeout, prompt caching toggle, and fallback chain."""
+    """Limits of one stage and the models to try, in order."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -73,45 +79,37 @@ class StageConfig(BaseModel):
     @classmethod
     def _validate_chain(cls, chain: list[str]) -> list[str]:
         for spec in chain:
-            _split_provider_model(spec)
+            parse_model_spec(spec)
         return chain
 
 
 class PresetConfig(BaseModel):
-    """Named operator preset bundling stages for one execution mode."""
-
     model_config = ConfigDict(extra="forbid")
 
-    mode: Literal["fast", "detailed", "research_map"]
+    mode: Literal["fast", "detailed"]
     stages: dict[str, StageConfig] = Field(min_length=1)
 
     def freeze_models(self) -> dict[str, list[str]]:
-        """Return a JSON-serializable ``stage -> chain`` snapshot for ``runs.models``."""
+        """Return the models of each stage, to be saved with a run."""
         return {stage_name: list(cfg.chain) for stage_name, cfg in self.stages.items()}
 
 
 class ModelPresetsConfig(BaseModel):
-    """Top-level ``config/model-presets.yaml`` schema."""
-
     model_config = ConfigDict(extra="forbid")
 
     active_presets: dict[str, str] = Field(min_length=1)
     presets: dict[str, PresetConfig] = Field(min_length=1)
 
     def get_active_preset(self, mode: str) -> tuple[str, PresetConfig]:
-        """Look up ``(preset_id, PresetConfig)`` for ``fast`` / ``detailed`` / ``research_map``."""
         preset_id = self.active_presets.get(mode)
         if not preset_id:
             raise ConfigError(f"No active preset configured for mode {mode!r}")
         preset = self.presets.get(preset_id)
         if preset is None:
-            raise ConfigError(
-                f"Active preset {preset_id!r} for mode {mode!r} not found in presets"
-            )
+            raise ConfigError(f"Active preset {preset_id!r} for mode {mode!r} not found in presets")
         return preset_id, preset
 
     def get_preset(self, preset_id: str) -> PresetConfig:
-        """Look up a preset by explicit ID (e.g. eval override)."""
         preset = self.presets.get(preset_id)
         if preset is None:
             raise ConfigError(f"Preset {preset_id!r} not found in model-presets.yaml")
@@ -119,7 +117,6 @@ class ModelPresetsConfig(BaseModel):
 
 
 def load_presets_config(path: Path) -> ModelPresetsConfig:
-    """Parse and validate ``config/model-presets.yaml``."""
     if not path.exists():
         raise ConfigError(f"model-presets.yaml not found at {path}")
     try:
@@ -142,7 +139,7 @@ def _stage_worst_case_usd(
 ) -> Decimal:
     worst = Decimal("0")
     for spec in stage.chain:
-        provider, _ = _split_provider_model(spec)
+        provider, _ = parse_model_spec(spec)
         est_in = int(stage.max_input_tokens * (1.3 if provider == "anthropic" else 1.0))
         cost = pricing.estimate_reservation_usd(
             spec,
@@ -162,7 +159,7 @@ def compute_answer_reserve_usd(
     *,
     at: datetime | None = None,
 ) -> Decimal:
-    """Compute ``max(write chain) + max(judge chain) + $0.01``."""
+    """Money research must leave over: the dearest write and judge calls, plus $0.01."""
     write_stage = preset.stages.get("write")
     if write_stage is None:
         return Decimal("0")
@@ -176,15 +173,15 @@ def validate_presets_startup(
     presets: ModelPresetsConfig,
     pricing: PricingConfig,
     *,
-    secrets: object | None,
+    secrets: SecretsBundle | None,
     embedding_model: str,
     run_cost_cap_usd: Decimal,
     require_keys: bool = True,
     at: datetime | None = None,
 ) -> dict[str, Decimal]:
-    """Fail-fast startup checks across active presets, pricing, keys, and answer reserve.
+    """Raise if a preset, price or key is missing, or the answer reserve is too large.
 
-    Returns ``{mode: computed_answer_reserve_usd}``.
+    Returns the answer reserve of each mode.
     """
     reserves: dict[str, Decimal] = {}
     referenced_providers: set[str] = set()
@@ -204,7 +201,7 @@ def validate_presets_startup(
             )
         for stage in preset.stages.values():
             for spec in stage.chain:
-                provider, _ = _split_provider_model(spec)
+                provider, _ = parse_model_spec(spec)
                 referenced_providers.add(provider)
                 referenced_models.add(spec)
 
@@ -217,22 +214,18 @@ def validate_presets_startup(
             )
 
     emb_key = normalize_embedding_pricing_key(embedding_model)
-    emb_provider, _ = _split_provider_model(emb_key)
+    emb_provider, _ = parse_model_spec(emb_key)
     referenced_providers.add(emb_provider)
     referenced_models.add(emb_key)
 
-    # 1. Verify pricing exists and is effective for every referenced model.
     for model_id in sorted(referenced_models):
         pricing.get_rate(model_id, at=at)
 
-    # 2. Verify provider API keys exist in WK_SECRETS_DIR when required.
     if require_keys:
         missing_keys: list[str] = []
         for provider in sorted(referenced_providers):
-            secret_field = _PROVIDER_SECRET_FIELD[provider]
-            secret_val = getattr(secrets, secret_field, None) if secrets is not None else None
-            if secret_val is None or not str(secret_val.get_secret_value()).strip():
-                missing_keys.append(secret_field)
+            if not provider_api_key(secrets, provider).strip():
+                missing_keys.append(_PROVIDER_SECRET_FIELD[provider])
         if missing_keys:
             raise ConfigError(
                 f"Missing required LLM provider API key secret(s): {', '.join(missing_keys)}"

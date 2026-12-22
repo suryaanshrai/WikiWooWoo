@@ -3,7 +3,6 @@ import type { components } from './api/generated'
 type S = components['schemas']
 export type User = S['UserResponse']
 export type Me = S['MeResponse']
-export type UserSettings = S['UserSettings']
 export type ChatSummary = S['ChatSummary']
 export type ChatDetail = S['ChatDetail']
 export type RunDetail = S['RunDetailResponse']
@@ -23,7 +22,7 @@ export interface Citation {
   passage_text: string
   evidence_label: string
 }
-export interface AnswerClaim {
+interface AnswerClaim {
   text: string
   material?: boolean
   is_key?: boolean
@@ -45,5 +44,5 @@ export interface Clarification {
   expires_at: string
 }
 
-export const TERMINAL = ['completed', 'completed_with_gaps', 'failed', 'cancelled', 'expired']
+const TERMINAL = ['completed', 'completed_with_gaps', 'failed', 'cancelled', 'expired']
 export const isTerminal = (s: string) => TERMINAL.includes(s)
