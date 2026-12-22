@@ -12,6 +12,7 @@ from evals.fakes import (
     FakeGateway,
     FakeWikimedia,
     ScriptedModel,
+    cite_by_title,
     make_analysis,
     make_answer,
     make_article,
@@ -234,15 +235,14 @@ async def test_failed_fetch_is_a_headline(agent_env: dict[str, Any]) -> None:
 async def test_shipped_fast_preset_serves_every_stage_the_graph_calls(
     agent_env: dict[str, Any],
 ) -> None:
-    # The same text on every page: they are read in parallel, so E1 can be any of them.
-    pages = [make_page(600 + i, f"Go {i}", "Go is a thing.") for i in range(5)]
+    pages = [make_page(600 + i, f"Go {i}", f"Go {i} is a thing.") for i in range(5)]
     wiki = FakeWikimedia(
         search_candidates=[p[0] for p in pages],
         articles={600 + i: p[2] for i, p in enumerate(pages)},
     )
     script = ScriptedModel(
         analyze=make_analysis(),
-        write=make_answer(("Go is a thing.", "E1")),
+        write=cite_by_title(("Go 0 is a thing.", "Go 0")),
     )
     gateway = scripted_provider_gateway(agent_env["app_pool"], script)
     runner = make_runner(agent_env, wiki=wiki, gateway=gateway)

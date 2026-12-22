@@ -11,6 +11,7 @@ from evals.fakes import (
     FakeGateway,
     FakeWikimedia,
     ScriptedModel,
+    cite_by_title,
     make_analysis,
     make_answer,
     make_article,
@@ -154,7 +155,7 @@ async def test_fast_comparison_reads_and_retrieves_both_sides(agent_env: dict[st
             candidate_titles=["K2", "Mount Everest"],
             first_query="K2 height",
         ),
-        write=make_answer(("K2 is 8,611 metres tall.", "E1")),
+        write=cite_by_title(("K2 is 8,611 metres tall.", "K2")),
     )
     detail = await run_question(
         agent_env, wiki, script, question="How much taller is Mount Everest than K2?", mode="fast"
@@ -211,9 +212,9 @@ _EVEREST_GAP = {
     "kind": "no_evidence",
     "detail": "Mount Everest: the passages do not give its height.",
 }
-_HALF_ANSWER = make_answer(("K2 is 8,611 metres tall.", "E1"), gaps=[_EVEREST_GAP])
-_FULL_ANSWER = make_answer(
-    ("Mount Everest is 8,849 metres tall.", "E1"), ("K2 is 8,611 metres tall.", "E2")
+_HALF_ANSWER = cite_by_title(("K2 is 8,611 metres tall.", "K2"), gaps=[_EVEREST_GAP])
+_FULL_ANSWER = cite_by_title(
+    ("Mount Everest is 8,849 metres tall.", "Mount Everest"), ("K2 is 8,611 metres tall.", "K2")
 )
 
 
@@ -234,7 +235,7 @@ async def test_unsupported_summary_sentence_costs_no_second_draft(
     summary = "K2 is 8,611 metres tall. It was first climbed by Lino Lacedelli."
     script = ScriptedModel(
         analyze=make_analysis(),
-        write=make_answer(("K2 is 8,611 metres tall.", "E1"), summary=summary),
+        write=cite_by_title(("K2 is 8,611 metres tall.", "K2"), summary=summary),
     )
     detail = await run_question(
         agent_env, _heights_wiki(), script, question="How tall is K2?", mode="fast"
@@ -266,7 +267,7 @@ async def test_named_articles_are_read_also_when_the_search_misses_them(
     )
     script = ScriptedModel(
         analyze=make_analysis(candidate_titles=["Mount Everest", "K2", "K2 film 3"]),
-        write=make_answer(("Mount Everest is 8,849 metres tall.", "E1")),
+        write=cite_by_title(("Mount Everest is 8,849 metres tall.", "Mount Everest")),
     )
     detail = await run_question(agent_env, wiki, script, question=_HEIGHTS, mode="fast")
     assert wiki.lookup_calls == [["Mount Everest", "K2"]]
@@ -278,7 +279,7 @@ async def test_named_articles_are_read_also_when_the_search_misses_them(
 async def test_passages_are_also_looked_up_with_the_search_query(agent_env: dict[str, Any]) -> None:
     script = ScriptedModel(
         analyze=make_analysis(first_query="K2 height"),
-        write=make_answer(("K2 is 8,611 metres tall.", "E1")),
+        write=cite_by_title(("K2 is 8,611 metres tall.", "K2")),
     )
     question = "How far up is the savage mountain?"
     detail = await run_question(agent_env, _heights_wiki(), script, question=question, mode="fast")
@@ -303,7 +304,7 @@ async def test_empty_search_is_tried_again_with_the_bare_subject(agent_env: dict
     wiki = _heights_wiki(search_candidates=[])
     script = ScriptedModel(
         analyze=make_analysis(subject_term="Mount Everest"),
-        write=make_answer(("Mount Everest is 8,849 metres tall.", "E1")),
+        write=cite_by_title(("Mount Everest is 8,849 metres tall.", "Mount Everest")),
     )
     await run_question(agent_env, wiki, script, question="How tall is Mount Everest?", mode="fast")
     assert wiki.search_calls == ["first query", "Mount Everest"]
@@ -318,7 +319,7 @@ async def test_another_article_is_read_in_place_of_a_disambiguation_page(
     wiki = _heights_wiki(lookup_entries=[replace(several, is_disambiguation=True)])
     script = ScriptedModel(
         analyze=make_analysis(candidate_titles=["Everest"]),
-        write=make_answer(("K2 is 8,611 metres tall.", "E1")),
+        write=cite_by_title(("K2 is 8,611 metres tall.", "K2")),
     )
     await run_question(agent_env, wiki, script, question="How tall is K2?", mode="fast")
     assert wiki.fetch_calls == [11]
@@ -379,7 +380,7 @@ async def test_long_question_is_looked_up_with_short_queries(
 ) -> None:
     question = "Please check this text.\n\n" + "K2 and Mount Everest are mountains. " * 30
     script = ScriptedModel(
-        analyze=make_analysis(parts=parts), write=make_answer(("K2 is 8,611 metres tall.", "E1"))
+        analyze=make_analysis(parts=parts), write=cite_by_title(("K2 is 8,611 metres tall.", "K2"))
     )
     detail = await run_question(agent_env, _heights_wiki(), script, question=question, mode="fast")
     events = await load_events(agent_env, detail["run_id"])
