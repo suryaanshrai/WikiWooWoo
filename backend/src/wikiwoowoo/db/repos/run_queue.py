@@ -333,12 +333,7 @@ async def sweep_expired_leases(
         run_id: uuid.UUID = row["id"]
         attempts = int(row["attempts"])
         if row["cancel_requested_at"] is not None:
-            if await finalize_run_cancelled(
-                conn,
-                run_id=run_id,
-                end_reason="user_cancelled",
-                browser_ack_seconds=browser_ack_seconds,
-            ):
+            if await finalize_run_cancelled(conn, run_id=run_id):
                 counts["cancelled"] += 1
         elif attempts >= MAX_RUN_ATTEMPTS:
             if await fail_run(

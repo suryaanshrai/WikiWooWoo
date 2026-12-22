@@ -217,11 +217,7 @@ class RunWorker:
             if cancel_event.is_set():
                 async with self._pool.connection() as conn:
                     await run_endings.finalize_run_cancelled(
-                        conn,
-                        run_id=run_id,
-                        end_reason="user_cancelled",
-                        worker_id=self.worker_id,
-                        browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS,
+                        conn, run_id=run_id, worker_id=self.worker_id
                     )
                     await conn.commit()
             raise
