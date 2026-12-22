@@ -28,7 +28,7 @@ from wikiwoowoo.db.repos import notifications as notif_repo
 from wikiwoowoo.db.repos import personal_tokens as tokens_repo
 from wikiwoowoo.db.repos import run_endings
 from wikiwoowoo.db.repos import runs as runs_repo
-from wikiwoowoo.db.repos import users as users_repo
+from wikiwoowoo.db.repos.service_flags import get_service_flags
 
 router = APIRouter(prefix="/v1", tags=["streaming"])
 
@@ -233,7 +233,7 @@ async def stream_user_signals(
 
 async def _hello_frame(ctx: UserContext, state: AppState) -> str:
     async with state.pools.app_pool.connection() as conn:
-        flags = await users_repo.get_service_flags(conn)
+        flags = await get_service_flags(conn)
         active_runs = await runs_repo.list_active_runs_for_user(
             conn,
             ctx.user_id,

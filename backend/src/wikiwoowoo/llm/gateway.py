@@ -23,7 +23,7 @@ from wikiwoowoo.core.metrics import (
     wk_llm_fallbacks_total,
     wk_llm_tokens_total,
 )
-from wikiwoowoo.db.repos.ledger import (
+from wikiwoowoo.db.repos.llm_costs import (
     abandon_llm_cost,
     reserve_llm_cost,
     settle_llm_cost,

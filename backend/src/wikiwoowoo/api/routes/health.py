@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 
 from wikiwoowoo.api.deps import StateDep
 from wikiwoowoo.api.schemas import HealthResponse, ReadyResponse
-from wikiwoowoo.db.repos import users as users_repo
+from wikiwoowoo.db.repos.service_flags import get_service_flags
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(tags=["health"])
@@ -30,7 +30,7 @@ async def readyz(state: StateDep) -> JSONResponse:
         async with asyncio.timeout(1.0), state.pools.app_pool.connection() as conn:
             cur = await conn.execute("SELECT version_num FROM alembic_version LIMIT 1")
             version = await cur.fetchone()
-            flags = await users_repo.get_service_flags(conn)
+            flags = await get_service_flags(conn)
             expected = state.expected_alembic_head
             schema_ok = version is not None and expected in (None, version["version_num"])
             spend_capped = flags.spend_capped

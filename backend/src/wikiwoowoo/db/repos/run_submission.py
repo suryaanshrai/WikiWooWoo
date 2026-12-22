@@ -24,8 +24,9 @@ from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.repos import chats as chats_repo
 from wikiwoowoo.db.repos import events as events_repo
 from wikiwoowoo.db.repos import users as users_repo
-from wikiwoowoo.db.repos.ledger import raise_if_daily_spend_capped
+from wikiwoowoo.db.repos.llm_costs import raise_if_daily_spend_capped
 from wikiwoowoo.db.repos.run_queue import compute_queue_info
+from wikiwoowoo.db.repos.service_flags import get_service_flags
 
 _REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _FLOW_VERSION = 1
@@ -93,7 +94,7 @@ async def submit_run(
 
     # Two copies of one request sent at the same time must create one run, not two.
     await _lock_until_commit(conn, f"submit:{ctx.user_id}:{request_id}")
-    flags = await users_repo.get_service_flags(conn)
+    flags = await get_service_flags(conn)
 
     async def response(run: dict[str, Any], *, spend_capped: bool) -> dict[str, Any]:
         queue_position, queue_wait_reason = await compute_queue_info(

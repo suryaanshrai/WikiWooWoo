@@ -12,13 +12,13 @@ from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.cursor import decode_cursor, encode_cursor
 from wikiwoowoo.db.repos import events as events_repo
 from wikiwoowoo.db.repos import notifications as notif_repo
-from wikiwoowoo.db.repos.ledger import (
+from wikiwoowoo.db.repos.run_queue import compute_queue_info
+from wikiwoowoo.db.repos.tool_budget import (
     MAX_FAILED_FETCHES_PER_RUN,
     MAX_FETCHES_PER_RUN,
     MAX_LOOKUPS_PER_RUN,
     MAX_SEARCHES_PER_RUN,
 )
-from wikiwoowoo.db.repos.run_queue import compute_queue_info
 
 
 async def list_runs(

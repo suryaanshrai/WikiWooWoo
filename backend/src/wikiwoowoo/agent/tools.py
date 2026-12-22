@@ -14,7 +14,7 @@ from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.db.repos import events as events_repo
-from wikiwoowoo.db.repos import ledger as ledger_repo
+from wikiwoowoo.db.repos import tool_budget
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.llm.embeddings import EmbeddingClient, EmbeddingError
 from wikiwoowoo.llm.gateway import ModelGateway
@@ -255,7 +255,7 @@ async def exec_search_wikipedia(
 
     async with deps.pool.connection() as conn:
         async with conn.transaction():
-            res = await ledger_repo.reserve_search(conn, run_id=run_id, unit_key=unit_key)
+            res = await tool_budget.reserve_search(conn, run_id=run_id, unit_key=unit_key)
 
     if not res.allowed:
         snap = await get_run_budget_snapshot(deps, run_id)
@@ -333,7 +333,7 @@ async def exec_search_wikipedia(
         ]
         async with deps.pool.connection() as conn:
             async with conn.transaction():
-                await ledger_repo.settle_search(
+                await tool_budget.settle_search(
                     conn,
                     run_id=run_id,
                     unit_key=unit_key,
@@ -362,7 +362,7 @@ async def exec_search_wikipedia(
         logger.warning("search_failed", run_id=str(run_id), error_type=type(exc).__name__)
         async with deps.pool.connection() as conn:
             async with conn.transaction():
-                await ledger_repo.settle_search(
+                await tool_budget.settle_search(
                     conn,
                     run_id=run_id,
                     unit_key=unit_key,
@@ -397,7 +397,7 @@ async def exec_lookup_titles(
 
     async with deps.pool.connection() as conn:
         async with conn.transaction():
-            res = await ledger_repo.reserve_lookup(conn, run_id=run_id, titles=clean_titles)
+            res = await tool_budget.reserve_lookup(conn, run_id=run_id, titles=clean_titles)
 
     if not res.allowed:
         return "budget_exhausted", []
@@ -423,7 +423,7 @@ async def exec_lookup_titles(
         ]
         async with deps.pool.connection() as conn:
             async with conn.transaction():
-                await ledger_repo.settle_lookup(
+                await tool_budget.settle_lookup(
                     conn,
                     run_id=run_id,
                     unit_key=res.unit_key,
@@ -434,7 +434,7 @@ async def exec_lookup_titles(
     except WikimediaError as exc:
         async with deps.pool.connection() as conn:
             async with conn.transaction():
-                await ledger_repo.settle_lookup(
+                await tool_budget.settle_lookup(
                     conn,
                     run_id=run_id,
                     unit_key=res.unit_key,
@@ -623,13 +623,13 @@ async def exec_fetch_article(
         async def _reserve_fetch() -> bool:
             async with deps.pool.connection() as conn:
                 async with conn.transaction():
-                    r = await ledger_repo.reserve_fetch(conn, run_id=run_id, page_id=pid)
+                    r = await tool_budget.reserve_fetch(conn, run_id=run_id, page_id=pid)
                     return r.allowed
 
         async def _settle_fetch(succeeded: bool, reason: str | None) -> None:
             async with deps.pool.connection() as conn:
                 async with conn.transaction():
-                    await ledger_repo.settle_fetch(
+                    await tool_budget.settle_fetch(
                         conn,
                         run_id=run_id,
                         page_id=pid,

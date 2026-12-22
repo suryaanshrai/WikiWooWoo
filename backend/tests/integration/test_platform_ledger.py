@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 
 from tests.integration.test_guards import Env, env  # noqa: F401
 from wikiwoowoo.cli.main import app as cli_app
-from wikiwoowoo.db.repos import ledger, run_queue
+from wikiwoowoo.db.repos import llm_costs, run_queue
 from wikiwoowoo.llm.errors import CostReserveReachedError
 from wikiwoowoo.llm.usage import TokenUsage
 from wikiwoowoo.worker.leader import MaintenanceLeader
@@ -25,7 +25,7 @@ CAP = Decimal("1.00")
 
 async def _reserve(env: Env, run: uuid.UUID, key: str, usd: str, **kw: Any) -> None:  # noqa: F811
     async with env.pool.connection() as conn:
-        await ledger.reserve_llm_cost(
+        await llm_costs.reserve_llm_cost(
             conn,
             run_id=run,
             call_key=key,
@@ -40,9 +40,9 @@ async def _reserve(env: Env, run: uuid.UUID, key: str, usd: str, **kw: Any) -> N
 
 async def _settle(
     env: Env, run: uuid.UUID, key: str, usd: str  # noqa: F811
-) -> ledger.CostSettlement:
+) -> llm_costs.CostSettlement:
     async with env.pool.connection() as conn:
-        res = await ledger.settle_llm_cost(
+        res = await llm_costs.settle_llm_cost(
             conn,
             run_id=run,
             call_key=key,
@@ -119,7 +119,7 @@ async def test_repeating_a_call_after_a_crash_counts_its_real_cost(
         before = (Decimal("0.05"), Decimal("0"))
     else:
         async with env.pool.connection() as conn:
-            await ledger.abandon_llm_cost(conn, run_id=run, call_key="c1")
+            await llm_costs.abandon_llm_cost(conn, run_id=run, call_key="c1")
             await conn.commit()
         before = (Decimal("0"), Decimal("0.10"))  # half stays reserved: it may have been billed
     assert await _day(env, today) == before
@@ -158,7 +158,7 @@ async def test_sweep_leaves_calls_that_are_still_running(env: Env) -> None:  # n
 
     async def sweep() -> int:
         async with env.pool.connection() as conn:
-            n = await ledger.sweep_orphaned_reservations(conn, older_than_seconds=120)
+            n = await llm_costs.sweep_orphaned_reservations(conn, older_than_seconds=120)
             await conn.commit()
         return n
 
@@ -191,7 +191,7 @@ async def test_sweep_does_not_deadlock_with_a_worker(env: Env) -> None:  # noqa:
 
         async def sweep() -> int:
             async with env.pool.connection() as conn:
-                n = await ledger.sweep_orphaned_reservations(conn, older_than_seconds=120)
+                n = await llm_costs.sweep_orphaned_reservations(conn, older_than_seconds=120)
                 await conn.commit()
             return n
 
@@ -238,7 +238,7 @@ async def test_failed_rollover_is_tried_again(
         raise OSError("db restart")
 
     with monkeypatch.context() as m:
-        m.setattr(ledger, "check_daily_spend_cap", boom)
+        m.setattr(llm_costs, "check_daily_spend_cap", boom)
         with pytest.raises(OSError):
             await _rollover(env, leader)
     assert await _rollover(env, leader) is True

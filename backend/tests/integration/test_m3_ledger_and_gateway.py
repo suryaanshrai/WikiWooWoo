@@ -16,19 +16,21 @@ from wikiwoowoo.core.config import SecretsBundle
 from wikiwoowoo.core.errors import ServiceCapacityError
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.pools import create_app_pool
-from wikiwoowoo.db.repos.ledger import (
+from wikiwoowoo.db.repos.llm_costs import (
     abandon_llm_cost,
     check_daily_spend_cap,
     raise_if_daily_spend_capped,
-    reserve_fetch,
     reserve_llm_cost,
+    settle_llm_cost,
+    sweep_orphaned_reservations,
+)
+from wikiwoowoo.db.repos.tool_budget import (
+    reserve_fetch,
     reserve_lookup,
     reserve_search,
     settle_fetch,
-    settle_llm_cost,
     settle_lookup,
     settle_search,
-    sweep_orphaned_reservations,
 )
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.llm.errors import CostReserveReachedError, TransientProviderError

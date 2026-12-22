@@ -10,7 +10,8 @@ from pathlib import Path
 # shortcut: floors sit just under today's numbers; raise them to the spec's 85 as gaps close.
 FLOORS: dict[str, float] = {
     "agent/validator.py": 99,
-    "db/repos/ledger.py": 99,
+    "db/repos/tool_budget.py": 99,
+    "db/repos/llm_costs.py": 99,
     "agent/": 82,
     "api/": 81,
     "auth/": 83,

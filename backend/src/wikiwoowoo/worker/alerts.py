@@ -13,7 +13,7 @@ import structlog
 from psycopg import AsyncConnection
 
 from wikiwoowoo.core.config import Settings
-from wikiwoowoo.db.repos import users as users_repo
+from wikiwoowoo.db.repos.service_flags import get_service_flags
 from wikiwoowoo.worker.emails import SendEmailFn, send_direct_operator_alert
 
 logger = structlog.get_logger(__name__)
@@ -44,7 +44,7 @@ async def evaluate_alerts(conn: AsyncConnection[Any], settings: Settings) -> lis
     if row and row["total"] > 0 and row["live"] == 0:
         out.append(Alert("WorkerHeartbeatMissed", "critical", "No worker heartbeat in 60s.", {}))
 
-    flags = await users_repo.get_service_flags(conn)
+    flags = await get_service_flags(conn)
     sp = await (
         await conn.execute(
             "SELECT spent_usd, reserved_usd FROM daily_spend WHERE day = %s",

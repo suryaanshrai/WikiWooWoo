@@ -24,10 +24,9 @@ from wikiwoowoo.core.metrics import (
     wk_spend_capped,
 )
 from wikiwoowoo.db.repos import events as events_repo
-from wikiwoowoo.db.repos import ledger as ledger_repo
+from wikiwoowoo.db.repos import llm_costs, run_clarifications, run_endings, run_queue
 from wikiwoowoo.db.repos import notifications as notif_repo
-from wikiwoowoo.db.repos import run_clarifications, run_endings, run_queue
-from wikiwoowoo.db.repos import users as users_repo
+from wikiwoowoo.db.repos.service_flags import get_service_flags, set_service_flag
 from wikiwoowoo.indexing.purge import purge_expired_articles
 from wikiwoowoo.worker.alerts import AlertNotifier, evaluate_alerts, ping_heartbeat
 from wikiwoowoo.worker.emails import (
@@ -91,7 +90,7 @@ class MaintenanceLeader:
             require_verified_email=self._settings.EMAIL_VERIFICATION_ENABLED,
             include_answer_summary=self._settings.EMAIL_INCLUDE_ANSWER_SUMMARY,
         )
-        flags = await users_repo.get_service_flags(conn)
+        flags = await get_service_flags(conn)
         positions = await run_queue.list_queue_positions(
             conn,
             per_user_max_active_runs=self._settings.PER_USER_MAX_ACTIVE_RUNS,
@@ -138,7 +137,7 @@ class MaintenanceLeader:
             browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS,
         )
         await conn.commit()
-        orphaned = await ledger_repo.sweep_orphaned_reservations(
+        orphaned = await llm_costs.sweep_orphaned_reservations(
             conn,
             older_than_seconds=120,
             global_daily_cap_usd=self._settings.GLOBAL_DAILY_SPEND_CAP_USD,
@@ -173,7 +172,7 @@ class MaintenanceLeader:
 
         await update_outbox_backlog_metrics(conn)
 
-        flags = await users_repo.get_service_flags(conn)
+        flags = await get_service_flags(conn)
         wk_spend_capped.set(1 if flags.spend_capped else 0)
 
         today = datetime.now(UTC).date()
@@ -245,17 +244,11 @@ class MaintenanceLeader:
         today = datetime.now(UTC).date()
         if self._last_rollover_day == today:
             return False
-        spend = await ledger_repo.check_daily_spend_cap(
+        spend = await llm_costs.check_daily_spend_cap(
             conn, global_daily_cap_usd=self._settings.GLOBAL_DAILY_SPEND_CAP_USD, day=today
         )
         if not spend.is_capped:
-            await conn.execute(
-                """
-                INSERT INTO service_flags (key, value, updated_at)
-                VALUES ('spend_capped', 'false'::jsonb, now())
-                ON CONFLICT (key) DO UPDATE SET value = 'false'::jsonb, updated_at = now()
-                """
-            )
+            await set_service_flag(conn, "spend_capped", False)
             wk_spend_capped.set(0)
             await conn.execute("SELECT pg_notify('wk_queue', 'midnight_rollover')")
         self._last_rollover_day = today

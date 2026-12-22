@@ -8,17 +8,17 @@ from typing import Any, Literal
 from psycopg import AsyncConnection
 
 from wikiwoowoo.db.repos import events as events_repo
-from wikiwoowoo.db.repos import users as users_repo
-from wikiwoowoo.db.repos.ledger import (
-    MAX_FAILED_FETCHES_PER_RUN,
-    MAX_FETCHES_PER_RUN,
-    MAX_SEARCHES_PER_RUN,
-)
 from wikiwoowoo.db.repos.run_endings import (
     LEAVE_RUNNING_SQL,
     cancel_if_requested,
     fail_run,
     finalize_run_cancelled,
+)
+from wikiwoowoo.db.repos.service_flags import get_service_flags
+from wikiwoowoo.db.repos.tool_budget import (
+    MAX_FAILED_FETCHES_PER_RUN,
+    MAX_FETCHES_PER_RUN,
+    MAX_SEARCHES_PER_RUN,
 )
 
 ADMISSION_LOCK_KEY = 7001
@@ -176,7 +176,7 @@ async def admit_next_run(
     """Start the next queued run, or return ``None``; one admission at a time across workers."""
     await conn.execute("SELECT pg_advisory_xact_lock(%s)", (ADMISSION_LOCK_KEY,))
 
-    flags = await users_repo.get_service_flags(conn)
+    flags = await get_service_flags(conn)
     if flags.admission_paused or flags.spend_capped:
         return None
 

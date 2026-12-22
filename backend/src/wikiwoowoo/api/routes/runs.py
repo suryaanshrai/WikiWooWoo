@@ -32,6 +32,7 @@ from wikiwoowoo.db.repos import limits as limits_repo
 from wikiwoowoo.db.repos import run_clarifications, run_endings, run_submission
 from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.db.repos import users as users_repo
+from wikiwoowoo.db.repos.service_flags import get_service_flags
 from wikiwoowoo.llm.presets import load_presets_config
 
 router = APIRouter(prefix="/v1/runs", tags=["runs"])
@@ -173,7 +174,7 @@ async def get_run_detail(
     include_events: Annotated[bool, Query()] = True,
 ) -> RunDetailResponse:
     async with state.pools.app_pool.connection() as conn:
-        flags = await users_repo.get_service_flags(conn)
+        flags = await get_service_flags(conn)
         detail = await runs_repo.get_run_detail(
             conn,
             ctx,
@@ -211,7 +212,7 @@ async def reply_clarification(
             message="Too many run control requests.",
         )
 
-        flags = await users_repo.get_service_flags(conn)
+        flags = await get_service_flags(conn)
         result, first_accept = await run_clarifications.reply_clarification(
             conn,
             ctx,

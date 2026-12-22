@@ -42,6 +42,7 @@ from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.repos import personal_tokens as tokens_repo
 from wikiwoowoo.db.repos import sessions as sessions_repo
 from wikiwoowoo.db.repos import users as users_repo
+from wikiwoowoo.db.repos.service_flags import get_service_flags
 
 router = APIRouter(prefix="/v1", tags=["account"])
 
@@ -49,7 +50,7 @@ router = APIRouter(prefix="/v1", tags=["account"])
 async def _me_response(
     conn: AsyncConnection[Any], ctx: UserContext, state: AppState, user: dict[str, Any]
 ) -> MeResponse:
-    flags = await users_repo.get_service_flags(conn)
+    flags = await get_service_flags(conn)
     midnight = next_midnight_utc()
     return MeResponse(
         **serialize_user(user).model_dump(),

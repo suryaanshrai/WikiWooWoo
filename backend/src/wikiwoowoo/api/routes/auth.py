@@ -58,6 +58,7 @@ from wikiwoowoo.db.repos import outbox as outbox_repo
 from wikiwoowoo.db.repos import personal_tokens as tokens_repo
 from wikiwoowoo.db.repos import sessions as sessions_repo
 from wikiwoowoo.db.repos import users as users_repo
+from wikiwoowoo.db.repos.service_flags import get_service_flags
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
@@ -222,7 +223,7 @@ async def _check_registration_allowed(request: Request, state: AppState, client_
     """Raise if registration is closed or over a limit; returns whether a captcha is needed."""
     settings = state.settings
     async with state.pools.app_pool.connection() as conn:
-        flags = await users_repo.get_service_flags(conn)
+        flags = await get_service_flags(conn)
         # Invites and domain lists are not enforced yet: every mode but "open" is closed.
         if flags.registration_mode != "open" or settings.REGISTRATION_MODE != "open":
             raise ForbiddenError("Registration is currently closed.", code="registration_closed")
@@ -454,7 +455,7 @@ async def password_reset_request(
 ) -> MessageResponse:
     email = normalize_email(body.email)
     async with state.pools.app_pool.connection() as conn:
-        flags = await users_repo.get_service_flags(conn)
+        flags = await get_service_flags(conn)
         await conn.commit()
     await state.turnstile.verify(
         body.turnstile_token,

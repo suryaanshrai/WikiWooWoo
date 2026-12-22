@@ -18,6 +18,7 @@ from wikiwoowoo.cli.common import (
     record_audit,
 )
 from wikiwoowoo.core.config import load_settings
+from wikiwoowoo.db.repos.service_flags import SET_FLAG_SQL
 from wikiwoowoo.worker.emails import send_direct_operator_alert
 
 users_app = typer.Typer(help="Operator user moderation and quotas (D-79 C-6 plural).")
@@ -194,20 +195,9 @@ def spend_cap_set(
     today = datetime.now(UTC).date()
     with connect_sync(url) as conn:
         with conn.transaction():
+            conn.execute(SET_FLAG_SQL, ("spend_capped", json.dumps(False)))
             conn.execute(
-                """
-                INSERT INTO service_flags (key, value, updated_at)
-                VALUES ('spend_capped', 'false'::jsonb, now())
-                ON CONFLICT (key) DO UPDATE SET value = 'false'::jsonb, updated_at = now()
-                """
-            )
-            conn.execute(
-                """
-                INSERT INTO service_flags (key, value, updated_at)
-                VALUES ('daily_spend_cap_override_usd', %s::jsonb, now())
-                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
-                """,
-                (json.dumps(str(amount)),),
+                SET_FLAG_SQL, ("daily_spend_cap_override_usd", json.dumps(str(amount)))
             )
             conn.execute("UPDATE daily_spend SET capped_at = NULL WHERE day = %s", (today,))
             conn.execute("SELECT pg_notify('wk_queue', 'spend_cap_cleared')")
@@ -279,27 +269,18 @@ def flags_set(
         parsed_val = json.loads(value)
     except json.JSONDecodeError:
         parsed_val = value
-    json_payload = json.dumps(parsed_val)
 
     url = get_migrate_db_url(db_url)
     with connect_sync(url) as conn:
         with conn.transaction():
-            conn.execute(
-                """
-                INSERT INTO service_flags (key, value, updated_at)
-                VALUES (%s, %s::jsonb, now())
-                ON CONFLICT (key) DO UPDATE
-                    SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
-                """,
-                (key, json_payload),
-            )
+            conn.execute(SET_FLAG_SQL, (key, json.dumps(parsed_val)))
             record_audit(
                 conn,
                 command="flags set",
                 args={"key": key, "value": parsed_val},
                 result={"key": key, "value": parsed_val},
             )
-    typer.echo(f"Set service_flags[{key!r}] = {json_payload}")
+    typer.echo(f"Set service_flags[{key!r}] = {json.dumps(parsed_val)}")
 
 
 @invites_app.command("create")

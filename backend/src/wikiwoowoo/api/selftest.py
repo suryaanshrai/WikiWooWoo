@@ -26,6 +26,7 @@ from wikiwoowoo.core.config import load_settings
 from wikiwoowoo.core.errors import NotFoundError
 from wikiwoowoo.core.metrics import wk_stream_selftest_ok
 from wikiwoowoo.db.repos.limits import TokenBucketLimiter
+from wikiwoowoo.db.repos.service_flags import set_service_flag
 
 logger = structlog.get_logger(__name__)
 
@@ -216,15 +217,7 @@ async def run_selftest_check(
 
 async def record_selftest_flag(conn: AsyncConnection[Any], result: dict[str, Any]) -> None:
     """Persist ``service_flags.selftest_stream`` result."""
-    await conn.execute(
-        """
-        INSERT INTO service_flags (key, value, updated_at)
-        VALUES ('selftest_stream', %s::jsonb, now())
-        ON CONFLICT (key) DO UPDATE
-            SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
-        """,
-        (json.dumps(result),),
-    )
+    await set_service_flag(conn, "selftest_stream", result)
 
 
 def run_cli_selftest(*, long: bool = False) -> None:

@@ -12,6 +12,7 @@ import typer
 
 from wikiwoowoo.cli.common import connect_sync, get_migrate_db_url, record_audit
 from wikiwoowoo.core.ids import new_uuid7
+from wikiwoowoo.db.repos.service_flags import SET_FLAG_SQL
 
 collection_app = typer.Typer(help="Shared collection operations (reset).")
 article_app = typer.Typer(help="Single-article collection remedies.")
@@ -19,15 +20,7 @@ db_app = typer.Typer(help="Database statistics and diagnostics.")
 
 
 def _set_admission(conn: Any, value: dict[str, Any] | bool) -> None:
-    conn.execute(
-        """
-        INSERT INTO service_flags (key, value, updated_at)
-        VALUES ('admission_paused', %s::jsonb, now())
-        ON CONFLICT (key) DO UPDATE
-            SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
-        """,
-        (json.dumps(value),),
-    )
+    conn.execute(SET_FLAG_SQL, ("admission_paused", json.dumps(value)))
 
 
 @contextmanager
