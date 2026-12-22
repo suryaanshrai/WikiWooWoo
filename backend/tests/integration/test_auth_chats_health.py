@@ -489,6 +489,36 @@ async def test_rate_limits_429_and_password_reset_keeps_tokens(
 
 
 @pytest.mark.integration
+async def test_password_reset_also_verifies_the_address(
+    api_env: tuple[Any, httpx.AsyncClient, Settings],
+) -> None:
+    app, client, settings = api_env
+    email = "never-verified@example.com"
+    await client.post(
+        "/v1/auth/register",
+        json={
+            "email": email,
+            "password": "correct-horse-battery-staple",
+            "turnstile_token": "valid-turnstile",
+        },
+    )
+    await client.post(
+        "/v1/auth/password-reset/request",
+        json={"email": email, "turnstile_token": "valid-turnstile"},
+    )
+    await _flush_emails(app, settings)
+    token = _extract_token_param(await _latest_mailpit_text(email))
+    new_password = "brand-new-strong-password"
+    confirmed = await client.post(
+        "/v1/auth/password-reset/confirm", json={"token": token, "new_password": new_password}
+    )
+    assert confirmed.status_code == 200
+
+    login = await client.post("/v1/auth/login", json={"email": email, "password": new_password})
+    assert login.json()["user"]["email_verified"] is True
+
+
+@pytest.mark.integration
 async def test_mu1_isolation_chats_pagination_and_archived_conflict(
     api_env: tuple[Any, httpx.AsyncClient, Settings],
 ) -> None:

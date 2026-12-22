@@ -304,6 +304,16 @@ async def consume_password_reset(
     row = await cur.fetchone()
     if row is None:
         raise BadRequestError("Invalid or expired password reset token.", code="invalid_token")
+    # The link was mailed to this address, so opening it proves the address like a verify link does.
+    await conn.execute(
+        """
+        UPDATE users
+        SET email_verified_at = COALESCE(email_verified_at, now()),
+            status = CASE WHEN status = 'unverified' THEN 'active' ELSE status END
+        WHERE id = %s
+        """,
+        (row["user_id"],),
+    )
     return row["user_id"]  # type: ignore[no-any-return]
 
 
