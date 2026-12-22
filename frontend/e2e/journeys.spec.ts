@@ -104,6 +104,19 @@ test('failed run offers Try again that prefills the composer', async ({ page }) 
   await expect(page.getByRole('button', { name: 'Fast', exact: true })).toHaveAttribute('aria-pressed', 'true')
 })
 
+test('the chosen mode stays for the next question, a new chat and after a reload', async ({ page }) => {
+  await registerUser(page)
+  const mode = (name: string) => page.getByRole('button', { name, exact: true })
+  await expect(mode('Fast')).toHaveAttribute('aria-pressed', 'true')
+  await ask(page, 'Who was Alan Turing?', 'Detailed')
+  await expect(page.getByText('Alan Turing was an English mathematician.')).toBeVisible({ timeout: 30_000 })
+  await expect(mode('Detailed')).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('link', { name: 'New question' }).click()
+  await expect(mode('Detailed')).toHaveAttribute('aria-pressed', 'true')
+  await page.reload()
+  await expect(mode('Detailed')).toHaveAttribute('aria-pressed', 'true')
+})
+
 test('dark mode via OS preference and settings, settings page is accessible', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' })
   await registerUser(page)
@@ -125,16 +138,34 @@ test('dark mode via OS preference and settings, settings page is accessible', as
   await expect(page.getByRole('button', { name: 'Revoke ci' })).toHaveCount(0)
 })
 
-test('research map: open it from a chat, select an article, read the list, see all chats', async ({ page }) => {
+test('research map: open it from the prompt bar, explore the graph, read an overview, ask next', async ({ page }) => {
   await registerUser(page)
   await ask(page, 'Who was Alan Turing?')
   await expect(page.getByText('Alan Turing was an English mathematician.')).toBeVisible({ timeout: 30_000 })
-  await page.getByRole('link', { name: 'Map of this chat' }).click()
+  await ask(page, 'How did the Enigma machine work?')
+  await expect(page.getByText('Alan Turing was an English mathematician.')).toHaveCount(2, { timeout: 30_000 })
+  await page.getByRole('link', { name: 'Research map of this chat' }).click()
   await expect(page.getByRole('heading', { name: 'Research map', level: 1 })).toBeVisible()
+  await axe(page)
+
+  // Pointing at a node shows a card and lights up its neighbours; the related question has a score.
+  const enigma = page.getByRole('button', { name: 'question: How did the Enigma' })
+  await enigma.hover()
+  await expect(page.locator('.map-preview')).toContainText('1 source, 1 open gap')
+  await expect(page.getByRole('button', { name: 'article: Enigma machine' })).toHaveClass(/lit/)
+  await expect(page.getByRole('button', { name: 'article: Alan Turing' })).not.toHaveClass(/lit/)
+  await expect(page.locator('.map-stage text')).toHaveText('100%')
+  await page.getByRole('button', { name: 'Related in content' }).click()
+  await expect(page.locator('.map-stage [data-kind="related"]')).toHaveCount(0)
 
   const details = page.getByRole('region', { name: 'Details' })
-  await page.getByRole('button', { name: 'article: Alan Turing' }).click()
-  await expect(details.getByRole('link', { name: 'Open on Wikipedia' })).toHaveAttribute('href', 'https://en.wikipedia.org/wiki/Alan_Turing')
+  await details.getByRole('button', { name: '2 questions answered' }).click()
+  await expect(details.getByRole('list').getByRole('button')).toHaveCount(2)
+  await details.getByRole('button', { name: 'Close details' }).click()
+
+  await page.getByRole('searchbox', { name: 'Find in the map' }).fill('enigma machine')
+  await page.keyboard.press('Enter')
+  await expect(details.getByRole('link', { name: 'Open on Wikipedia' })).toHaveAttribute('href', 'https://en.wikipedia.org/wiki/Enigma_machine')
   await axe(page)
 
   // The keyboard moves to the question and selects it.
@@ -146,6 +177,19 @@ test('research map: open it from a chat, select an article, read the list, see a
   await expect(details).toContainText('Turing was a pioneering mathematician.')
   await axe(page)
 
+  // The overview is written on request; its numbers lead to the questions.
+  await details.getByRole('button', { name: 'Close details' }).click()
+  await details.getByRole('button', { name: 'Write an overview' }).click()
+  await expect(details.getByText('Reading your answers and writing…')).toBeVisible()
+  await expect(details.getByText('Turing laid the ground for computer science.')).toBeVisible({ timeout: 15_000 })
+  await axe(page)
+  await details.getByRole('button', { name: /^Question 1:/ }).first().click()
+  await expect(details.getByRole('link', { name: 'Open answer' })).toBeVisible()
+  await details.getByRole('button', { name: 'Close details' }).click()
+  await details.getByRole('button', { name: 'What is the Turing test?' }).click()
+  await expect(page.getByLabel('Your question')).toHaveValue('What is the Turing test?')
+  await page.goBack()
+
   await page.getByRole('button', { name: 'List', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Articles' })).toBeVisible()
   await axe(page)
@@ -153,6 +197,6 @@ test('research map: open it from a chat, select an article, read the list, see a
   await page.getByRole('link', { name: 'Research map' }).click()
   await expect(page.getByText('All your chats')).toBeVisible()
   await page.getByRole('button', { name: 'question: Who was' }).click()
-  await details.getByRole('link', { name: 'Open question' }).click()
+  await details.getByRole('link', { name: 'Open answer' }).click()
   await expect(page).toHaveURL(/\/chats\/.+\?run=/)
 })

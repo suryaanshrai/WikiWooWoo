@@ -24,9 +24,9 @@ _PROVIDER_SECRET_FIELD: dict[str, str] = {
     "google_genai": "gemini_api_key",
 }
 _ANSWER_RESERVE_BUFFER_USD = Decimal("0.01")
-# The stages each graph calls.
+# The stages each graph calls; the overview of the research map uses the fast preset.
 REQUIRED_STAGES: dict[str, frozenset[str]] = {
-    "fast": frozenset({"analyze", "pick_articles", "write", "judge"}),
+    "fast": frozenset({"analyze", "pick_articles", "write", "judge", "overview"}),
     "detailed": frozenset({"analyze", "decompose", "decide", "write", "judge", "rewrite"}),
 }
 
@@ -156,12 +156,13 @@ def drop_models_without_key(
     return usable
 
 
-def _stage_worst_case_usd(
+def stage_worst_case_usd(
     stage: StageConfig,
     pricing: PricingConfig,
     *,
     at: datetime | None = None,
 ) -> Decimal:
+    """The most one call of a stage can cost, with its dearest model."""
     worst = Decimal("0")
     for spec in stage.chain:
         provider, _ = parse_model_spec(spec)
@@ -188,9 +189,9 @@ def compute_answer_reserve_usd(
     write_stage = preset.stages.get("write")
     if write_stage is None:
         return Decimal("0")
-    write_max = _stage_worst_case_usd(write_stage, pricing, at=at)
+    write_max = stage_worst_case_usd(write_stage, pricing, at=at)
     judge_stage = preset.stages.get("judge")
-    judge_max = _stage_worst_case_usd(judge_stage, pricing, at=at) if judge_stage else Decimal("0")
+    judge_max = stage_worst_case_usd(judge_stage, pricing, at=at) if judge_stage else Decimal("0")
     return quantize_usd(write_max + judge_max + _ANSWER_RESERVE_BUFFER_USD)
 
 

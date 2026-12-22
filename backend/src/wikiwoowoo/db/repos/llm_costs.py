@@ -312,6 +312,34 @@ async def raise_if_daily_spend_capped(
     return status
 
 
+async def reserve_daily_spend(
+    conn: AsyncConnection[Any], amount_usd: Decimal, *, global_daily_cap_usd: Decimal
+) -> None:
+    """Reserve money for a call that belongs to no run, or raise when the daily cap is reached."""
+    day = _utc_today()
+    await _lock_day(conn, day)
+    await raise_if_daily_spend_capped(conn, global_daily_cap_usd=global_daily_cap_usd, day=day)
+    await conn.execute(
+        "UPDATE daily_spend SET reserved_usd = reserved_usd + %s WHERE day = %s", (amount_usd, day)
+    )
+
+
+async def settle_daily_spend(
+    conn: AsyncConnection[Any],
+    reserved_at: datetime,
+    *,
+    reserved_usd: Decimal,
+    actual_usd: Decimal,
+    global_daily_cap_usd: Decimal,
+) -> None:
+    """Replace a reservation of ``reserve_daily_spend`` with the real price."""
+    day = reserved_at.astimezone(UTC).date()
+    await _lock_day(conn, day)
+    await _move_daily_spend(
+        conn, day, release=reserved_usd, spend=actual_usd, daily_cap_usd=global_daily_cap_usd
+    )
+
+
 def _utc_today() -> date:
     return datetime.now(UTC).date()
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from psycopg import AsyncConnection
 
@@ -14,7 +14,7 @@ from wikiwoowoo.api.deps import (
     BearerCtxDep,
     ReadCtxDep,
     StateDep,
-    require_verified_user,
+    VerifiedUserDep,
 )
 from wikiwoowoo.api.run_schemas import (
     CancelRunResponse,
@@ -38,8 +38,6 @@ from wikiwoowoo.llm.presets import drop_models_without_key, load_presets_config
 router = APIRouter(prefix="/v1/runs", tags=["runs"])
 
 RUN_CONTROL_PER_MIN = 30
-
-VerifiedUserDep = Annotated[UserContext, Depends(require_verified_user)]
 
 
 async def _count_against_limit(

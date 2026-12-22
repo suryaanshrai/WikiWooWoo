@@ -13,7 +13,7 @@ The choices that shape the code, and why. The longer design history is in git (b
 | Failed fetches | Do not use up one of the three articles, but three failures end fetching | A broken page should not cost the user an article, and must not loop forever |
 | Shared article collection | All users share articles; runs and answers are private | Wikipedia is public, and reuse saves time and requests |
 | 7-day expiry | Articles are fetched again after a week | Keeps answers current; cited passages are copied into the answer |
-| Two modes | Fast and Detailed, chosen per question | Most questions need one or two articles; some need a longer search and a review |
+| Two modes | Fast and Detailed. Fast at first, then the one the user picked last | Most questions need one or two articles; some need a longer search and a review |
 | Lookups in stored articles | Code does one per sub-question after every read; the model only chooses search, read or finish | They are cheap, and a model that chose them itself repeated the whole question and used up its turns |
 | Up to six sub-questions | More than the three searches of a run | One article often answers several parts, and lookups are not searches |
 | Question length | Up to 4,000 characters, in the API and in the form | Pasted texts are common; the form says when a text is too long and never cuts it |
@@ -24,6 +24,7 @@ The choices that shape the code, and why. The longer design history is in git (b
 | Notifications | Open browser tab first, email otherwise | Reaches the user wherever they are, without a second email for something they already saw |
 | Wikipedia access | The official API with plain HTTP, no wrapper library | Search results, page ids and revisions come in one call; fewer dependencies |
 | Models | Set by the operator in `config/model-presets.yaml`, with fallbacks | Users should pick speed or depth, not model names |
-| Research map | Built with SQL from saved answers, newest 50 questions, no model call | It opens at once, costs nothing and shows only what an answer already proved |
+| Research map | Built with SQL from saved answers and saved vectors, newest 50 questions, no model call | It opens at once, costs nothing and shows only what an answer already proved |
+| Map overview | Written by a model only when the user presses the button, then saved | Opening the map stays free, and one text serves until there are newer answers |
 | Email verification | On | Otherwise anyone could sign up with a stranger's address and send them mail |
 | Eval judges | Claude Code subagents, not a paid API | Only the app itself costs money during an eval run |
