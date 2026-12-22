@@ -1,4 +1,4 @@
-"""Pydantic v2 request and response schemas for M1 (SEC-2: extra='forbid')."""
+"""Request and response bodies for accounts, chats, tokens and health."""
 
 from __future__ import annotations
 
@@ -10,12 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class StrictRequest(BaseModel):
-    """Base class for all inbound API request bodies (SEC-2)."""
+    """Request body that refuses unknown fields."""
 
     model_config = ConfigDict(extra="forbid")
 
 
-# --- Auth requests ---
 
 
 class RegisterRequest(StrictRequest):
@@ -57,7 +56,6 @@ class ChangePasswordRequest(StrictRequest):
     new_password: str
 
 
-# --- User profile & settings ---
 
 
 class UserSettings(BaseModel):
@@ -114,7 +112,6 @@ class MessageResponse(BaseModel):
     message: str
 
 
-# --- Personal API tokens ---
 
 TokenScope = Literal["runs:write", "runs:read", "stream"]
 
@@ -149,7 +146,6 @@ class PersonalTokenListResponse(BaseModel):
     items: list[PersonalTokenItem]
 
 
-# --- Chats ---
 
 
 class CreateChatRequest(StrictRequest):
@@ -196,7 +192,6 @@ class PaginatedChatsResponse(BaseModel):
     has_more: bool
 
 
-# --- Health ---
 
 
 class HealthResponse(BaseModel):
@@ -214,7 +209,6 @@ class ReadyResponse(BaseModel):
 
 
 def serialize_user(row: dict[str, Any]) -> UserResponse:
-    """Map a database user row to ``UserResponse``."""
     from wikiwoowoo.db.repos.users import merge_user_settings
 
     settings_dict = merge_user_settings(row.get("settings"))

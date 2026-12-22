@@ -1,4 +1,4 @@
-"""Chats repository enforcing MU-1 UserContext isolation and cursor pagination (FR-17)."""
+"""Queries for the chats of one user."""
 
 from __future__ import annotations
 
@@ -46,7 +46,6 @@ async def create_chat(
     *,
     title: str = "New research",
 ) -> dict[str, Any]:
-    """Create a new active chat owned by ``ctx.user_id``."""
     ctx.require_scope("runs:write")
     chat_id = new_uuid7()
     cur = await conn.execute(
@@ -73,7 +72,6 @@ async def list_chats(
     limit: int = 20,
     cursor: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, bool]:
-    """Return a page of chats owned by ``ctx.user_id`` ordered by recency."""
     ctx.require_scope("runs:read")
     conditions = ["c.user_id = %s"]
     params: list[Any] = [ctx.user_id]
@@ -115,7 +113,7 @@ async def get_chat_summary(
     ctx: UserContext,
     chat_id: uuid.UUID,
 ) -> dict[str, Any]:
-    """Fetch one chat summary scoped to ``ctx.user_id`` (MU-1 404)."""
+    """Return one chat of the user, or raise 404."""
     ctx.require_scope("runs:read")
     cur = await conn.execute(
         f"""
@@ -135,7 +133,7 @@ async def get_chat_detail(
     ctx: UserContext,
     chat_id: uuid.UUID,
 ) -> dict[str, Any]:
-    """Fetch chat metadata plus ordered run summaries scoped to ``ctx.user_id``."""
+    """Return a chat with its runs, oldest first."""
     summary = await get_chat_summary(conn, ctx, chat_id)
     runs_cur = await conn.execute(
         """
@@ -159,7 +157,7 @@ async def update_chat(
     title: str | None = None,
     status: ChatStatus | None = None,
 ) -> dict[str, Any]:
-    """Rename or archive/unarchive a chat owned by ``ctx.user_id`` (MU-1 404)."""
+    """Rename, archive or restore a chat of the user."""
     ctx.require_scope("runs:write")
     sets: list[str] = ["updated_at = now()"]
     params: list[Any] = []
@@ -191,7 +189,7 @@ async def ensure_chat_active_for_run(
     ctx: UserContext,
     chat_id: uuid.UUID,
 ) -> dict[str, Any]:
-    """Validate that a chat exists, belongs to ``ctx.user_id``, and is active (409 if archived)."""
+    """Raise 404 if the chat is not the user's and 409 if it is archived."""
     ctx.require_scope("runs:write")
     cur = await conn.execute(
         """

@@ -1,4 +1,4 @@
-"""Worker run admission, lease heartbeat, cancellation, and 30s SIGTERM drain (M4)."""
+"""Takes runs from the queue and executes them."""
 
 from __future__ import annotations
 
@@ -23,8 +23,6 @@ logger = structlog.get_logger(__name__)
 
 @dataclass(slots=True)
 class RunExecutionContext:
-    """Context handed to the pluggable ``RunExecutor`` (wired to LangGraph in M5)."""
-
     run_id: uuid.UUID
     worker_id: str
     run_row: dict[str, Any]
@@ -41,7 +39,7 @@ def default_worker_id() -> str:
 
 
 class RunWorker:
-    """Admits queued runs under advisory lock 7001 and executes them with lease heartbeats."""
+    """Renews the lease of each run it executes, so other workers leave it alone."""
 
     def __init__(
         self,
@@ -91,7 +89,7 @@ class RunWorker:
         self._hb_task = asyncio.create_task(self._worker_heartbeat_loop(), name="wk-worker-hb")
 
     async def admit_once(self) -> uuid.UUID | None:
-        """Attempt to admit and launch a single eligible queued run."""
+        """Start the next queued run, if there is one and a slot is free."""
         if self._draining or len(self._active_tasks) >= self._settings.WORKER_MAX_RUNS:
             return None
 
@@ -132,7 +130,7 @@ class RunWorker:
             task.cancel()
 
     async def drain(self, timeout_seconds: float) -> int:
-        """Gracefully stop admitting, wait up to ``timeout_seconds``, and requeue survivors."""
+        """Stop taking runs, wait for the open ones, and put the rest back in the queue."""
         self._draining = True
         self._stop_event.set()
         self._wake_event.set()
@@ -209,7 +207,7 @@ class RunWorker:
             if run_row["mode"] == "fast"
             else self._settings.RUN_MAX_ACTIVE_SECONDS_DETAILED
         )
-        # REL-5: stop here, not only in the leader sweep, so the slot is free when we say so.
+        # Stop here, not only in the leader's sweep, so the slot is free when we say so.
         timer = asyncio.timeout(max(0.0, limit_s - int(run_row["active_ms"]) / 1000))
         try:
             async with timer:

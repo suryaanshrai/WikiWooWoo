@@ -1,4 +1,4 @@
-"""Flat, all-required strict Pydantic schemas for agent LLM stages (D-45, M5)."""
+"""What each model stage must answer. The docstrings are part of the schema the model sees."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ class PickArticlesOutput(StrictLLMOutput):
 
 
 class SubQuestionDraft(StrictLLMOutput):
-    """One decomposed sub-question (max 3 per run, D-48)."""
+    """One decomposed sub-question (max 3 per run)."""
 
     sq_id: str
     text: str
@@ -131,7 +131,7 @@ class GapItem(StrictLLMOutput):
 
 
 class AnswerDraft(StrictLLMOutput):
-    """Claim-level structured answer produced by ``write`` and ``rewrite`` (FR-4, D-52)."""
+    """Claim-level structured answer produced by ``write`` and ``rewrite``."""
 
     interpretation: str
     assumptions: list[str]

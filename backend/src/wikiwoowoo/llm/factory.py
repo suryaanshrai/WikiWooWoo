@@ -1,4 +1,4 @@
-"""Chat model factory and per-provider quirk adapter (llm-providers.md §3)."""
+"""Builds chat models and hides the differences between the providers."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ _GEMINI_SAFETY_FINISH_REASONS: frozenset[str] = frozenset(
 
 
 def parse_model_spec(model_spec: str) -> tuple[str, str]:
-    """Parse ``provider:model`` spec and validate provider support."""
+    """Split ``provider:model``; raise if the provider is not supported."""
     raw = model_spec.strip()
     if ":" not in raw:
         raise ValueError(f"Model spec must be 'provider:model', got {model_spec!r}")
@@ -40,7 +40,7 @@ def parse_model_spec(model_spec: str) -> tuple[str, str]:
 
 
 def is_reasoning_mandatory_model(model_name: str) -> bool:
-    """Return True if an OpenAI model requires ``reasoning={'effort': ...}``."""
+    """Whether an OpenAI model needs a ``reasoning`` setting."""
     lowered = model_name.strip().lower()
     return any(lowered.startswith(prefix) for prefix in _REASONING_EFFORT_PREFIXES)
 
@@ -54,7 +54,6 @@ def build_provider_kwargs(
     max_retries: int,
     api_key: str | None = None,
 ) -> dict[str, Any]:
-    """Build per-provider kwargs isolating SDK quirks (llm-providers.md §3)."""
     prov = provider.strip().lower()
     kwargs: dict[str, Any] = {
         "timeout": timeout_seconds,
@@ -62,7 +61,7 @@ def build_provider_kwargs(
     }
 
     if prov == "anthropic":
-        # NEVER pass temperature, top_p, or top_k to Claude 4.7+/5.x (HTTP 400).
+        # Claude 4.7 and later answer temperature, top_p or top_k with HTTP 400.
         kwargs["max_tokens"] = max_output_tokens
         if api_key:
             kwargs["api_key"] = api_key
@@ -78,7 +77,6 @@ def build_provider_kwargs(
         return kwargs
 
     if prov == "google_genai":
-        # Override SDK default max_retries=6 explicitly.
         kwargs["max_output_tokens"] = max_output_tokens
         if api_key:
             kwargs["google_api_key"] = api_key
@@ -88,7 +86,6 @@ def build_provider_kwargs(
 
 
 def message_char_count(messages: Sequence[BaseMessage]) -> int:
-    """Count total text characters across messages for conservative token estimation."""
     total = 0
     for msg in messages:
         content = msg.content
@@ -106,7 +103,7 @@ def message_char_count(messages: Sequence[BaseMessage]) -> int:
 
 
 def validate_anthropic_messages(messages: Sequence[BaseMessage], model_name: str) -> None:
-    """Enforce Anthropic non-empty HumanMessage and Haiku 5.5 95k-token guard."""
+    """Anthropic refuses requests without a user message, and long prompts on Haiku."""
     has_non_empty_human = False
     for msg in messages:
         if isinstance(msg, HumanMessage):
@@ -152,7 +149,7 @@ def _attach_anthropic_cache_control(messages: Sequence[BaseMessage]) -> list[Bas
     result = list(messages)
     if not result:
         return result
-    # Cache the static prefix (first system message or first message if present).
+    # The first message holds the fixed instructions, which are the same in every call.
     target_idx = 0
     msg = result[target_idx]
     content = msg.content
@@ -185,7 +182,7 @@ def prepare_messages_for_provider(
     model_name: str,
     prompt_cache: bool,
 ) -> list[BaseMessage]:
-    """Attach Anthropic ``cache_control`` only for Anthropic cached stages; strip elsewhere."""
+    """Mark the prompt for caching on Anthropic; other providers reject that mark."""
     prov = provider.strip().lower()
     if prov == "anthropic":
         validate_anthropic_messages(messages, model_name)
@@ -196,7 +193,7 @@ def prepare_messages_for_provider(
 
 
 def check_response_safety_and_refusal(provider: str, raw_message: Any) -> None:
-    """Convert non-raising safety blocks and refusals into typed LLM errors."""
+    """Raise if the answer is a safety block or a refusal; the SDKs return those as normal."""
     if raw_message is None:
         return
     prov = provider.strip().lower()
@@ -244,7 +241,6 @@ def build_chat_model(
     max_retries: int,
     api_key: str | None = None,
 ) -> Any:
-    """Instantiate a chat model via ``langchain.chat_models.init_chat_model``."""
     from langchain.chat_models import init_chat_model
 
     provider, model_name = parse_model_spec(model_spec)

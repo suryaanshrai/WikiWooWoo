@@ -1,4 +1,4 @@
-"""Collection management and DB stats CLI commands (FR-13, D-26, D-70)."""
+"""Commands for the shared article collection and database statistics."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def collection_reset(
         str | None, typer.Option("--db-url", help="Override db_migrate_url.")
     ] = None,
 ) -> None:
-    """Pause admission, truncate shared collection tables, and resume admission (FR-13, D-26)."""
+    """Pause admission, truncate shared collection tables, and resume admission."""
     if not yes:
         typer.confirm(
             "This will truncate chunks, sections, article_sources, and articles "
@@ -193,7 +193,7 @@ def article_purge(
         str | None, typer.Option("--db-url", help="Override db_migrate_url.")
     ] = None,
 ) -> None:
-    """Purge a single article from the shared collection while keeping a slim tombstone (D-70)."""
+    """Purge a single article from the shared collection while keeping a slim tombstone."""
     if not yes:
         typer.confirm(f"Purge article page_id={page_id} from collection?", abort=True)
 

@@ -1,10 +1,10 @@
-"""Prometheus metrics catalogue (OBS-2, 05-performance/load-and-observability.md)."""
+"""All Prometheus metrics of the service."""
 
 from __future__ import annotations
 
 from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
-# API, streaming & auth
+# API, streams and sign-in
 wk_http_requests_total = Counter(
     "wk_http_requests_total",
     "Total HTTP requests handled",
@@ -40,7 +40,7 @@ wk_auth_events_total = Counter(
     ["action"],
 )
 
-# Run lifecycle, queue & budgets
+# Runs, queue and budgets
 wk_runs_submitted_total = Counter(
     "wk_runs_submitted_total",
     "Run submission outcomes",
@@ -61,7 +61,7 @@ wk_runs_awaiting_clarification = Gauge(
     "Runs currently awaiting user clarification",
 )
 
-# LLM, embeddings, Wikipedia & Tavily
+# Models, embeddings, Wikipedia and Tavily
 wk_llm_calls_total = Counter(
     "wk_llm_calls_total",
     "LLM calls by provider, model, stage, outcome",
@@ -135,7 +135,7 @@ wk_retrieval_duration_seconds = Histogram(
     ["strategy"],
 )
 
-# Postgres, notifications & maintenance
+# Postgres, notifications and maintenance
 wk_notifications_total = Counter(
     "wk_notifications_total",
     "Run completion notification outcomes",
@@ -148,7 +148,7 @@ wk_notification_delivery_seconds = Histogram(
 )
 wk_email_outbox_backlog = Gauge(
     "wk_email_outbox_backlog",
-    "Outbound email queue backlog by status (D-79 C-5)",
+    "Outbound email queue backlog by status",
     ["status"],
 )
 wk_maintenance_job_last_success_timestamp = Gauge(
@@ -159,5 +159,5 @@ wk_maintenance_job_last_success_timestamp = Gauge(
 
 
 def start_metrics_server(port: int, addr: str = "0.0.0.0") -> None:  # noqa: S104
-    """Expose Prometheus /metrics on an internal-only port (9090 api / 9091 worker)."""
+    """Serve /metrics on its own port, which is not public."""
     start_http_server(port=port, addr=addr)

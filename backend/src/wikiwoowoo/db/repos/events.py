@@ -1,4 +1,4 @@
-"""Run event log and Postgres NOTIFY repository (ADR-006, FR-5, FR-19)."""
+"""The event log of each run, and Postgres notifications to the API and the workers."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ _TERMINAL_END_REASONS_PLAIN: dict[str, str] = {
 
 
 def sanitize_template_text(value: str, *, max_len: int = 120) -> str:
-    """Strip control characters and bound length for SEC-3 safe template strings."""
+    """One short line without control characters, safe to put in a headline."""
     cleaned = "".join(ch if ch >= " " and ch != "\x7f" else " " for ch in value)
     collapsed = " ".join(cleaned.split())
     if len(collapsed) <= max_len:
@@ -43,7 +43,6 @@ def sanitize_template_text(value: str, *, max_len: int = 120) -> str:
 
 
 def plain_end_reason(end_reason: str | None) -> str:
-    """Human-readable label for a run ``end_reason``."""
     if not end_reason:
         return "finished"
     return _TERMINAL_END_REASONS_PLAIN.get(end_reason, end_reason.replace("_", " "))
@@ -55,7 +54,6 @@ def format_queued_headline(
     queue_position: int | None = None,
     queue_wait_reason: str | None = None,
 ) -> str:
-    """Build a code-template headline for ``run.queued`` (state-machine.md §3)."""
     if queued_reason == "resume_clarification":
         return "Got your answer, picking up where we left off"
     if queued_reason in ("resume_crash", "resume_drain"):
@@ -70,7 +68,6 @@ def format_queued_headline(
 
 
 def format_terminal_headline(status: str, end_reason: str | None) -> str:
-    """Build a code-template headline for terminal run events."""
     if status == "completed":
         return "Done"
     if status == "completed_with_gaps":
@@ -119,7 +116,7 @@ async def notify_user_signal(
     event_type: str,
     payload: dict[str, Any],
 ) -> None:
-    """Send an ephemeral user-stream signal over ``pg_notify('wk_user', ...)``."""
+    """Send a signal to the user's open tabs; it is not stored."""
     envelope = json.dumps(
         {
             "user_id": str(user_id),
@@ -130,7 +127,7 @@ async def notify_user_signal(
         default=str,
     )
     if len(envelope.encode("utf-8")) > 7500:
-        # Postgres NOTIFY payload limit is 8000 bytes; trim gracefully.
+        # Postgres refuses payloads of 8000 bytes or more.
         envelope = json.dumps(
             {
                 "user_id": str(user_id),
@@ -182,15 +179,13 @@ async def append_event(
     headline: str | None,
     payload: dict[str, Any],
 ) -> tuple[dict[str, Any], bool]:
-    """Append a run event with a gap-free ``seq`` under the run row lock.
+    """Append an event with the next ``seq`` of the run; returns ``(event, created)``.
 
-    Idempotent on ``(run_id, event_key)``: returns ``(event, False)`` if already present,
-    otherwise allocates the next ``seq``, writes ``run_events``, emits ``pg_notify('wk_events')``,
-    and returns ``(event, True)``.
+    The same ``event_key`` is stored only once, so a repeated step does not repeat its events.
     """
     _check_payload_size(payload)
 
-    # Lock run row to serialize seq allocation (Invariant I8).
+    # The lock keeps seq without gaps or doubles.
     run_cur = await conn.execute(
         "SELECT last_event_seq FROM runs WHERE id = %s FOR UPDATE",
         (run_id,),
@@ -247,7 +242,7 @@ async def list_events_for_run(
     after_seq: int = 0,
     limit: int = 500,
 ) -> list[dict[str, Any]]:
-    """Load persisted events for a run after ``after_seq`` (caller must verify access)."""
+    """Return the events after ``after_seq``; the caller checks who may read them."""
     cur = await conn.execute(
         """
         SELECT seq, event_key, type, visibility, phase, headline, payload, created_at

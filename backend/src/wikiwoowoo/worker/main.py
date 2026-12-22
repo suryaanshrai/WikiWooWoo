@@ -1,4 +1,4 @@
-"""Worker process entrypoint: RunWorker + EmailDispatcher + MaintenanceLeader + :9091 metrics."""
+"""Starts the worker process: runs, emails, maintenance and metrics."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from wikiwoowoo.worker.runner import RunExecutor, RunWorker
 
 logger = structlog.get_logger(__name__)
 
-# D-79 C-4: worker metrics port defaults to 9091 (API uses 9090).
+# The API uses 9090.
 DEFAULT_WORKER_METRICS_PORT = 9091
 
 
@@ -34,7 +34,7 @@ async def run_worker_service(
     executor: RunExecutor | None = None,
     metrics_port: int | None = None,
 ) -> None:
-    """Boot worker loops and block until SIGTERM/SIGINT, then drain gracefully for 30s."""
+    """Run until SIGTERM or SIGINT, then finish the open work for up to 30 seconds."""
     configure_logging()
     db_url = (
         settings.secrets.db_app_url.get_secret_value()

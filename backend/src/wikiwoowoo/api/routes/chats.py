@@ -1,4 +1,4 @@
-"""Chat routes with MU-1 isolation and cursor pagination (FR-17, D-70)."""
+"""Routes to create, list, read, rename and archive chats."""
 
 from __future__ import annotations
 

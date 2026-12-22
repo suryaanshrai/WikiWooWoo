@@ -1,4 +1,4 @@
-"""Pluggable Retriever strategies R1..R4 (D-33, D-38, indexing-and-retrieval.md §6)."""
+"""Four ways to find passages: by meaning, by words, both, and both with neighbours."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ CANDIDATE_LIMIT = 40
 HNSW_EF_SEARCH = 64
 R4_EXPAND_TOP_HITS = 4
 
-# Any query word may match and ts_rank puts passages with more of them first. The agent sends whole
+# Any query word may match; ts_rank puts passages with more of them first. The agent sends whole
 # questions; requiring every word (websearch_to_tsquery) found nothing for most of them.
 _ANY_WORD_TSQUERY = """
     (SELECT regexp_replace(
@@ -28,8 +28,6 @@ _ANY_WORD_TSQUERY = """
 
 @dataclass(frozen=True, slots=True)
 class RetrievedChunk:
-    """Single passage returned by a ``Retriever`` strategy."""
-
     chunk_id: int
     page_id: int
     rev_id: int
@@ -47,10 +45,7 @@ class RetrievedChunk:
 
 
 class Retriever(Protocol):
-    """Protocol implemented by retrieval strategies R1..R4.
-
-    Pass ``query_vector`` to embed before a connection is taken from the pool.
-    """
+    """Pass ``query_vector`` to embed before a connection is taken from the pool."""
 
     async def retrieve(
         self,
@@ -86,7 +81,7 @@ async def _prepare_vector_tx(conn: AsyncConnection[Any]) -> None:
 
 
 class VectorRetriever:
-    """R1: Pure pgvector cosine HNSW retrieval over unexpired chunks."""
+    """R1: nearest vectors."""
 
     def __init__(self, embeddings: EmbeddingClient) -> None:
         self._embeddings = embeddings
@@ -126,7 +121,7 @@ class VectorRetriever:
 
 
 class FtsRetriever:
-    """R2: Pure Postgres GIN FTS retrieval over unexpired chunks."""
+    """R2: Postgres full-text search."""
 
     async def retrieve(
         self,
@@ -163,7 +158,7 @@ class FtsRetriever:
 
 
 class HybridRrfRetriever:
-    """R3: Default hybrid vector + FTS Reciprocal Rank Fusion retriever (D-33, D-38)."""
+    """R3: joins both rankings (reciprocal rank fusion). The default."""
 
     def __init__(self, embeddings: EmbeddingClient) -> None:
         self._embeddings = embeddings
@@ -234,7 +229,7 @@ class HybridRrfRetriever:
 
 
 class HybridNeighborRetriever:
-    """R4: Hybrid RRF plus in-section neighbour expansion for top hits."""
+    """R4: R3 plus the chunks next to the best hits in the same section."""
 
     def __init__(self, base: HybridRrfRetriever) -> None:
         self._base = base
@@ -286,7 +281,6 @@ class HybridNeighborRetriever:
 
 
 def build_retriever(strategy: str, embeddings: EmbeddingClient) -> Retriever:
-    """Instantiate a ``Retriever`` for strategy code ``R1``..``R4``."""
     code = strategy.strip().upper()
     if code == "R1":
         return VectorRetriever(embeddings)

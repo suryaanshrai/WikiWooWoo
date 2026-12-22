@@ -1,4 +1,4 @@
-"""Outbound email outbox repository (ADR-007, spec §13)."""
+"""Queue of emails to send."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ async def enqueue_email(
     user_id: uuid.UUID | None = None,
     body_html: str | None = None,
 ) -> uuid.UUID:
-    """Insert a queued outbound email inside the caller's transaction."""
+    """Queue an email in the caller's transaction, so it is sent only if that commits."""
     email_id = new_uuid7()
     await conn.execute(
         """

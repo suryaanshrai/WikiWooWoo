@@ -1,4 +1,4 @@
-"""User accounts, e-mail verification and password reset tokens, and the service flags."""
+"""User accounts, and the tokens to verify an address or reset a password."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ async def create_user_if_absent(
     display_name: str | None = None,
     status: str = "unverified",
 ) -> dict[str, Any] | None:
-    """Insert a user; returns row dict if created, None if email exists."""
+    """Insert a user; returns None if the address is taken."""
     cur = await conn.execute(
         """
         INSERT INTO users (id, email, password_hash, status, display_name, settings)
@@ -55,7 +55,6 @@ async def create_user_if_absent(
 
 
 async def get_user_by_email(conn: AsyncConnection[Any], email: str) -> dict[str, Any] | None:
-    """Look up a user by email (case-insensitive via ``citext``)."""
     cur = await conn.execute(
         """
         SELECT id, email, email_verified_at, password_hash, password_changed_at,
@@ -69,7 +68,6 @@ async def get_user_by_email(conn: AsyncConnection[Any], email: str) -> dict[str,
 
 
 async def get_user_by_id(conn: AsyncConnection[Any], user_id: uuid.UUID) -> dict[str, Any] | None:
-    """Look up a user by primary key."""
     cur = await conn.execute(
         """
         SELECT id, email, email_verified_at, password_hash, password_changed_at,
@@ -83,7 +81,6 @@ async def get_user_by_id(conn: AsyncConnection[Any], user_id: uuid.UUID) -> dict
 
 
 async def get_me(conn: AsyncConnection[Any], ctx: UserContext) -> dict[str, Any]:
-    """Return the caller's own user record."""
     user = await get_user_by_id(conn, ctx.user_id)
     if user is None:
         raise UnauthorizedError("Account not found.", code="unauthenticated")
@@ -125,7 +122,7 @@ async def update_password(
     user_id: uuid.UUID,
     password_hash: str,
 ) -> None:
-    """Update a user's password hash and end every reset link still out there."""
+    """Set a new password hash and end every reset link still out there."""
     await conn.execute(
         "UPDATE password_resets SET used_at = now() WHERE user_id = %s AND used_at IS NULL",
         (user_id,),
@@ -141,7 +138,6 @@ async def update_password(
 
 
 async def touch_last_login(conn: AsyncConnection[Any], user_id: uuid.UUID) -> None:
-    """Record the user's most recent login timestamp."""
     await conn.execute("UPDATE users SET last_login_at = now() WHERE id = %s", (user_id,))
 
 
@@ -178,7 +174,6 @@ async def create_email_verification(
     token_hash: bytes,
     ttl_hours: int,
 ) -> None:
-    """Persist a single-use SHA-256 hashed email verification token."""
     expires_at = datetime.now(UTC) + timedelta(hours=ttl_hours)
     await conn.execute(
         """
@@ -194,7 +189,7 @@ async def consume_email_verification(
     *,
     token_hash: bytes,
 ) -> dict[str, Any]:
-    """Atomically consume a verification token and activate the user."""
+    """Use up a verification token and activate its user."""
     cur = await conn.execute(
         """
         UPDATE email_verifications
@@ -235,7 +230,6 @@ async def create_password_reset(
     token_hash: bytes,
     ttl_hours: int,
 ) -> None:
-    """Persist a single-use SHA-256 hashed password reset token."""
     expires_at = datetime.now(UTC) + timedelta(hours=ttl_hours)
     await conn.execute(
         """
@@ -251,7 +245,7 @@ async def consume_password_reset(
     *,
     token_hash: bytes,
 ) -> uuid.UUID:
-    """Atomically consume a valid password reset token and return ``user_id``."""
+    """Use up a reset token and return its user id."""
     cur = await conn.execute(
         """
         UPDATE password_resets

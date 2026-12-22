@@ -1,4 +1,4 @@
-"""Single collection EmbeddingClient (D-09, D-62, embeddings-benchmark-plan.md)."""
+"""Turns texts into vectors with the one embedding model of the collection."""
 
 from __future__ import annotations
 
@@ -21,11 +21,11 @@ MAX_RETRIES = 2
 
 
 class EmbeddingError(RuntimeError):
-    """Raised when embedding generation fails; there is no fallback provider."""
+    """There is no fallback: vectors of another model cannot be compared with ours."""
 
 
 class EmbeddingBackend(Protocol):
-    """Minimal protocol matching LangChain embedding clients (or test fakes)."""
+    """What we use of LangChain's embedding clients."""
 
     async def aembed_documents(
         self, texts: list[str], *args: Any, **kwargs: Any
@@ -38,7 +38,6 @@ UsageRecorder = Callable[..., Awaitable[None]]
 
 
 def parse_embedding_model_id(model_id: str) -> tuple[Literal["openai", "google"], str]:
-    """Parse ``provider:model`` string into ``(provider, model_name)``."""
     raw = model_id.strip()
     if ":" in raw:
         prov, name = raw.split(":", 1)
@@ -55,7 +54,7 @@ def parse_embedding_model_id(model_id: str) -> tuple[Literal["openai", "google"]
 
 
 def l2_normalize(vector: Sequence[float]) -> list[float]:
-    """L2-normalize an embedding vector (required for truncated Gemini MRL dims)."""
+    """Scale a vector to length 1; Gemini does not do it for shortened vectors."""
     norm_sq = sum(float(x) * float(x) for x in vector)
     if norm_sq <= 0.0:
         raise ValueError("Cannot L2-normalize a zero-norm embedding vector")
@@ -100,8 +99,6 @@ def _build_default_backend(
 
 
 class EmbeddingClient:
-    """Batched embedding wrapper enforcing D-62 (no fallback, Gemini L2 renorm)."""
-
     def __init__(
         self,
         *,
@@ -165,7 +162,6 @@ class EmbeddingClient:
         titles: Sequence[str] | None = None,
         run_id: UUID | None = None,
     ) -> list[list[float]]:
-        """Embed document texts in batches of <= 100 (no provider fallback)."""
         if not texts:
             return []
 
@@ -219,7 +215,6 @@ class EmbeddingClient:
         *,
         run_id: UUID | None = None,
     ) -> list[float]:
-        """Embed a single retrieval query (passes ``RETRIEVAL_QUERY`` on Gemini)."""
         start = time.monotonic()
         try:
             kwargs: dict[str, Any] = {}

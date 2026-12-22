@@ -1,4 +1,4 @@
-"""Flagged Tavily search-only discovery fallback (D-63, D-79 C-7)."""
+"""Backup search with Tavily, used when Wikipedia's own search is too slow."""
 
 from __future__ import annotations
 
@@ -50,8 +50,6 @@ _NON_ARTICLE_PREFIXES = (
 
 @dataclass(frozen=True, slots=True)
 class TavilyHit:
-    """Mapped English Wikipedia article candidate from Tavily search (C-7)."""
-
     rank: int
     title: str
     url: str
@@ -59,15 +57,11 @@ class TavilyHit:
 
 
 class TavilyFallbackError(RuntimeError):
-    """Raised when Tavily fallback fails or cannot be executed."""
+    pass
 
 
 def map_wikipedia_url_to_title(url: str) -> str | None:
-    """Extract an article title from an ``en.wikipedia.org/wiki/...`` URL.
-
-    Returns ``None`` for non-article namespaces (``Special:``, ``Talk:``, etc.),
-    other hosts/languages, or malformed URLs.
-    """
+    """Return the article title, or None if the URL is not an English Wikipedia article."""
     try:
         parsed = urlparse(url.strip())
     except ValueError:
@@ -87,7 +81,6 @@ def map_wikipedia_url_to_title(url: str) -> str | None:
     lower = title.lower().replace(" ", "_")
     if any(lower.startswith(prefix) for prefix in _NON_ARTICLE_PREFIXES):
         return None
-    # Disallow Main_Page? No, let regular lookup decide.
     return title.replace("_", " ")
 
 
@@ -97,7 +90,7 @@ async def reserve_tavily_credit(
     daily_cap: int = 500,
     now: datetime | None = None,
 ) -> bool:
-    """Atomically consume 1 daily Tavily credit using ``rate_counters``."""
+    """Take one of today's credits; false when none is left."""
     if daily_cap <= 0:
         return False
     ts = now if now is not None else datetime.now(UTC)
@@ -114,8 +107,6 @@ async def reserve_tavily_credit(
 
 
 class TavilySearchClient:
-    """Search-only Tavily client restricted to ``en.wikipedia.org`` (D-63)."""
-
     def __init__(
         self,
         *,
@@ -133,7 +124,6 @@ class TavilySearchClient:
         *,
         max_results: int = 10,
     ) -> list[TavilyHit]:
-        """Execute a basic Tavily search restricted to ``en.wikipedia.org``."""
         payload = {
             "query": query[:300],
             "search_depth": "basic",

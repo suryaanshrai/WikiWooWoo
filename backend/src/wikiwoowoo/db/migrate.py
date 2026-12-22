@@ -1,4 +1,4 @@
-"""Database migration runner: Alembic upgrade + extension checks + PostgresSaver.setup()."""
+"""Brings the database up to date."""
 
 from __future__ import annotations
 
@@ -11,12 +11,11 @@ from alembic.config import Config
 from langgraph.checkpoint.postgres import PostgresSaver
 
 from wikiwoowoo.core.errors import ConfigError
+from wikiwoowoo.db.pools import plain_postgres_url
 
 
 @dataclass(frozen=True, slots=True)
 class MigrateResult:
-    """Summary returned by ``run_migrations``."""
-
     alembic_head: str
     extensions_verified: tuple[str, ...]
     checkpointer_tables: tuple[str, ...]
@@ -36,27 +35,17 @@ def _resolve_alembic_ini() -> Path:
     raise ConfigError("Unable to locate alembic.ini")
 
 
-def _strip_sqlalchemy_driver(url: str) -> str:
-    if url.startswith("postgresql+psycopg://"):
-        return url.replace("postgresql+psycopg://", "postgresql://", 1)
-    if url.startswith("postgres+psycopg://"):
-        return url.replace("postgres+psycopg://", "postgresql://", 1)
-    return url
-
-
 def run_migrations(db_migrate_url: str) -> MigrateResult:
-    """Apply Alembic migrations, verify extensions, and run sync PostgresSaver.setup()."""
+    """Run the Alembic migrations, check the extensions and create the LangGraph tables."""
     ini_path = _resolve_alembic_ini()
     cfg = Config(str(ini_path))
     cfg.set_main_option("script_location", str(ini_path.parent / "migrations"))
     cfg.set_main_option("sqlalchemy.url", db_migrate_url)
 
-    # 1. Alembic upgrade head
     command.upgrade(cfg, "head")
 
-    raw_conn_str = _strip_sqlalchemy_driver(db_migrate_url)
+    raw_conn_str = plain_postgres_url(db_migrate_url)
 
-    # 2. Verify required Postgres extensions ('vector' and 'citext')
     with psycopg.connect(raw_conn_str, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -70,11 +59,11 @@ def run_migrations(db_migrate_url: str) -> MigrateResult:
                     f"found={exts}, expected=('citext', 'vector')"
                 )
 
-    # 3. Run LangGraph PostgresSaver.setup() on its autocommit connection
+    # LangGraph creates indexes concurrently, which needs autocommit.
     with PostgresSaver.from_conn_string(raw_conn_str) as checkpointer:
         checkpointer.setup()
 
-    # 4. Apply autovacuum tuning to checkpoint tables + fetch alembic head
+    # Checkpoints are written and deleted all the time, so vacuum them more often.
     with psycopg.connect(raw_conn_str, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(

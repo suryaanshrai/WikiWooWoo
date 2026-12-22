@@ -1,4 +1,4 @@
-"""Operator model preset loader and startup validator (D-61, D-68, llm-providers.md §2)."""
+"""The operator's model presets, and the checks on them at start."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ _PROVIDER_SECRET_FIELD: dict[str, str] = {
     "google_genai": "gemini_api_key",
 }
 _ANSWER_RESERVE_BUFFER_USD = Decimal("0.01")
-# Every stage name the agent graphs pass to the gateway.
+# The stages each graph calls.
 REQUIRED_STAGES: dict[str, frozenset[str]] = {
     "fast": frozenset({"analyze", "pick_articles", "write", "judge"}),
     "detailed": frozenset({"analyze", "decompose", "decide", "write", "judge", "rewrite"}),
@@ -45,7 +45,7 @@ def _split_provider_model(model_spec: str) -> tuple[str, str]:
 
 
 def normalize_embedding_pricing_key(embedding_model: str) -> str:
-    """Normalize an embedding model ID to the canonical ``provider:model`` key."""
+    """Return the ``provider:model`` name that pricing.yaml uses."""
     raw = embedding_model.strip()
     if ":" not in raw:
         if raw.startswith("gemini"):
@@ -59,7 +59,7 @@ def normalize_embedding_pricing_key(embedding_model: str) -> str:
 
 
 class StageConfig(BaseModel):
-    """Per-stage token caps, timeout, prompt caching toggle, and fallback chain."""
+    """Limits of one stage and the models to try, in order."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -78,28 +78,23 @@ class StageConfig(BaseModel):
 
 
 class PresetConfig(BaseModel):
-    """Named operator preset bundling stages for one execution mode."""
-
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["fast", "detailed"]
     stages: dict[str, StageConfig] = Field(min_length=1)
 
     def freeze_models(self) -> dict[str, list[str]]:
-        """Return a JSON-serializable ``stage -> chain`` snapshot for ``runs.models``."""
+        """Return the models of each stage, to be saved with a run."""
         return {stage_name: list(cfg.chain) for stage_name, cfg in self.stages.items()}
 
 
 class ModelPresetsConfig(BaseModel):
-    """Top-level ``config/model-presets.yaml`` schema."""
-
     model_config = ConfigDict(extra="forbid")
 
     active_presets: dict[str, str] = Field(min_length=1)
     presets: dict[str, PresetConfig] = Field(min_length=1)
 
     def get_active_preset(self, mode: str) -> tuple[str, PresetConfig]:
-        """Look up ``(preset_id, PresetConfig)`` for ``fast`` or ``detailed``."""
         preset_id = self.active_presets.get(mode)
         if not preset_id:
             raise ConfigError(f"No active preset configured for mode {mode!r}")
@@ -111,7 +106,6 @@ class ModelPresetsConfig(BaseModel):
         return preset_id, preset
 
     def get_preset(self, preset_id: str) -> PresetConfig:
-        """Look up a preset by explicit ID (e.g. eval override)."""
         preset = self.presets.get(preset_id)
         if preset is None:
             raise ConfigError(f"Preset {preset_id!r} not found in model-presets.yaml")
@@ -119,7 +113,6 @@ class ModelPresetsConfig(BaseModel):
 
 
 def load_presets_config(path: Path) -> ModelPresetsConfig:
-    """Parse and validate ``config/model-presets.yaml``."""
     if not path.exists():
         raise ConfigError(f"model-presets.yaml not found at {path}")
     try:
@@ -162,7 +155,7 @@ def compute_answer_reserve_usd(
     *,
     at: datetime | None = None,
 ) -> Decimal:
-    """Compute ``max(write chain) + max(judge chain) + $0.01``."""
+    """Money research must leave over: the dearest write and judge calls, plus $0.01."""
     write_stage = preset.stages.get("write")
     if write_stage is None:
         return Decimal("0")
@@ -182,9 +175,9 @@ def validate_presets_startup(
     require_keys: bool = True,
     at: datetime | None = None,
 ) -> dict[str, Decimal]:
-    """Fail-fast startup checks across active presets, pricing, keys, and answer reserve.
+    """Raise if a preset, price or key is missing, or the answer reserve is too large.
 
-    Returns ``{mode: computed_answer_reserve_usd}``.
+    Returns the answer reserve of each mode.
     """
     reserves: dict[str, Decimal] = {}
     referenced_providers: set[str] = set()
@@ -221,11 +214,9 @@ def validate_presets_startup(
     referenced_providers.add(emb_provider)
     referenced_models.add(emb_key)
 
-    # 1. Verify pricing exists and is effective for every referenced model.
     for model_id in sorted(referenced_models):
         pricing.get_rate(model_id, at=at)
 
-    # 2. Verify provider API keys exist in WK_SECRETS_DIR when required.
     if require_keys:
         missing_keys: list[str] = []
         for provider in sorted(referenced_providers):

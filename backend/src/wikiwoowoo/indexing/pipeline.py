@@ -1,4 +1,4 @@
-"""Claim-row deduplicated article ingestion pipeline (ADR-010, NFR-2, D-51)."""
+"""Puts an article into the collection once, however many runs want it at the same time."""
 
 from __future__ import annotations
 
@@ -29,14 +29,12 @@ HEARTBEAT_SECONDS = 30.0
 DEFAULT_WAIT_TIMEOUT_SECONDS = 60.0
 DEFAULT_POLL_INTERVAL_SECONDS = 2.0
 
-# Definitive failures are not re-fetched by waiting runs (D-34).
+# Trying again cannot help, so waiting runs do not fetch the article either.
 DEFINITIVE_FAILURE_REASONS = frozenset({"not_found", "disambiguation", "too_large"})
 
 
 @dataclass(frozen=True, slots=True)
 class IngestOutcome:
-    """Outcome of ``IngestionPipeline.ensure_article``."""
-
     status: Literal["added", "reused", "failed", "skipped"]
     page_id: int
     title: str
@@ -50,8 +48,6 @@ class IngestOutcome:
 
 
 class IngestionPipeline:
-    """Coordinates reuse, claim-row dedupe, waiting, fetch, chunk, embed, publish."""
-
     def __init__(
         self,
         *,
@@ -144,7 +140,7 @@ class IngestionPipeline:
                             return "definitive_fail", st
                         return "retry", st
                     if st.status in ("purged", "ready"):
-                        # "ready" here means expired between polls; caller can re-claim.
+                        # "ready" here means it expired between two polls: claim it again.
                         return "retry", st
                     if st.status == "ingesting" and st.lease_lapsed:
                         # The owner died without releasing its claim.
@@ -184,7 +180,7 @@ class IngestionPipeline:
         settle_fetch: Callable[[bool, str | None], Awaitable[None]] | None = None,
         on_waiting: Callable[[int], Awaitable[None]] | None = None,
     ) -> IngestOutcome:
-        """Reuse an unexpired article or ingest it exactly once across concurrent runs."""
+        """Reuse the article if it is fresh; else download it, or wait for the run that does."""
         waited = False
 
         def reused(st: collection_repo.ArticleStatus) -> IngestOutcome:
@@ -229,7 +225,6 @@ class IngestionPipeline:
                 budget_consumed=budget_consumed,
             )
 
-        # 1. Fast reuse check (FOR SHARE + run_articles link in same short tx)
         async with self._pool.connection() as conn:
             reusable = await collection_repo.get_reusable_article(
                 conn, page_id=page_id, run_id=run_id
@@ -239,7 +234,7 @@ class IngestionPipeline:
             wk_article_reuse_total.labels(outcome="reused").inc()
             return reused(reusable)
 
-        # 2. Claim loop (allows one re-claim if a previous owner failed transiently)
+        # Claim again once if the run we waited for failed for a reason that may pass.
         for _attempt in range(2):
             async with self._pool.connection() as conn:
                 claimed = await collection_repo.try_claim_article(
@@ -270,7 +265,6 @@ class IngestionPipeline:
         else:
             return await failed("upstream_error")
 
-        # 3. Won claim: reserve fetch unit before download
         stop_hb = asyncio.Event()
         hb_task = asyncio.create_task(
             self._heartbeat_loop(page_id=page_id, run_id=run_id, stop_event=stop_hb)

@@ -1,1 +1,1 @@
-"""Core infrastructure modules: config, logging, metrics, IDs, and errors."""
+"""Settings, logging, metrics, ids and errors."""

@@ -1,4 +1,4 @@
-"""Application settings and secret loader (SEC-4)."""
+"""Settings from the environment and secrets from files."""
 
 from __future__ import annotations
 
@@ -66,7 +66,7 @@ def parse_duration(value: str | int | float | timedelta) -> timedelta:
 
 
 class SecretsBundle(BaseModel):
-    """Container for secrets loaded from WK_SECRETS_DIR; never exposes values in repr/str."""
+    """Secrets read from WK_SECRETS_DIR; printing it never shows a value."""
 
     db_app_url: SecretStr | None = None
     db_migrate_url: SecretStr | None = None
@@ -95,11 +95,7 @@ def load_secrets_from_dir(
     *,
     enforce_permissions: bool = True,
 ) -> SecretsBundle:
-    """Read individual secret files from ``secrets_dir`` (SEC-4).
-
-    On POSIX systems, refuses world-readable (or group-writable/readable) files when
-    ``enforce_permissions`` is True.
-    """
+    """Read one file per secret; on POSIX, refuse files that other users can read."""
     if not secrets_dir.exists():
         return SecretsBundle()
     if not secrets_dir.is_dir():
@@ -124,15 +120,13 @@ def load_secrets_from_dir(
 
 
 class Settings(BaseSettings):
-    """Application configuration combining non-secret env vars and WK_SECRETS_DIR."""
-
     model_config = SettingsConfigDict(
         env_file=None,
         extra="ignore",
         case_sensitive=True,
     )
 
-    # Required non-secret settings
+    # Required
     PUBLIC_BASE_URL: str
     GLOBAL_DAILY_SPEND_CAP_USD: Decimal = Field(gt=Decimal("0"))
     WIKIMEDIA_USER_AGENT_CONTACT: str
@@ -142,12 +136,11 @@ class Settings(BaseSettings):
     MODEL_PRESETS_PATH: Path = Path("/app/config/model-presets.yaml")
     PRICING_CONFIG_PATH: Path = Path("/app/config/pricing.yaml")
 
-    # Secrets directory
     WK_SECRETS_DIR: Path = Path("/run/secrets")
     secrets: SecretsBundle = Field(default_factory=SecretsBundle)
 
-    # Optional settings with spec defaults (00-core.md §16, D-79)
-    # Problem statement NFR-1: "At most two research runs may be active at once" (D-84).
+    # Optional
+    # The problem statement allows at most two research runs at once.
     GLOBAL_MAX_ACTIVE_RUNS: int = Field(default=2, ge=1, le=2)
     PER_USER_MAX_ACTIVE_RUNS: int = Field(default=2, ge=1)
     WORKER_MAX_RUNS: int = Field(default=25, ge=1)
@@ -235,7 +228,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _load_secrets_if_empty(self) -> Settings:
-        # Load from WK_SECRETS_DIR only if caller didn't pass an explicit SecretsBundle.
+        # Tests pass their own secrets.
         if all(getattr(self.secrets, name) is None for name in SECRET_NAMES):
             self.secrets = load_secrets_from_dir(self.WK_SECRETS_DIR)
         return self
@@ -246,10 +239,7 @@ class Settings(BaseSettings):
         *,
         check_llm_yaml: bool = False,
     ) -> list[str]:
-        """Validate required secrets and external YAML config for a given process role.
-
-        Returns a list of non-fatal warnings; raises ConfigError on missing requirements.
-        """
+        """Check what this role needs to start: raise if something is missing, return warnings."""
         missing: list[str] = []
         warnings: list[str] = []
 
@@ -336,7 +326,6 @@ def load_settings(
     secrets_dir: Path | None = None,
     enforce_secret_permissions: bool = True,
 ) -> Settings:
-    """Load Settings from environment / optional env_file and WK_SECRETS_DIR."""
     kwargs: dict[str, Any] = {}
     if env_file is not None:
         kwargs["_env_file"] = str(env_file)

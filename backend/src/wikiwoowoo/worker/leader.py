@@ -1,4 +1,4 @@
-"""Elected maintenance leader using session advisory lock (ADR-009, D-70)."""
+"""Regular maintenance jobs, run by one elected worker."""
 
 from __future__ import annotations
 
@@ -36,13 +36,12 @@ from wikiwoowoo.worker.emails import (
 
 logger = structlog.get_logger(__name__)
 
-# Session-level advisory lock key (noted in docs/spec/PROGRESS.md; §20.10).
 LEADER_LOCK_KEY = 7002
 _PRUNE_BATCH = 200
 
 
 class MaintenanceLeader:
-    """Runs singleton periodic maintenance jobs while holding ``LEADER_LOCK_KEY``."""
+    """The worker that holds the advisory lock ``LEADER_LOCK_KEY`` runs the jobs."""
 
     def __init__(
         self,
@@ -83,7 +82,7 @@ class MaintenanceLeader:
         self._is_leader = False
 
     async def run_5s_jobs(self, conn: AsyncConnection[Any]) -> dict[str, int]:
-        """Escalate due browser notifications and push changed ``queue.position`` signals."""
+        """Email overdue notifications and tell waiting users their new place in the queue."""
         escalated = await notif_repo.escalate_due_browser_notifications(
             conn,
             public_base_url=self._settings.PUBLIC_BASE_URL,
@@ -123,7 +122,7 @@ class MaintenanceLeader:
         return {"escalated": escalated, "queue_signals": pushed}
 
     async def run_10s_jobs(self, conn: AsyncConnection[Any]) -> dict[str, Any]:
-        """Sweep expired run leases, REL-5 active-time timeouts, and orphaned LLM reserves."""
+        """Clean up after dead workers and end runs that took too long."""
         lease_res = await run_queue.sweep_expired_leases(
             conn,
             browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS,
@@ -146,7 +145,6 @@ class MaintenanceLeader:
         return {"leases": lease_res, "timed_out": timed_out, "orphaned_llm": orphaned}
 
     async def run_15s_gauges(self, conn: AsyncConnection[Any]) -> None:
-        """Refresh Postgres-backed Prometheus gauges."""
         active_cur = await conn.execute(
             "SELECT mode, count(*)::int AS cnt FROM runs WHERE status = 'running' GROUP BY mode"
         )
@@ -188,7 +186,7 @@ class MaintenanceLeader:
         wk_maintenance_job_last_success_timestamp.labels(job="db_gauges").set(time.time())
 
     async def run_60s_jobs(self, conn: AsyncConnection[Any]) -> dict[str, int]:
-        """Send 30m clarification reminders, expire 3h clarifications, and check outbox stall."""
+        """Handle clarifications nobody answered, and send operator alerts."""
         reminded = await run_clarifications.send_clarification_reminders(
             conn,
             reminder_before=self._settings.CLARIFICATION_REMINDER_BEFORE,
@@ -237,7 +235,7 @@ class MaintenanceLeader:
         return True
 
     async def run_midnight_rollover(self, conn: AsyncConnection[Any]) -> bool:
-        """Clear ``service_flags.spend_capped`` at 00:00 UTC and wake admission.
+        """Lift the spend cap when a new UTC day starts.
 
         Also runs when a new leader starts, so it must not lift a cap reached today.
         """
@@ -289,7 +287,7 @@ class MaintenanceLeader:
             pruned += len(old_rows)
             if len(old_rows) < _PRUNE_BATCH:
                 break
-        for sql in (  # database-ops.md 4: auth and rate cleanup
+        for sql in (
             "DELETE FROM email_verifications WHERE created_at < now() - interval '7 days'",
             "DELETE FROM password_resets WHERE created_at < now() - interval '7 days'",
             "DELETE FROM auth_sessions WHERE expires_at < now() - interval '30 days'",

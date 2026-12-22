@@ -1,4 +1,4 @@
-"""Structured JSON logging with OBS-1 fields and SEC-4 / MU-1 redaction."""
+"""JSON logs that never contain secrets, mail addresses or questions."""
 
 from __future__ import annotations
 
@@ -14,9 +14,8 @@ import structlog
 
 REDACTED = "[REDACTED]"
 
-# Keys that must never appear unredacted in logs (SEC-4, MU-1, OBS-1).
-# Note: 'tokens' (e.g. token counts dict) and 'token_count'/'token_prefix' are allowed;
-# 'token', 'access_token', 'refresh_token', 'personal_token', etc. are scrubbed.
+# Values under these keys never reach the logs.
+# Token counts ('tokens', 'token_count') and 'token_prefix' are allowed.
 SENSITIVE_EXACT_KEYS: frozenset[str] = frozenset(
     {
         "question",
@@ -97,7 +96,6 @@ def _redact_value(val: Any) -> Any:
 def redact_sensitive_fields(
     _logger: Any, _method_name: str, event_dict: MutableMapping[str, Any]
 ) -> dict[str, Any]:
-    """Structlog processor stripping forbidden SEC-4/MU-1 fields and inline credentials."""
     cleaned: dict[str, Any] = {}
     for key, value in event_dict.items():
         if _is_sensitive_key(key):
@@ -130,7 +128,6 @@ def configure_logging(
     level: str = "INFO",
     stream: Any = None,
 ) -> None:
-    """Configure structlog to emit single-line redacted JSON logs (OBS-1, SEC-4)."""
     resolved_instance = instance_id or socket.gethostname()
     numeric_level = getattr(logging, level.upper(), logging.INFO)
     target_stream = stream if stream is not None else sys.stdout
@@ -158,5 +155,4 @@ def configure_logging(
 
 
 def get_logger(name: str | None = None) -> Any:
-    """Return a bound structlog logger."""
     return structlog.get_logger(name) if name else structlog.get_logger()

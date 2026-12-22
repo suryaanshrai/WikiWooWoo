@@ -1,4 +1,4 @@
-"""UUIDv7 generation, error IDs, and deterministic request fingerprinting."""
+"""New ids, and the fingerprint that recognises a repeated request."""
 
 from __future__ import annotations
 
@@ -10,18 +10,16 @@ import uuid_utils
 
 
 def new_uuid7() -> uuid.UUID:
-    """Generate a time-ordered UUIDv7 as a standard library uuid.UUID."""
+    """UUIDs of version 7 sort by creation time."""
     raw = uuid_utils.uuid7()
     return uuid.UUID(bytes=raw.bytes)
 
 
 def new_error_id() -> str:
-    """Generate a short correlated error identifier (e.g. 'err_019b41a2c3d4')."""
     return f"err_{new_uuid7().hex[:12]}"
 
 
 def normalize_question(question: str) -> str:
-    """Normalize whitespace in a user research question for fingerprinting."""
     return " ".join(question.split())
 
 
@@ -32,7 +30,7 @@ def compute_request_fingerprint(
     interactive: bool,
     chat_id: uuid.UUID | None,
 ) -> bytes:
-    """Compute a 32-byte SHA-256 fingerprint for idempotency checks (FR-1, NFR-2)."""
+    """Tell a retry of the same request from a different one with the same ``request_id``."""
     canonical = json.dumps(
         {
             "question": normalize_question(question),

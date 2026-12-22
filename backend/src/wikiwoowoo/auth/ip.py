@@ -1,4 +1,4 @@
-"""Client IP extraction respecting FORWARDED_ALLOW_IPS and privacy-preserving hashing."""
+"""The client's IP address behind trusted proxies, and hashing of identifiers."""
 
 from __future__ import annotations
 
@@ -36,14 +36,14 @@ def _is_trusted(ip_str: str, networks: list[ipaddress.IPv4Network | ipaddress.IP
 
 
 def extract_client_ip(request: Request, forwarded_allow_ips: str) -> str:
-    """Return the caller IP, trusting ``X-Forwarded-For`` only from configured proxies."""
+    """Return the caller's address; ``X-Forwarded-For`` counts only from trusted proxies."""
     peer_host = request.client.host if request.client else "127.0.0.1"
     trusted = _parse_trusted_proxies(forwarded_allow_ips)
     if trusted and _is_trusted(peer_host, trusted):
         xff = request.headers.get("x-forwarded-for", "")
         if xff:
             parts = [p.strip() for p in xff.split(",") if p.strip()]
-            # Walk from rightmost (closest proxy) to find the first untrusted client IP.
+            # From the right, the first address that is not one of our proxies is the client.
             for candidate in reversed(parts):
                 if not _is_trusted(candidate, trusted):
                     return candidate
@@ -52,5 +52,5 @@ def extract_client_ip(request: Request, forwarded_allow_ips: str) -> str:
 
 
 def hash_identifier(value: str, salt: str) -> bytes:
-    """Hash an IP address or email for rate limits and session storage (SEC-4/5)."""
+    """Hash an IP address or email, so the plain value is never stored."""
     return hashlib.sha256(f"{salt}:{value}".encode()).digest()

@@ -1,4 +1,4 @@
-"""Notifications repository for browser ACK and SMTP escalation (FR-6, FR-9, FR-10, D-70)."""
+"""Tells the user that a run ended: in an open tab first, by email if nobody saw it."""
 
 from __future__ import annotations
 
@@ -33,7 +33,6 @@ def format_notification_payload(
     end_reason: str | None,
     question: str,
 ) -> dict[str, Any]:
-    """Build SEC-3 safe plain-text ``notification.due`` payload (notifications.md §3.3)."""
     q_preview = sanitize_template_text(question, max_len=120)
     if status == "completed":
         title = "Research finished"
@@ -75,7 +74,7 @@ def render_run_finished_email(
     answer_summary: str | None,
     include_answer_summary: bool = True,
 ) -> tuple[str, str, str]:
-    """Render ``(subject, body_text, body_html)`` for a run-finished notification email."""
+    """Return subject, text body and HTML body."""
     question_short = sanitize_template_text(question, max_len=80)
     question_preview = sanitize_template_text(question, max_len=140)
     target_url = f"{public_base_url.rstrip('/')}/chats/{chat_id}?run={run_id}"
@@ -123,7 +122,7 @@ def render_operator_alert_email(
     summary: str,
     details: dict[str, Any] | None = None,
 ) -> tuple[str, str, str]:
-    """Render ``(subject, body_text, body_html)`` for an operator alert email."""
+    """Return subject, text body and HTML body."""
     safe_name = sanitize_template_text(alert_name, max_len=80)
     context = {
         "alert_name": safe_name,
@@ -146,10 +145,9 @@ async def create_notification_for_terminal_run(
     browser_ack_seconds: int = 30,
     now: datetime | None = None,
 ) -> tuple[uuid.UUID, str]:
-    """Insert the single ``notifications`` row for a terminal run (Invariant I6).
+    """Create the one notification of a finished run.
 
-    ``user_cancelled`` creates a ``skipped`` row per D-70; all other terminal outcomes
-    start in ``pending_browser`` with ``browser_deadline_at = now + browser_ack_seconds``.
+    It waits ``browser_ack_seconds`` for a tab to confirm it. A run the user cancelled needs none.
     """
     existing_cur = await conn.execute(
         "SELECT id, status FROM notifications WHERE run_id = %s",
@@ -182,7 +180,6 @@ async def get_notification_for_run(
     conn: AsyncConnection[Any],
     run_id: uuid.UUID,
 ) -> dict[str, Any] | None:
-    """Fetch notification summary for ``RunDetail``."""
     cur = await conn.execute(
         """
         SELECT id, run_id, status, attempts, delivered_at, last_error, acked_at
@@ -199,7 +196,7 @@ async def list_pending_notifications(
     conn: AsyncConnection[Any],
     user_id: uuid.UUID,
 ) -> list[dict[str, Any]]:
-    """List ``pending_browser`` notifications for ``/v1/stream`` ``hello`` reconciliation."""
+    """List what a tab that just connected still has to show."""
     cur = await conn.execute(
         """
         SELECT n.id, n.run_id, n.status, r.chat_id, r.end_reason, r.question
@@ -229,11 +226,7 @@ async def ack_notification(
     ctx: UserContext,
     notification_id: uuid.UUID,
 ) -> dict[str, Any]:
-    """Atomically acknowledge a notification owned by ``ctx.user_id`` (notifications.md §3.2).
-
-    If status is ``pending_browser`` or ``pending_email`` (unsent), transitions to
-    ``delivered_browser`` and supersedes any still-queued outbound email row.
-    """
+    """Mark a notification as seen; an email that is still queued is not sent."""
     prev_cur = await conn.execute(
         """
         SELECT id, run_id, status, email_id
@@ -296,7 +289,7 @@ async def escalate_due_browser_notifications(
     include_answer_summary: bool = True,
     batch_size: int = 50,
 ) -> int:
-    """Escalate overdue ``pending_browser`` notifications into ``outbound_emails``."""
+    """Queue an email for every notification that no tab confirmed in time."""
     due_cur = await conn.execute(
         """
         SELECT n.id, n.run_id, n.user_id, u.email, u.status AS user_status,

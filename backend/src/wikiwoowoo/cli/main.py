@@ -1,4 +1,4 @@
-"""Main Typer entrypoint for the ``wikiwoowoo`` CLI."""
+"""Entry point of the ``wikiwoowoo`` command."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ app.add_typer(audit_app, name="audit")
 
 health_app = typer.Typer(help="Container health probes (no curl needed).")
 config_app = typer.Typer(help="Configuration and secret validation.")
-selftest_app = typer.Typer(help="Reverse-proxy SSE streaming diagnostics (D-64).")
+selftest_app = typer.Typer(help="Reverse-proxy SSE streaming diagnostics.")
 app.add_typer(health_app, name="health")
 app.add_typer(config_app, name="config")
 app.add_typer(selftest_app, name="selftest")

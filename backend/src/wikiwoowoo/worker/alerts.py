@@ -1,4 +1,4 @@
-"""Leader-side PG alert evaluator (OPS-3, D-73): fires webhook/email, pings HEARTBEAT_URL."""
+"""Decides from the database which operator alerts to send."""
 
 from __future__ import annotations
 
@@ -31,7 +31,6 @@ class Alert:
 
 
 async def evaluate_alerts(conn: AsyncConnection[Any], settings: Settings) -> list[Alert]:
-    """Return alerts currently firing, derived from Postgres state only."""
     out: list[Alert] = []
 
     row = await (
@@ -99,7 +98,7 @@ async def evaluate_alerts(conn: AsyncConnection[Any], settings: Settings) -> lis
 
 
 class AlertNotifier:
-    """Per-name cooldown de-duplication around ``send_direct_operator_alert``."""
+    """Sends an alert once and then stays quiet about it for a while."""
 
     def __init__(self, settings: Settings, send_fn: SendEmailFn | None = None) -> None:
         self._settings = settings
@@ -129,7 +128,7 @@ class AlertNotifier:
 
 
 async def ping_heartbeat(url: str) -> bool:
-    """GET the external dead-man's-switch URL (HEARTBEAT_URL)."""
+    """Tell an outside service that we are alive; it raises the alarm when this stops."""
     if not url:
         return False
     try:

@@ -1,1 +1,1 @@
-"""Article chunking, claim-row ingestion pipeline, and 7-day TTL purge."""
+"""Splits articles into chunks, embeds and stores them, and purges old ones."""

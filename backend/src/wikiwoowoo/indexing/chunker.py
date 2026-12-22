@@ -1,4 +1,4 @@
-"""Section-first token chunker using tiktoken cl100k_base (D-32)."""
+"""Splits article sections into chunks that fit the embedding model."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ OVERLAP_MAX_TOKENS = 70
 MAX_CHUNKS_PER_ARTICLE = 400
 TOKENIZER_NAME = "cl100k_base"
 
-# Common abbreviations that should not trigger sentence splits.
+# The dot after these does not end a sentence.
 _ABBREV_RE = re.compile(
     r"(?:\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|Mt|vs|etc|e\.g|i\.e|cf|al|no|vol|fig|approx|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|u\.s|u\.k|u\.n)|(?:\b[A-Z]))\.$",
     re.IGNORECASE,
@@ -28,8 +28,6 @@ _SENTENCE_BOUNDARY_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(\[$])")
 
 @dataclass(frozen=True, slots=True)
 class ChunkResult:
-    """Single section-scoped chunk produced by ``chunk_sections``."""
-
     section_index: int
     ordinal: int
     context_prefix: str
@@ -39,8 +37,6 @@ class ChunkResult:
 
 @dataclass(frozen=True, slots=True)
 class ChunkingOutput:
-    """Complete chunking result for one article."""
-
     chunks: tuple[ChunkResult, ...]
     truncated: bool = False
 
@@ -51,7 +47,6 @@ def _get_encoding() -> tiktoken.Encoding:
 
 
 def count_tokens(text: str) -> int:
-    """Count ``cl100k_base`` tokens in ``text``."""
     if not text:
         return 0
     return len(_get_encoding().encode(text, disallowed_special=()))
@@ -68,7 +63,6 @@ def _truncate_to_tokens(text: str, max_tokens: int) -> str:
 
 
 def split_sentences(text: str) -> list[str]:
-    """Split a paragraph into sentences while respecting newlines and abbreviations."""
     sentences: list[str] = []
     for raw_line in text.splitlines():
         line = raw_line.strip()
@@ -89,7 +83,7 @@ def split_sentences(text: str) -> list[str]:
 
 
 def _select_overlap(prev_text: str, max_tokens: int = OVERLAP_MAX_TOKENS) -> str:
-    """Return 1-2 trailing sentences clamped to ``max_tokens``."""
+    """Return the last one or two sentences, to repeat at the start of the next chunk."""
     sents = split_sentences(prev_text)
     if not sents or max_tokens <= 0:
         return ""
@@ -110,7 +104,7 @@ def _select_overlap(prev_text: str, max_tokens: int = OVERLAP_MAX_TOKENS) -> str
 
 
 def _split_oversized_unit(unit: str, body_max_tokens: int) -> list[str]:
-    """Fallback splitter for a single sentence/row larger than ``body_max_tokens``."""
+    """Cut one sentence or table row that alone is larger than a chunk."""
     splitter = RecursiveCharacterTextSplitter.from_tiktoken_encoder(
         encoding_name=TOKENIZER_NAME,
         chunk_size=max(1, body_max_tokens),
@@ -129,10 +123,9 @@ def _split_oversized_unit(unit: str, body_max_tokens: int) -> list[str]:
 
 
 def chunk_sections(sections: Sequence[ExtractedSection]) -> ChunkingOutput:
-    """Chunk extracted sections strictly within section boundaries (D-32).
+    """Split sections into chunks; a chunk never crosses a section border.
 
-    Each chunk's ``token_count`` counts ``f"{context_prefix}\\n\\n{text}"`` and is
-    guaranteed to be in ``[1, CHUNK_HARD_MAX]``.
+    ``token_count`` includes the context prefix and is at most ``CHUNK_HARD_MAX``.
     """
     chunks: list[ChunkResult] = []
     truncated = False
@@ -148,7 +141,6 @@ def chunk_sections(sections: Sequence[ExtractedSection]) -> ChunkingOutput:
             continue
 
         raw_prefix = " > ".join(sanitize_text(p).strip() for p in sec.path if p.strip())
-        # Leave headroom so body always fits inside CHUNK_HARD_MAX.
         prefix = _truncate_to_tokens(raw_prefix, max(16, CHUNK_HARD_MAX // 4)) if raw_prefix else ""
         sep_tokens = count_tokens(f"{prefix}\n\n") if prefix else 0
 
@@ -185,7 +177,7 @@ def chunk_sections(sections: Sequence[ExtractedSection]) -> ChunkingOutput:
         for sep, unit in units:
             if current and _total_tokens(f"{current}{sep}{unit}") > CHUNK_TARGET_MAX:
                 sec_bodies.append(current)
-                # Prepend 1-2 sentences (or the whole row above) if it leaves room for unit.
+                # Repeat the last sentences (or the whole row above) if there is room for them.
                 overlap_max = min(OVERLAP_MAX_TOKENS, max(0, body_target // 3))
                 if sep == "\n":
                     overlap = current.rsplit("\n", 1)[-1]
@@ -216,7 +208,7 @@ def chunk_sections(sections: Sequence[ExtractedSection]) -> ChunkingOutput:
                 tok_count = _total_tokens(final_body)
             if not final_body or tok_count < 1:
                 continue
-            # Ensure invariant even under BPE boundary merges.
+            # Joining prefix and text can change the token count by a little.
             while tok_count > CHUNK_HARD_MAX and len(final_body) > 1:
                 final_body = _truncate_to_tokens(
                     final_body, max(1, body_hard - (tok_count - CHUNK_HARD_MAX) - 1)

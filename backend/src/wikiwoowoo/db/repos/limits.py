@@ -1,4 +1,4 @@
-"""Fixed-window Postgres rate limits and in-process token buckets (SEC-5, MU-2)."""
+"""Rate limits: counters in Postgres, and in-memory buckets for reads."""
 
 from __future__ import annotations
 
@@ -16,8 +16,6 @@ from wikiwoowoo.core.errors import RateLimitedError
 
 @dataclass(frozen=True, slots=True)
 class RateLimitResult:
-    """Outcome of a rate-limit check, convertible to X-RateLimit-* headers."""
-
     allowed: bool
     limit: int
     remaining: int
@@ -53,7 +51,7 @@ async def check_fixed_window(
     window_seconds: int,
     now: datetime | None = None,
 ) -> RateLimitResult:
-    """Atomically increment a fixed-window counter in ``rate_counters``."""
+    """Count one request in the current time window."""
     ts = now if now is not None else datetime.now(UTC)
     epoch = int(ts.timestamp())
     window_start_epoch = (epoch // window_seconds) * window_seconds
@@ -84,7 +82,7 @@ async def check_fixed_window(
 
 
 class TokenBucketLimiter:
-    """Thread-safe in-process token bucket for high-rate read endpoints (per replica)."""
+    """In-memory limit for frequent reads; each process counts for itself."""
 
     def __init__(self, *, capacity: int = 120, window_seconds: int = 60) -> None:
         self._capacity = float(capacity)

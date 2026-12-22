@@ -1,4 +1,4 @@
-"""Reverse-proxy SSE streaming self-test endpoint and verifier (D-64, D-79 C-3)."""
+"""Checks that event streams pass the reverse proxy without being held back."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ router = APIRouter(tags=["selftest"])
 
 SELFTEST_HEADER = "X-WK-Selftest"
 SELFTEST_WINDOW_SECONDS = 60
-SELFTEST_TICK_SECONDS = 2.0  # D-79 C-3: 3 ticks at t=0s, 2s, 4s
+SELFTEST_TICK_SECONDS = 2.0
 SELFTEST_TICK_COUNT = 3
 MIN_TICK_GAP_SECONDS = 1.5
 MAX_FIRST_BYTE_SECONDS = 1.5
@@ -43,7 +43,7 @@ _selftest_rate_limiter = TokenBucketLimiter(capacity=10, window_seconds=60)
 
 
 class NonceReplayCache:
-    """Thread-safe single-use nonce cache for ``X-WK-Selftest``."""
+    """Remembers used nonces, so a signed header works only once."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -70,7 +70,7 @@ def sign_selftest_header(
     timestamp: int | None = None,
     nonce: str | None = None,
 ) -> str:
-    """Build ``<ts>.<nonce>.<hex_hmac>`` header value."""
+    """Build the header value ``<timestamp>.<nonce>.<signature>``."""
     ts = int(time.time()) if timestamp is None else timestamp
     tok = nonce if nonce is not None else secrets.token_hex(16)
     msg = f"{ts}.{tok}".encode()
@@ -85,7 +85,6 @@ def verify_selftest_header(
     now: float | None = None,
     nonce_cache: NonceReplayCache | None = None,
 ) -> bool:
-    """Verify HMAC signature, timestamp window, and single-use nonce."""
     if not header_value or not selftest_key:
         return False
     parts = header_value.strip().split(".")
@@ -113,7 +112,7 @@ def verify_selftest_header(
 
 @router.get("/v1/_selftest/stream")
 async def selftest_stream(request: Request, state: StateDep) -> StreamingResponse:
-    """Emit 3 SSE ticks at 0s, 2s, 4s (D-79 C-3); rejects bad HMAC with 404."""
+    """Send three events two seconds apart; a bad signature gets a 404."""
     selftest_key = (
         state.settings.secrets.selftest_key.get_secret_value()
         if state.settings.secrets.selftest_key is not None
@@ -162,7 +161,7 @@ async def run_selftest_check(
     base_url: str,
     selftest_key: str,
 ) -> dict[str, Any]:
-    """Hit ``GET {base_url}/v1/_selftest/stream`` and validate unbuffered SSE delivery."""
+    """Call the stream through the public address and check when each event arrives."""
     url = f"{base_url.rstrip('/')}/v1/_selftest/stream"
     headers = {SELFTEST_HEADER: sign_selftest_header(selftest_key)}
     checks: dict[str, Any] = {}
@@ -216,12 +215,10 @@ async def run_selftest_check(
 
 
 async def record_selftest_flag(conn: AsyncConnection[Any], result: dict[str, Any]) -> None:
-    """Persist ``service_flags.selftest_stream`` result."""
     await set_service_flag(conn, "selftest_stream", result)
 
 
 def run_cli_selftest(*, long: bool = False) -> None:
-    """CLI entrypoint for ``wikiwoowoo selftest stream [--long]``."""
     settings = load_settings()
     if settings.secrets.selftest_key is None:
         typer.echo("Missing selftest_key secret.", err=True)

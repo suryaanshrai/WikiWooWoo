@@ -1,4 +1,4 @@
-"""SEC-3 prompt-injection escaping and two-layer cacheable prompt builders (M5)."""
+"""Prompt messages for each model stage, with web text fenced off as untrusted."""
 
 from __future__ import annotations
 
@@ -31,11 +31,9 @@ _TAG_BREAKOUT_RE = re.compile(
 
 
 def neutralize_untrusted_xml(text: str) -> str:
-    """Neutralize XML tag breakouts for protected evidence wrappers (SEC-3).
+    """Escape the tags that fence off web text, so that a page cannot close its own fence.
 
-    Escapes ``<passage ...>``, ``</passage>``, ``<wikipedia_overview ...>``,
-    ``</wikipedia_overview>``, ``<hatnote ...>``, and ``</hatnote>`` regardless of
-    case or whitespace, plus any unclosed opening fragment.
+    Any case and spacing is covered, and so is an opening tag that is never closed.
     """
     cleaned = strip_control_chars(text)
     escaped = _TAG_BREAKOUT_RE.sub(
@@ -67,7 +65,6 @@ def format_passage_block(
     section_path: Sequence[str],
     text: str,
 ) -> str:
-    """Wrap a retrieved passage inside an escaped ``<passage>`` XML block (SEC-3)."""
     section = " > ".join(section_path) if section_path else title
     safe_body = neutralize_untrusted_xml(text)
     return (
@@ -77,13 +74,12 @@ def format_passage_block(
 
 
 def format_overview_block(*, title: str, overview: str) -> str:
-    """Wrap a Wikipedia search overview inside an escaped ``<wikipedia_overview>`` block."""
     safe_body = neutralize_untrusted_xml(overview)
     return f'<wikipedia_overview title="{_escape_attr(title)}">\n{safe_body}\n</wikipedia_overview>'
 
 
 def _quoted(value: Any) -> str:
-    """Quote Wikipedia metadata shown outside a protected block (SEC-3)."""
+    """Escape Wikipedia titles and descriptions that stand outside a fenced block."""
     return repr(neutralize_untrusted_xml(str(value or "")))
 
 

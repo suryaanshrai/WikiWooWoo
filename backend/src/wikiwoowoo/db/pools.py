@@ -1,4 +1,4 @@
-"""Lifespan-owned psycopg3 async connection pools (D-44, 07-deployment/database-ops.md)."""
+"""Connection pools for queries and for LangGraph checkpoints."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from psycopg_pool import AsyncConnectionPool
 
 
 def configure_windows_event_loop() -> None:
-    """Ensure psycopg3 async uses SelectorEventLoop on Windows."""
+    """psycopg cannot use the default event loop on Windows."""
     if sys.platform == "win32":
         policy = asyncio.get_event_loop_policy()
         selector_cls = getattr(asyncio, "WindowsSelectorEventLoopPolicy", None)
@@ -30,8 +30,17 @@ _KEEPALIVE_DEFAULTS = {
 }
 
 
+def plain_postgres_url(url: str) -> str:
+    """Drop the driver name that SQLAlchemy puts in the URL; psycopg does not know it."""
+    if url.startswith("postgresql+psycopg://"):
+        return url.replace("postgresql+psycopg://", "postgresql://", 1)
+    if url.startswith("postgres+psycopg://"):
+        return url.replace("postgres+psycopg://", "postgresql://", 1)
+    return url
+
+
 def ensure_keepalives(conninfo: str) -> str:
-    """Ensure TCP keepalive parameters are present on a Postgres URI or libpq conninfo."""
+    """Add TCP keepalive settings, so a dead connection is noticed."""
     stripped = conninfo.strip()
     if stripped.startswith(("postgres://", "postgresql://")):
         parsed = urlparse(stripped)
@@ -49,7 +58,6 @@ def ensure_keepalives(conninfo: str) -> str:
 
 
 async def _configure_app_connection(conn: AsyncConnection[Any]) -> None:
-    """Configure session timeouts and register pgvector adapters on app connections."""
     await register_vector_async(conn)
     await conn.execute("SET statement_timeout = '5s'")
     await conn.execute("SET idle_in_transaction_session_timeout = '30s'")
@@ -57,7 +65,6 @@ async def _configure_app_connection(conn: AsyncConnection[Any]) -> None:
 
 
 async def _configure_cp_connection(conn: AsyncConnection[Any]) -> None:
-    """Configure checkpointer connections (autocommit=True already set via kwargs)."""
     await register_vector_async(conn)
 
 
@@ -68,7 +75,6 @@ def create_app_pool(
     min_size: int = 1,
     name: str = "wk-app",
 ) -> AsyncConnectionPool[AsyncConnection[Any]]:
-    """Build an AsyncConnectionPool for application queries (not yet opened)."""
     return AsyncConnectionPool(
         conninfo=ensure_keepalives(conninfo),
         min_size=min_size,
@@ -87,7 +93,7 @@ def create_checkpointer_pool(
     min_size: int = 1,
     name: str = "wk-cp",
 ) -> AsyncConnectionPool[AsyncConnection[Any]]:
-    """Build an autocommit AsyncConnectionPool dedicated to LangGraph checkpoints."""
+    """LangGraph needs autocommit, so checkpoints have their own pool."""
     return AsyncConnectionPool(
         conninfo=ensure_keepalives(conninfo),
         min_size=min_size,
@@ -101,8 +107,6 @@ def create_checkpointer_pool(
 
 @dataclass(slots=True)
 class DatabasePools:
-    """Lifespan container managing app and optional checkpointer pools."""
-
     app_pool: AsyncConnectionPool[AsyncConnection[Any]]
     cp_pool: AsyncConnectionPool[AsyncConnection[Any]] | None = None
 

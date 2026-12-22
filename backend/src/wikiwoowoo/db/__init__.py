@@ -1,1 +1,1 @@
-"""Database pools, UserContext, and repository boundary (MU-1, D-44)."""
+"""Database pools, migrations and queries."""

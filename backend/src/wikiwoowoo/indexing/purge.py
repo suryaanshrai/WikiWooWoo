@@ -1,4 +1,4 @@
-"""7-day TTL purge job and single-article purge helper (D-51, D-70, FR-20)."""
+"""Deletes articles older than seven days."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ async def purge_expired_articles(
     *,
     batch_size: int = 100,
 ) -> int:
-    """Purge all expired ready articles (excluding active runs) in batches of ``batch_size``."""
+    """Delete in batches, so no transaction holds its locks for long."""
     total = 0
     while True:
         async with pool.connection() as conn:

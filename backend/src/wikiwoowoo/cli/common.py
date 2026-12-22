@@ -1,4 +1,4 @@
-"""Shared helpers for CLI commands: actor detection, config loading, and operator_audit."""
+"""Helpers shared by the commands: who runs it, the database address and the audit log."""
 
 from __future__ import annotations
 
@@ -12,10 +12,10 @@ from psycopg.rows import dict_row
 
 from wikiwoowoo.core.config import load_settings
 from wikiwoowoo.core.errors import ConfigError
+from wikiwoowoo.db.pools import plain_postgres_url
 
 
 def current_actor() -> str:
-    """Return the OS username for operator_audit records."""
     try:
         return getpass.getuser()
     except Exception:
@@ -23,7 +23,7 @@ def current_actor() -> str:
 
 
 def get_migrate_db_url(db_url: str | None = None) -> str:
-    """Resolve db_migrate_url from explicit arg, WK_DB_MIGRATE_URL, or Settings secrets."""
+    """Take the address from the option, then WK_DB_MIGRATE_URL, then the secrets."""
     if db_url:
         return db_url
     env_url = os.environ.get("WK_DB_MIGRATE_URL") or os.environ.get("DATABASE_URL")
@@ -41,13 +41,7 @@ def get_migrate_db_url(db_url: str | None = None) -> str:
 
 
 def connect_sync(db_url: str) -> psycopg.Connection[dict[str, Any]]:
-    """Open a sync psycopg connection with dict_row."""
-    normalized = db_url
-    if normalized.startswith("postgresql+psycopg://"):
-        normalized = normalized.replace("postgresql+psycopg://", "postgresql://", 1)
-    elif normalized.startswith("postgres+psycopg://"):
-        normalized = normalized.replace("postgres+psycopg://", "postgresql://", 1)
-    return psycopg.connect(normalized, row_factory=dict_row)
+    return psycopg.connect(plain_postgres_url(db_url), row_factory=dict_row)
 
 
 def record_audit(
@@ -58,7 +52,6 @@ def record_audit(
     result: dict[str, Any] | None = None,
     actor: str | None = None,
 ) -> None:
-    """Insert an entry into operator_audit."""
     conn.execute(
         """
         INSERT INTO operator_audit (actor, command, args, result)
