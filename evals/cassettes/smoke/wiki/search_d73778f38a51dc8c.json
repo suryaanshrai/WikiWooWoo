@@ -4,8 +4,6 @@
   "result": {
     "query": "Berlin Wall fall 1989 built 1961",
     "route": "action",
-    "total_hits": 1,
-    "suggestion": null,
     "candidates": [
       {
         "rank": 1,

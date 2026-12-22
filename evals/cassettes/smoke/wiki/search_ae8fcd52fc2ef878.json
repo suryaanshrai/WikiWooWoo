@@ -4,8 +4,6 @@
   "result": {
     "query": "Apple Inc. and Apple fruit history",
     "route": "action",
-    "total_hits": 2,
-    "suggestion": null,
     "candidates": [
       {
         "rank": 1,

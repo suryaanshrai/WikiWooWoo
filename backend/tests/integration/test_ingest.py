@@ -384,7 +384,7 @@ async def test_expired_articles_are_hidden_and_purged_but_evidence_stays(
 
         # The evidence of the finished run is not touched.
         async with pool.connection() as conn:
-            loaded = await load_run_evidence(conn, run_id=done_run, limit=16)
+            loaded = await load_run_evidence(conn, run_id=done_run)
             await conn.commit()
         assert len(loaded) == 1
         assert loaded[0].label == "E1"

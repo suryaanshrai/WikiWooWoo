@@ -67,9 +67,9 @@ pytestmark = pytest.mark.unit
 
 def test_cases_and_rubric_are_complete() -> None:
     ds = load_dataset()
-    assert len(ds.cases) == 54
+    assert len(ds.cases) == 55
     smoke = [c for c in ds.cases if "smoke" in c["suites"]]
-    assert len(smoke) == 10
+    assert len(smoke) == 11
 
     rubric_ver = load_rubric_version()
     assert rubric_ver != "unknown"
@@ -92,8 +92,8 @@ def test_cases_and_rubric_are_complete() -> None:
 
 def test_plan_filters_cases_and_stops_at_the_cost_limit(tmp_path: Path) -> None:
     smoke_plan = build_plan(["--smoke", "--report-dir", str(tmp_path / "r1")])
-    assert smoke_plan["case_count"] == 10
-    assert smoke_plan["job_count"] == 20
+    assert smoke_plan["case_count"] == 11
+    assert smoke_plan["job_count"] == 22
     assert smoke_plan["args"]["judges"] == 1
     assert smoke_plan["args"]["offline"] is True
     assert smoke_plan["estimated_cost_usd"] == 0.0

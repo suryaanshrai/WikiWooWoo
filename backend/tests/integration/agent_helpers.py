@@ -193,6 +193,7 @@ def make_analysis(**over: Any) -> dict[str, Any]:
         "subject_term": "",
         "candidate_titles": [],
         "first_query": "first query",
+        "parts": [],
         "out_of_scope": False,
         "out_of_scope_reason": "",
     } | over
@@ -201,12 +202,9 @@ def make_analysis(**over: Any) -> dict[str, Any]:
 def make_decision(action: str, **over: Any) -> dict[str, Any]:
     return {
         "action": action,
-        "unit_id": "",
         "query": "",
         "page_ids": [],
-        "k": 0,
         "coverage": [],
-        "note": "",
         "reason": "",
     } | over
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 from uuid import UUID
@@ -201,7 +200,7 @@ async def test_plain_question_finds_the_answering_passage(
         await retriever.retrieve(conn, "is it the", k=2)
 
 
-async def test_evidence_cap_and_score_when_a_passage_is_found_again(
+async def test_evidence_cap_when_a_passage_is_found_again(
     test_db_url: str, db_conn: psycopg.Connection[dict[str, object]]
 ) -> None:
     clean_collection(db_conn)
@@ -215,13 +214,11 @@ async def test_evidence_cap_and_score_when_a_passage_is_found_again(
         await snapshotter.snapshot(
             conn,
             run_id=run_id,
-            chunks=[replace(first, score=0.02), replace(second, score=0.01)],
+            chunks=[first, second],
         )
         # The cap is full: the new passage is left out, the known one after it is still returned.
-        again = await snapshotter.snapshot(
-            conn, run_id=run_id, chunks=[third, replace(second, score=0.03)]
-        )
+        again = await snapshotter.snapshot(conn, run_id=run_id, chunks=[third, second])
         assert [e.label for e in again] == ["E2"]
-        # A later query ranked E2 highest, so it must survive a tight writer limit.
-        best = await load_run_evidence(conn, run_id=run_id, limit=1)
-        assert [e.label for e in best] == ["E2"]
+        assert len(await load_run_evidence(conn, run_id=run_id)) == 2
+        chosen = await load_run_evidence(conn, run_id=run_id, labels=["E2"])
+        assert [e.label for e in chosen] == ["E2"]

@@ -6,6 +6,9 @@ import { useAuth } from '../../lib/auth/authStore'
 import type { Mode } from '../../lib/types'
 import { useDraft } from '../runs/draftStore'
 
+/** The same limit as the API. */
+const MAX_CHARS = 4000
+
 interface Submitted { run_id: string; chat_id: string }
 
 export function Composer({ chatId }: { chatId?: string }) {
@@ -31,7 +34,8 @@ export function Composer({ chatId }: { chatId?: string }) {
   }, [draft, setDraft])
 
   const len = text.trim().length
-  const valid = len >= 3 && text.length <= 2000
+  const tooLong = len - MAX_CHARS
+  const valid = len >= 3 && tooLong <= 0
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (!valid || busy) return
@@ -62,7 +66,8 @@ export function Composer({ chatId }: { chatId?: string }) {
           placeholder={chatId ? 'Ask a follow-up…' : 'Ask anything English Wikipedia can answer…'}
           value={text}
           rows={chatId ? 1 : 2}
-          maxLength={2000}
+          aria-invalid={tooLong > 0}
+          aria-describedby="question-limit"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void submit(e as unknown as FormEvent) }}
         />
@@ -74,6 +79,11 @@ export function Composer({ chatId }: { chatId?: string }) {
           {!chatId && <span className="mode-note">{mode === 'fast' ? 'Quick answer from a few articles' : 'Deeper research with answer checking'}</span>}
           <button className="btn primary" disabled={!valid || busy}>{busy ? 'Asking…' : 'Ask'}</button>
         </div>
+        <p id="question-limit" className={'limit' + (tooLong > 0 ? ' err' : '')} aria-live="polite">
+          {tooLong > 0
+            ? `Too long by ${tooLong.toLocaleString('en')} characters. The limit is ${MAX_CHARS.toLocaleString('en')}.`
+            : len > MAX_CHARS * 0.9 && `${len.toLocaleString('en')} of ${MAX_CHARS.toLocaleString('en')} characters`}
+        </p>
         {err && <p role="alert" className="err">{err}</p>}
       </form>
     </div>

@@ -67,6 +67,7 @@ async def test_fast_answer_survives_the_purge_of_its_article(agent_env: dict[str
                 "subject_term": "Python",
                 "candidate_titles": [],
                 "first_query": "Python programming language",
+                "parts": [],
                 "out_of_scope": False,
                 "out_of_scope_reason": "",
             }
@@ -437,3 +438,22 @@ async def test_uncited_fact_is_dropped_even_if_the_writer_calls_it_immaterial(
     texts = [c["text"] for s in detail["answer"]["sections"] for c in s["claims"]]
     assert texts == ["Go was designed at Google."]
     assert detail["answer"]["summary"] == "Go was designed at Google."
+
+
+@pytest.mark.parametrize(
+    ("parts", "expected"),
+    [(["Height of K2", "Height of Mount Everest"], None), ([], ["first query"])],
+)
+async def test_long_question_is_looked_up_with_short_queries(
+    agent_env: dict[str, Any], parts: list[str], expected: list[str] | None
+) -> None:
+    question = "Please check this text.\n\n" + "K2 and Mount Everest are mountains. " * 30
+    script = ScriptedModel(
+        analyze=make_analysis(parts=parts), write=make_answer(("K2 is 8,611 metres tall.", "E1"))
+    )
+    detail = await run_question(agent_env, _heights_wiki(), script, question=question, mode="fast")
+    events = await load_events(agent_env, detail["run_id"])
+    queries = [e["payload"]["query"] for e in events if e["event_type"] == "retrieval.completed"]
+    assert queries == (expected or parts)
+    assert any(e["headline"] == "Split into 2 parts" for e in events) is bool(parts)
+    assert "Split into parts: True" in script.prompts["analyze"][0]

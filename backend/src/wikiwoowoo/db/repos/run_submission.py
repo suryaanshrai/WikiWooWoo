@@ -19,7 +19,7 @@ from wikiwoowoo.core.errors import (
     ValidationAppError,
 )
 from wikiwoowoo.core.ids import compute_request_fingerprint, new_uuid7
-from wikiwoowoo.core.text import clean_user_text
+from wikiwoowoo.core.text import clean_user_text, one_line
 from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.repos import chats as chats_repo
 from wikiwoowoo.db.repos import events as events_repo
@@ -30,6 +30,7 @@ from wikiwoowoo.db.repos.service_flags import get_service_flags
 
 _REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _FLOW_VERSION = 1
+MAX_QUESTION_CHARS = 4000
 
 RunMode = Literal["fast", "detailed"]
 
@@ -46,9 +47,9 @@ def validate_request_id(request_id: str) -> str:
 
 def normalize_and_validate_question(question: str) -> str:
     normalized = clean_user_text(question)
-    if not 3 <= len(normalized) <= 2000:
+    if not 3 <= len(normalized) <= MAX_QUESTION_CHARS:
         raise ValidationAppError(
-            "question must be between 3 and 2000 characters.",
+            f"The question must have between 3 and {MAX_QUESTION_CHARS} characters.",
             code="validation_error",
             details={"field": "question"},
         )
@@ -56,9 +57,8 @@ def normalize_and_validate_question(question: str) -> str:
 
 
 def _default_chat_title(question: str) -> str:
-    if len(question) <= 80:
-        return question
-    return question[:77].rstrip() + "..."
+    title = one_line(question)
+    return title if len(title) <= 80 else title[:77].rstrip() + "..."
 
 
 async def submit_run(

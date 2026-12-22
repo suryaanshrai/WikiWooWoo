@@ -4,8 +4,6 @@
   "result": {
     "query": "70th Academy Awards Best Picture 1998 James Cameron",
     "route": "action",
-    "total_hits": 2,
-    "suggestion": null,
     "candidates": [
       {
         "rank": 1,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -13,7 +13,7 @@ from wikiwoowoo.db.repos.collection import link_run_article
 from wikiwoowoo.retrieval.strategies import RetrievedChunk
 from wikiwoowoo.sources.extractor import build_anchor_url
 
-MAX_RUN_EVIDENCE = 40
+MAX_RUN_EVIDENCE = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,7 +51,7 @@ class EvidenceSnapshotter:
         chunks: Sequence[RetrievedChunk],
         query: str | None = None,
     ) -> list[EvidenceItem]:
-        """Store the passages under the labels E1 to E40 and link their articles to the run."""
+        """Store the passages under the labels E1 to E100 and link their articles to the run."""
         if not chunks:
             return []
 
@@ -120,13 +120,6 @@ class EvidenceSnapshotter:
         for ch in chunks:
             known = by_chunk.get(ch.chunk_id)
             if known is not None:
-                if ch.score > (known.score or 0.0):
-                    # Keep the best score: the writer only reads the top passages.
-                    await conn.execute(
-                        "UPDATE run_evidence SET score = %s WHERE run_id = %s AND chunk_id = %s",
-                        (ch.score, run_id, ch.chunk_id),
-                    )
-                    known = replace(known, score=ch.score)
                 result.append(known)
                 continue
             if next_num > self._max_evidence:
@@ -184,24 +177,19 @@ async def load_run_evidence(
     conn: AsyncConnection[Any],
     *,
     run_id: UUID,
-    limit: int = 16,
+    labels: Sequence[str] | None = None,
 ) -> list[EvidenceItem]:
-    """Return the best ``limit`` passages of a run, in reading order."""
+    """Return the passages of a run, or only those with these labels, in reading order."""
     cur = await conn.execute(
         """
-        WITH top_ev AS (
-            SELECT run_id, label, chunk_id, page_id, rev_id, title, url,
-                   section_path, text, first_query, score
-            FROM run_evidence
-            WHERE run_id = %s
-            ORDER BY score DESC NULLS LAST, label ASC
-            LIMIT %s
-        )
-        SELECT *
-        FROM top_ev
+        SELECT run_id, label, chunk_id, page_id, rev_id, title, url,
+               section_path, text, first_query, score
+        FROM run_evidence
+        WHERE run_id = %s
+          AND (%s::text[] IS NULL OR label = ANY(%s))
         ORDER BY page_id ASC, rev_id ASC, chunk_id ASC
         """,
-        (run_id, limit),
+        (run_id, None if labels is None else list(labels), list(labels or [])),
     )
     rows = await cur.fetchall()
     return [

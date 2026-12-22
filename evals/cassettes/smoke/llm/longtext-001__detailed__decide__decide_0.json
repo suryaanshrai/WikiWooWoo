@@ -1,22 +1,19 @@
 {
-  "case_id": "ambiguity-001",
+  "case_id": "longtext-001",
   "mode": "detailed",
   "stage": "decide",
-  "call_key": "decide:2",
+  "call_key": "decide:0",
   "parsed": {
-    "action": "finish",
-    "unit_id": "sq1",
-    "query": "",
-    "page_ids": [],
-    "k": 0,
     "coverage": [
       {
         "sq_id": "sq1",
-        "status": "covered"
+        "status": "missing"
       }
     ],
-    "note": "Ready to write.",
-    "reason": "Sufficient evidence collected or none available."
+    "action": "search",
+    "query": "Apollo 11 Hubble Space Telescope",
+    "page_ids": [],
+    "reason": "Need candidate articles."
   },
   "model_spec": "scripted:smoke-v1",
   "provider": "scripted",

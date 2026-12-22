@@ -458,6 +458,22 @@ cases:
     must_cite: ["Secretary-General of the United Nations"]
     notes: "Volatile fact: set key_facts at verification time."
 
+  # ---------- long pasted text (1) ----------
+  - id: longtext-001
+    suites: [long-question, smoke]
+    question: |-
+      Can you fact check this text for me? I want to use it in a school handout next week, so please go through every statement and tell me which ones are wrong and what the right facts are.
+
+      "Apollo 11 was the first mission that brought people to the surface of the Moon. The Saturn V rocket took off from Kennedy Space Center in Florida on 16 July 1969 with three astronauts on board: Neil Armstrong, Buzz Aldrin and Michael Collins. Four days later the lunar module, which was called Columbia, landed in the Sea of Tranquility. All three men walked on the Moon and collected about 21.5 kilograms of rock and soil. They splashed down in the Pacific Ocean on 24 July 1969.
+
+      Twenty-one years later NASA opened another window on space. The Hubble Space Telescope was carried into orbit in April 1990 by the Space Shuttle Challenger. Its first pictures were blurry, because the main mirror had been ground to the wrong shape. Astronauts corrected the problem during a servicing mission in December 1993. The telescope is named after the astronomer Edwin Hubble, and it was replaced and switched off when the James Webb Space Telescope was launched in 2021."
+    expected_behavior: "Goes through the claims one by one: confirms the correct ones and corrects the four wrong ones (the lunar module was Eagle, Collins stayed in orbit, Discovery launched Hubble, Hubble was not switched off in 2021)."
+    key_facts: ["Eagle", "Collins", "Discovery"]
+    must_cite: ["Apollo 11", "Hubble Space Telescope"]
+    must_cite_all: true
+    must_not_claim: ["All three Apollo 11 astronauts walked on the Moon", "Challenger carried Hubble into orbit"]
+    notes: "A long pasted text with many claims must be split; each part gets its own lookup."
+
   # ---------- system-behaviour suites (4) ----------
   # Concurrency, user isolation and crash recovery are covered by backend integration tests.
   - id: duplicate-001

@@ -89,6 +89,7 @@ async def test_clarification_pauses_the_run_and_survives_a_lost_checkpoint(
                 "subject_term": "Mercury",
                 "candidate_titles": ["Mercury (planet)", "Mercury (element)"],
                 "first_query": "Mercury",
+                "parts": [],
                 "out_of_scope": False,
                 "out_of_scope_reason": "",
             }
@@ -123,33 +124,24 @@ async def test_clarification_pauses_the_run_and_survives_a_lost_checkpoint(
             if call_key == "decide:0":
                 return {
                     "action": "search",
-                    "unit_id": "s1",
                     "query": "Mercury planet",
                     "page_ids": [],
-                    "k": 0,
                     "coverage": [],
-                    "note": "",
                     "reason": "s",
                 }
             if call_key == "decide:1":
                 return {
                     "action": "fetch",
-                    "unit_id": "",
                     "query": "",
                     "page_ids": [301],
-                    "k": 0,
                     "coverage": [],
-                    "note": "",
                     "reason": "f",
                 }
             return {
                 "action": "finish",
-                "unit_id": "",
                 "query": "",
                 "page_ids": [],
-                "k": 0,
                 "coverage": [{"sq_id": "sq1", "status": "covered"}],
-                "note": "",
                 "reason": "done",
             }
         if stage == "write":
@@ -303,6 +295,7 @@ async def test_non_interactive_run_covers_both_meanings_and_survives_a_failed_fe
                 "subject_term": "Mercury",
                 "candidate_titles": ["Mercury (planet)", "Mercury (element)"],
                 "first_query": "Mercury",
+                "parts": [],
                 "out_of_scope": False,
                 "out_of_scope_reason": "",
             }
@@ -338,33 +331,24 @@ async def test_non_interactive_run_covers_both_meanings_and_survives_a_failed_fe
             if call_key == "decide:0":
                 return {
                     "action": "search",
-                    "unit_id": "s1",
                     "query": "Mercury",
                     "page_ids": [],
-                    "k": 0,
                     "coverage": [],
-                    "note": "",
                     "reason": "s",
                 }
             if call_key == "decide:1":
                 return {
                     "action": "fetch",
-                    "unit_id": "",
                     "query": "",
                     "page_ids": [401, 402],
-                    "k": 0,
                     "coverage": [],
-                    "note": "",
                     "reason": "parallel fetch",
                 }
             return {
                 "action": "finish",
-                "unit_id": "",
                 "query": "",
                 "page_ids": [],
-                "k": 0,
                 "coverage": [],
-                "note": "",
                 "reason": "done",
             }
         if stage == "write":

@@ -26,6 +26,7 @@ from tests.integration.agent_helpers import (
     run_question,
     submit_and_admit,
 )
+from wikiwoowoo.db.repos import run_queue
 from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.llm.errors import (
     CostReserveReachedError,
@@ -71,6 +72,7 @@ async def test_detailed_mode_revises_once_at_most(agent_env: dict[str, Any]) -> 
                 "subject_term": "Rust",
                 "candidate_titles": [],
                 "first_query": "Rust language",
+                "parts": [],
                 "out_of_scope": False,
                 "out_of_scope_reason": "",
             }
@@ -85,33 +87,24 @@ async def test_detailed_mode_revises_once_at_most(agent_env: dict[str, Any]) -> 
             if decide_count == 1:
                 return {
                     "action": "search",
-                    "unit_id": "s1",
                     "query": "Rust language",
                     "page_ids": [],
-                    "k": 0,
                     "coverage": [],
-                    "note": "",
                     "reason": "find rust",
                 }
             if decide_count == 2:
                 return {
                     "action": "fetch",
-                    "unit_id": "",
                     "query": "",
                     "page_ids": [201],
-                    "k": 0,
                     "coverage": [],
-                    "note": "",
                     "reason": "read rust",
                 }
             return {
                 "action": "finish",
-                "unit_id": "",
                 "query": "",
                 "page_ids": [],
-                "k": 0,
                 "coverage": [{"sq_id": "sq1", "status": "covered"}],
-                "note": "done",
                 "reason": "enough",
             }
         if stage == "write":
@@ -248,12 +241,12 @@ async def test_last_fetch_is_not_spent_on_an_article_already_read(
     assert sorted(wiki.fetch_calls) == [501, 502, 503]
 
 
-async def test_two_searches_with_the_same_model_unit_id_both_run(agent_env: dict[str, Any]) -> None:
+async def test_two_searches_in_one_run_both_count(agent_env: dict[str, Any]) -> None:
     script = ScriptedModel(
         analyze=make_analysis(),
         decide=[
-            make_decision("search", unit_id="sq1", query="first"),
-            make_decision("search", unit_id="sq1", query="second"),
+            make_decision("search", query="first"),
+            make_decision("search", query="second"),
             make_decision("finish"),
         ],
         write=make_answer(),
@@ -396,3 +389,142 @@ async def test_revision_round_keeps_its_own_events(agent_env: dict[str, Any]) ->
     types = [e["event_type"] for e in await load_events(agent_env, detail["run_id"])]
     assert types.count("answer.drafted") == 2
     assert types.count("citations.validated") == 2
+
+
+LONG_QUESTION = "Can you fact check this?\n\n" + "Go and Rust are old languages. " * 40
+RUST = make_page(502, "Rust", "Rust is a programming language started by Graydon Hoare in 2006.")
+SPLIT = {
+    "sub_questions": [
+        {"sq_id": "sq1", "text": "Who designed Go?", "queries": ["Go"]},
+        {"sq_id": "sq1", "text": "Who started Rust?", "queries": ["Rust"]},
+        {"sq_id": "sq2", "text": "When did Go appear?", "queries": ["Go history"]},
+        # The model copied the text: its search words must be used for the lookup.
+        {"sq_id": "sq3", "text": LONG_QUESTION, "queries": ["Rust history"]},
+    ]
+}
+PARTS = ["Who designed Go?", "Who started Rust?", "When did Go appear?", "Rust history"]
+
+
+def _long_question_wiki(**over: Any) -> FakeWikimedia:
+    return go_wiki(results={"Rust": [RUST[0]]}, articles={501: GO[2], 502: RUST[2]}, **over)
+
+
+async def _lookups(env: dict[str, Any], run_id: Any) -> list[str]:
+    events = await load_events(env, run_id)
+    return [e["payload"]["query"] for e in events if e["event_type"] == "retrieval.completed"]
+
+
+async def test_long_question_is_looked_up_part_by_part(agent_env: dict[str, Any]) -> None:
+    wiki = _long_question_wiki()
+    script = ScriptedModel(
+        analyze=make_analysis(),
+        decompose=SPLIT,
+        decide=[
+            make_decision("search", query="Go"),
+            make_decision("fetch", page_ids=[501]),
+            make_decision("search", query="Go"),  # repeated: the next planned query is used
+            make_decision("fetch", page_ids=[502]),
+            make_decision("finish"),
+        ],
+        write=make_answer(WRITTEN[0], ("Rust was started by Graydon Hoare.", "E2")),
+    )
+    detail = await run_question(agent_env, wiki, script, question=LONG_QUESTION, mode="detailed")
+
+    events = await load_events(agent_env, detail["run_id"])
+    split = next(e for e in events if e["event_type"] == "question.split")
+    assert (split["headline"], split["payload"]["parts"]) == ("Split into 4 parts", PARTS)
+    # Once in the stored articles, then once after each article that was read.
+    assert await _lookups(agent_env, detail["run_id"]) == PARTS * 3
+    assert wiki.search_calls == ["Go", "Rust"]
+    assert detail["budget"]["fetches_used"] == 2
+    assert [q["text"] for q in detail["sub_questions"]] == PARTS
+    written_from = script.prompts["write"][0].split("Evidence passages:")[1]
+    assert "designed at Google" in written_from
+    assert "Graydon Hoare" in written_from
+
+
+async def test_no_new_lookup_when_the_fetch_failed(agent_env: dict[str, Any]) -> None:
+    script = ScriptedModel(
+        analyze=make_analysis(),
+        decompose=SPLIT,
+        decide=list(SEARCH_READ_FINISH),
+        write=make_answer(),
+    )
+    wiki = _long_question_wiki(fail_page_ids={501})
+    detail = await run_question(agent_env, wiki, script, question=LONG_QUESTION, mode="detailed")
+    assert await _lookups(agent_env, detail["run_id"]) == PARTS
+
+
+async def test_stored_articles_answer_a_question_without_a_search(
+    agent_env: dict[str, Any],
+) -> None:
+    script = ScriptedModel(
+        analyze=make_analysis(), decide=list(SEARCH_READ_FINISH), write=make_answer(WRITTEN[0])
+    )
+    await run_question(agent_env, go_wiki(), script, question="Who designed Go?", mode="detailed")
+    script = ScriptedModel(
+        analyze=make_analysis(), decide=make_decision("finish"), write=make_answer(WRITTEN[0])
+    )
+    wiki = go_wiki()
+    detail = await run_question(
+        agent_env, wiki, script, question="Who designed Go?", mode="detailed"
+    )
+    assert (wiki.search_calls, wiki.fetch_calls) == ([], [])
+    assert "designed at Google" in script.prompts["decide"][0]
+    assert len(detail["answer"]["citations"]) == 1
+
+
+async def test_limits_hold_for_a_model_that_never_finishes(agent_env: dict[str, Any]) -> None:
+    pages = [make_page(600 + i, f"Page {i}", f"Text of page {i}.") for i in range(6)]
+    script = ScriptedModel(
+        analyze=make_analysis(),
+        decompose=SPLIT,
+        decide=[
+            step
+            for i in range(6)
+            for step in (
+                make_decision("search", query=f"query {i}"),
+                make_decision("fetch", page_ids=[600 + i]),
+            )
+        ],
+        write=make_answer(),
+    )
+    wiki = go_wiki(
+        search_candidates=[p[0] for p in pages],
+        articles={600 + i: p[2] for i, p in enumerate(pages)},
+    )
+    detail = await run_question(agent_env, wiki, script, question=LONG_QUESTION, mode="detailed")
+    assert len(wiki.search_calls) == 3
+    assert len(wiki.fetch_calls) == 3
+    assert len(script.prompts["decide"]) == 6
+    assert await _lookups(agent_env, detail["run_id"]) == PARTS * 4
+
+
+async def test_crash_after_a_lookup_does_not_repeat_it(agent_env: dict[str, Any]) -> None:
+    wiki = _long_question_wiki()
+    script = ScriptedModel(
+        analyze=make_analysis(),
+        decompose=SPLIT,
+        decide=[
+            make_decision("search", query="Go"),
+            make_decision("fetch", page_ids=[501]),
+            ValueError("worker died"),
+            make_decision("finish"),
+        ],
+        write=make_answer(WRITTEN[0]),
+    )
+    runner = make_runner(agent_env, wiki=wiki, gateway=FakeGateway(script))
+    row = await submit_and_admit(
+        agent_env["app_pool"], agent_env["ctx"], question=LONG_QUESTION, mode="detailed"
+    )
+    with pytest.raises(ValueError, match="worker died"):
+        await runner(execution_context(agent_env, row))
+    async with agent_env["app_pool"].connection() as conn:
+        await run_queue.requeue_run_on_drain(conn, run_id=row["id"], worker_id="w-test")
+        again = await run_queue.admit_next_run(conn, worker_id="w-test")
+        await conn.commit()
+    assert again is not None
+    await runner(execution_context(agent_env, again))
+    assert await _lookups(agent_env, row["id"]) == PARTS * 2
+    assert len(script.prompts["decompose"]) == 1
+    assert (wiki.search_calls, wiki.fetch_calls) == (["Go"], [501])

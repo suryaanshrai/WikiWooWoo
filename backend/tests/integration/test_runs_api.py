@@ -241,3 +241,20 @@ async def test_request_id_rejects_a_trailing_newline(env: Env) -> None:
     resp = await env.client.post("/v1/runs", headers=hdr, json=body)
     assert resp.status_code == 422
     assert (await env.one("SELECT count(*) AS n FROM runs"))["n"] == 0
+
+
+async def test_long_question_keeps_its_lines_and_gets_a_one_line_title(env: Env) -> None:
+    _, hdr = await env.user("long")
+    question = "Can you check this text?\n\n" + "a" * 3974
+    ok = await env.client.post(
+        "/v1/runs", headers=hdr, json={"request_id": "long-1", "question": question}
+    )
+    assert ok.status_code == 201
+    row = await env.one("SELECT r.question, c.title FROM runs r JOIN chats c ON c.id = r.chat_id")
+    assert row["question"] == question
+    assert row["title"].startswith("Can you check this text? aaa")
+    assert len(row["title"]) == 80
+    too_long = await env.client.post(
+        "/v1/runs", headers=hdr, json={"request_id": "long-2", "question": question + "a"}
+    )
+    assert too_long.status_code == 422

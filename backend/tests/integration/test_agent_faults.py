@@ -84,6 +84,7 @@ async def test_resumed_run_does_not_search_again(agent_env: dict[str, Any]) -> N
                 "subject_term": "Go",
                 "candidate_titles": [],
                 "first_query": "Go",
+                "parts": [],
                 "out_of_scope": False,
                 "out_of_scope_reason": "",
             }
@@ -95,12 +96,9 @@ async def test_resumed_run_does_not_search_again(agent_env: dict[str, Any]) -> N
             if call_key == "decide:0":
                 return {
                     "action": "search",
-                    "unit_id": "s1",
                     "query": "Go",
                     "page_ids": [],
-                    "k": 0,
                     "coverage": [],
-                    "note": "",
                     "reason": "s",
                 }
             if call_key == "decide:1" and not crashed_once:
@@ -109,22 +107,16 @@ async def test_resumed_run_does_not_search_again(agent_env: dict[str, Any]) -> N
             if call_key == "decide:1":
                 return {
                     "action": "fetch",
-                    "unit_id": "",
                     "query": "",
                     "page_ids": [501],
-                    "k": 0,
                     "coverage": [],
-                    "note": "",
                     "reason": "f",
                 }
             return {
                 "action": "finish",
-                "unit_id": "",
                 "query": "",
                 "page_ids": [],
-                "k": 0,
                 "coverage": [{"sq_id": "sq1", "status": "covered"}],
-                "note": "",
                 "reason": "done",
             }
         if stage == "write":

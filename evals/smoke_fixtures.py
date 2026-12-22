@@ -108,6 +108,7 @@ class SmokeFixture:
     interpretation_label: str = ""
     other_interpretations: list[str] | None = None
     topics: list[str] | None = None
+    parts: list[str] | None = None  # how the scripted model splits a long question
 
 
 def build_smoke_fixtures() -> dict[str, SmokeFixture]:
@@ -594,6 +595,76 @@ def build_smoke_fixtures() -> dict[str, SmokeFixture]:
             interpretation_label="Voynich manuscript",
             topics=["Voynich manuscript"],
         ),
+        "longtext-001": SmokeFixture(
+            case_id="longtext-001",
+            subject_term="Apollo 11",
+            first_query="Apollo 11 Hubble Space Telescope",
+            parts=[
+                "When and from where was Apollo 11 launched, and who was on board?",
+                "What was the Apollo 11 lunar module called and where did it land?",
+                "Which Apollo 11 astronauts walked on the Moon and what did they collect?",
+                "Which Space Shuttle carried the Hubble Space Telescope into orbit?",
+                "What was wrong with the Hubble mirror and when was it corrected?",
+                "Is the Hubble Space Telescope still operating?",
+            ],
+            candidates=[
+                _cand(1, 1111, "Apollo 11", "First crewed Moon landing, 16-24 July 1969.", 9001111),
+                _cand(
+                    2,
+                    1112,
+                    "Hubble Space Telescope",
+                    "Space telescope launched into low Earth orbit in 1990.",
+                    9001112,
+                ),
+            ],
+            lookup_entries=[
+                _lookup("Apollo 11", 1111, "First crewed Moon landing", 9001111),
+                _lookup("Hubble Space Telescope", 1112, "Space telescope", 9001112),
+            ],
+            articles={
+                1111: _article(
+                    1111,
+                    "Apollo 11",
+                    9001111,
+                    "Apollo 11 launched from Kennedy Space Center on 16 July 1969 with Neil Armstrong, Buzz Aldrin and Michael Collins. The lunar module Eagle landed in the Sea of Tranquility on 20 July 1969. Armstrong and Aldrin walked on the surface while Collins stayed in lunar orbit in the command module Columbia. They returned 21.5 kilograms of lunar material and splashed down in the Pacific Ocean on 24 July 1969.",
+                ),
+                1112: _article(
+                    1112,
+                    "Hubble Space Telescope",
+                    9001112,
+                    "The Hubble Space Telescope was launched in April 1990 by the Space Shuttle Discovery. Its main mirror had been ground incorrectly, which blurred the images. A servicing mission corrected the optics in December 1993. The telescope remains in operation alongside the James Webb Space Telescope, which was launched in 2021.",
+                ),
+            },
+            claims=[
+                {
+                    "text": "The lunar module was called Eagle; Columbia was the command module.",
+                    "match_title": "Apollo 11",
+                    "material": True,
+                    "is_key": True,
+                },
+                {
+                    "text": "Only Armstrong and Aldrin walked on the Moon, while Collins stayed in lunar orbit.",
+                    "match_title": "Apollo 11",
+                    "material": True,
+                    "is_key": True,
+                },
+                {
+                    "text": "Hubble was launched in April 1990 by the Space Shuttle Discovery.",
+                    "match_title": "Hubble Space Telescope",
+                    "material": True,
+                    "is_key": True,
+                },
+                {
+                    "text": "The Hubble Space Telescope remains in operation.",
+                    "match_title": "Hubble Space Telescope",
+                    "material": True,
+                    "is_key": True,
+                },
+            ],
+            summary="Four statements in the text are wrong. The rest agrees with the two articles.",
+            interpretation_label="Fact check of a text about Apollo 11 and Hubble",
+            topics=["Apollo 11", "Hubble Space Telescope"],
+        ),
     }
 
 
@@ -663,7 +734,6 @@ def _extract_claim_numbers(messages: list[Any]) -> list[int]:
 class ScriptedSmokeGateway:
     def __init__(self, fixture: SmokeFixture) -> None:
         self._fixture = fixture
-        self._decide_step = 0
 
     def _build_payload(self, stage: str, call_key: str, messages: list[Any]) -> dict[str, Any]:
         fx = self._fixture
@@ -674,6 +744,7 @@ class ScriptedSmokeGateway:
                 "subject_term": fx.subject_term,
                 "candidate_titles": [fx.subject_term],
                 "first_query": fx.first_query,
+                "parts": list(fx.parts or []),
                 "out_of_scope": False,
                 "out_of_scope_reason": "",
             }
@@ -705,11 +776,11 @@ class ScriptedSmokeGateway:
                 }
             return {
                 "sub_questions": [
-                    {"sq_id": "sq1", "text": fx.subject_term, "queries": [fx.first_query]}
+                    {"sq_id": f"sq{i}", "text": text, "queries": [fx.first_query]}
+                    for i, text in enumerate(fx.parts or [fx.subject_term], 1)
                 ]
             }
         if stage == "decide":
-            self._decide_step += 1
             msg_text = " ".join(str(getattr(m, "content", m)) for m in messages)
             m_bud = re.search(r"Budget left:\s*searches=(\d+),\s*fetches=(\d+)", msg_text)
             searches_left = int(m_bud.group(1)) if m_bud else 0
@@ -729,49 +800,29 @@ class ScriptedSmokeGateway:
             if searches_left == 3 and not cand_ids:
                 return {
                     "action": "search",
-                    "unit_id": "sq1",
                     "query": fx.first_query,
                     "page_ids": [],
-                    "k": 0,
                     "coverage": [{"sq_id": "sq1", "status": "missing"}],
-                    "note": "Initial search.",
                     "reason": "Need candidate articles.",
                 }
             if fetches_left == 3 and not has_outcomes and page_ids:
                 return {
                     "action": "fetch",
-                    "unit_id": "sq1",
                     "query": "",
                     "page_ids": page_ids,
-                    "k": 0,
                     "coverage": [{"sq_id": "sq1", "status": "missing"}],
-                    "note": "Fetch candidate articles.",
                     "reason": "Need article text.",
-                }
-            if has_outcomes and not has_evidence and self._decide_step <= 4:
-                return {
-                    "action": "retrieve",
-                    "unit_id": "sq1",
-                    "query": fx.first_query,
-                    "page_ids": [],
-                    "k": 6,
-                    "coverage": [{"sq_id": "sq1", "status": "partial"}],
-                    "note": "Retrieve passages.",
-                    "reason": "Collect evidence labels.",
                 }
             return {
                 "action": "finish",
-                "unit_id": "sq1",
                 "query": "",
                 "page_ids": [],
-                "k": 0,
                 "coverage": [
                     {
                         "sq_id": "sq1",
                         "status": "covered" if has_evidence else "missing",
                     }
                 ],
-                "note": "Ready to write.",
                 "reason": "Sufficient evidence collected or none available.",
             }
         if stage in {"write", "rewrite"}:

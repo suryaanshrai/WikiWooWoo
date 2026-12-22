@@ -52,7 +52,15 @@ The research is a LangGraph graph. Each step is saved, so a restart repeats at m
 5. *Check citations* in code (see below).
 6. If the draft says that something is missing, do one more round: search for the missing part, read another article, write again.
 
-**Detailed** splits the question into up to three parts. A model then decides step by step whether to search, read, retrieve or start writing. After the citation check, a second model reviews the draft and can send the run back once to look for more evidence.
+**Detailed** uses separate steps, each with its own prompt and model:
+
+1. *Planner*: splits the question into up to six short sub-questions, for a pasted text about one per claim. The user sees them.
+2. *Look up* (code, no model): finds passages for every sub-question in the stored articles. This runs again after each newly read article, and never otherwise.
+3. *Researcher*: reads the passages, rates each sub-question as covered or not, and chooses to search, read an article or finish. Then back to step 2.
+4. *Writer*, then the citation check in code.
+5. *Judge*: a second model reviews the draft and can send the run back once to look for more evidence.
+
+A long text is never used as one lookup. In fast mode, a question of more than 300 characters is split by the *Analyze* step, without an extra model call.
 
 If a question has several clear meanings ("Mercury"), the run asks the user and gives up its slot while it waits. Senders that cannot answer set `interactive: false` and get a short answer for the two most likely meanings.
 

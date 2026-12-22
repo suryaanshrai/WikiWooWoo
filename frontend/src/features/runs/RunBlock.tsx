@@ -5,8 +5,9 @@ import { isTerminal, type Answer, type Clarification, type Mode } from '../../li
 import { Icon, type IconName } from '../../app/Icon'
 import { toastError } from '../../app/Toasts'
 import { AnswerView } from './AnswerView'
-import { describeEvent } from './describeEvent'
+import { toSteps } from './describeEvent'
 import { useDraft } from './draftStore'
+import { Question, shorten } from './Question'
 import { useRun } from './useRun'
 
 const DONE_LABEL: Record<string, string> = {
@@ -123,10 +124,7 @@ export function RunBlock({ runId, showNotifyPrompt, scrollTo }: { runId: string;
   if (error && !detail) return <p role="alert" className="err">Couldn’t load this run.</p>
   if (!detail) return <div className="skeleton" aria-busy="true" />
   const terminal = isTerminal(detail.status)
-  const steps = events.flatMap((e) => {
-    const text = describeEvent(e)
-    return text === null ? [] : [{ ...e, text }]
-  })
+  const steps = toSteps(events)
   const visible = steps.filter((e) => showDetail || e.visibility === 'headline')
   const detailCount = steps.filter((e) => e.visibility === 'detail').length
   const headlines = steps.filter((e) => e.visibility === 'headline')
@@ -145,7 +143,11 @@ export function RunBlock({ runId, showNotifyPrompt, scrollTo }: { runId: string;
       {visible.map((e, i) => (
         <li key={e.seq} className={(e.visibility === 'detail' ? 'detail ' : '') + (!terminal && i === visible.length - 1 ? 'active' : '')}>
           <span className="node"><Icon name={stepIcon(e.type, e.text)} size={14} /></span>
-          {e.text}
+          {e.type === 'question.split' ? (
+            <>{e.text}<ul>{e.parts.map((part) => <li key={part}>{part}</li>)}</ul></>
+          ) : e.parts.length > 1 ? (
+            <details><summary>{e.text}</summary><ul>{e.parts.map((part) => <li key={part}>{part}</li>)}</ul></details>
+          ) : e.text}
         </li>
       ))}
     </ol>
@@ -156,8 +158,8 @@ export function RunBlock({ runId, showNotifyPrompt, scrollTo }: { runId: string;
     </button>
   )
   return (
-    <section ref={root} className="run" aria-label={`Run: ${detail.question}`} data-status={detail.status}>
-      <h2 className="question">{detail.question}</h2>
+    <section ref={root} className="run" aria-label={`Run: ${shorten(detail.question, 100)}`} data-status={detail.status}>
+      <Question text={detail.question} />
       {!terminal && (
         <p className="live" aria-live="polite">
           <span className="running-dot" aria-hidden="true" />
