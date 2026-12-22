@@ -6,18 +6,10 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from typer.testing import CliRunner
-
-from tests.integration.agent_helpers import (
-    GO,
-    WRITTEN,
+from evals.fakes import (
     FakeGateway,
     FakeWikimedia,
     ScriptedModel,
-    execution_context,
-    go_wiki,
-    load_detail,
-    load_events,
     make_agent_settings,
     make_analysis,
     make_answer,
@@ -26,6 +18,16 @@ from tests.integration.agent_helpers import (
     make_page,
     make_runner,
     make_verdict,
+)
+from typer.testing import CliRunner
+
+from tests.integration.agent_helpers import (
+    GO,
+    WRITTEN,
+    execution_context,
+    go_wiki,
+    load_detail,
+    load_events,
     run_question,
     submit_and_admit,
 )
@@ -466,9 +468,7 @@ async def test_cited_article_has_its_picture_also_when_it_was_stored_without_one
 ) -> None:
     picture = {"url": "https://upload.wikimedia.org/go.png", "width": 250, "height": 93}
     hit, _, article = GO
-    script = ScriptedModel(
-        analyze=make_analysis(), write=make_answer(WRITTEN[0])
-    )
+    script = ScriptedModel(analyze=make_analysis(), write=make_answer(WRITTEN[0]))
     for known, fetches in ((None, 1), (picture, 0)):
         wiki = FakeWikimedia(
             search_candidates=[replace(hit, picture=known)], articles={501: article}
