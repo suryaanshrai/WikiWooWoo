@@ -1098,49 +1098,24 @@
     }
    }
   },
-  "/v1/map/overview": {
+  "/v1/map/overviews": {
    "get": {
     "tags": [
      "map"
     ],
-    "summary": "Get Overview",
-    "operationId": "get_overview_v1_map_overview_get",
-    "parameters": [
-     {
-      "name": "chat_id",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "anyOf": [
-        {
-         "type": "string",
-         "format": "uuid"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Chat Id"
-      }
-     }
-    ],
+    "summary": "List Overviews",
+    "operationId": "list_overviews_v1_map_overviews_get",
     "responses": {
      "200": {
       "description": "Successful Response",
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/MapOverviewResponse"
-        }
-       }
-      }
-     },
-     "422": {
-      "description": "Validation Error",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
+         "items": {
+          "$ref": "#/components/schemas/MapOverviewResponse"
+         },
+         "type": "array",
+         "title": "Response List Overviews V1 Map Overviews Get"
         }
        }
       }
@@ -1152,27 +1127,18 @@
      "map"
     ],
     "summary": "Request Overview",
-    "description": "Ask for an overview. The worker writes it; read it with GET.",
-    "operationId": "request_overview_v1_map_overview_post",
-    "parameters": [
-     {
-      "name": "chat_id",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "anyOf": [
-        {
-         "type": "string",
-         "format": "uuid"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Chat Id"
+    "description": "Ask for an overview of these questions. The worker writes it; read it with GET.",
+    "operationId": "request_overview_v1_map_overviews_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/OverviewRequest"
+       }
       }
-     }
-    ],
+     },
+     "required": true
+    },
     "responses": {
      "202": {
       "description": "Successful Response",
@@ -1896,10 +1862,26 @@
    },
    "MapOverviewResponse": {
     "properties": {
+     "run_ids": {
+      "items": {
+       "type": "string",
+       "format": "uuid"
+      },
+      "type": "array",
+      "title": "Run Ids"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "summary",
+       "compare",
+       "timeline"
+      ],
+      "title": "Kind"
+     },
      "status": {
       "type": "string",
       "enum": [
-       "none",
        "queued",
        "writing",
        "ready",
@@ -1931,27 +1913,12 @@
         "type": "null"
        }
       ]
-     },
-     "covers_until": {
-      "anyOf": [
-       {
-        "type": "string",
-        "format": "date-time"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "title": "Covers Until"
-     },
-     "outdated": {
-      "type": "boolean",
-      "title": "Outdated",
-      "default": false
      }
     },
     "type": "object",
     "required": [
+     "run_ids",
+     "kind",
      "status"
     ],
     "title": "MapOverviewResponse",
@@ -1964,10 +1931,25 @@
       "format": "uuid",
       "title": "Run Id"
      },
+     "number": {
+      "type": "integer",
+      "title": "Number"
+     },
      "chat_id": {
       "type": "string",
       "format": "uuid",
       "title": "Chat Id"
+     },
+     "chat_title": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Chat Title"
      },
      "question": {
       "type": "string",
@@ -2019,7 +2001,9 @@
     "type": "object",
     "required": [
      "run_id",
+     "number",
      "chat_id",
+     "chat_title",
      "question",
      "status",
      "created_at",
@@ -2029,7 +2013,8 @@
      "claims",
      "gaps"
     ],
-    "title": "MapQuestion"
+    "title": "MapQuestion",
+    "description": "`number` counts from the oldest question on, so it never changes."
    },
    "MapRelation": {
     "properties": {
@@ -2060,7 +2045,7 @@
      "score"
     ],
     "title": "MapRelation",
-    "description": "Two questions that cite no common article, but passages with a similar content."
+    "description": "Two questions whose answers cite passages with a similar content."
    },
    "MapTopic": {
     "properties": {
@@ -2267,6 +2252,36 @@
      "next_questions"
     ],
     "title": "OverviewContent"
+   },
+   "OverviewRequest": {
+    "properties": {
+     "run_ids": {
+      "items": {
+       "type": "string",
+       "format": "uuid"
+      },
+      "type": "array",
+      "maxItems": 50,
+      "title": "Run Ids"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "summary",
+       "compare",
+       "timeline"
+      ],
+      "title": "Kind",
+      "default": "summary"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "run_ids"
+    ],
+    "title": "OverviewRequest",
+    "description": "The questions to sum up, by the ids of their runs."
    },
    "OverviewStatement": {
     "properties": {
@@ -2681,6 +2696,13 @@
       "type": "array",
       "title": "Topics"
      },
+     "similar": {
+      "items": {
+       "$ref": "#/components/schemas/MapRelation"
+      },
+      "type": "array",
+      "title": "Similar"
+     },
      "relations": {
       "items": {
        "$ref": "#/components/schemas/MapRelation"
@@ -2706,12 +2728,13 @@
      "questions",
      "articles",
      "topics",
+     "similar",
      "relations",
      "groups",
      "total_questions"
     ],
     "title": "ResearchMapResponse",
-    "description": "The newest answered questions; `total_questions` also counts those left out."
+    "description": "The newest answered questions; `total_questions` also counts those left out.\n\n`similar` has every pair above the limit, the closest first. `relations` has the few worth\ndrawing: without a common article and at most three per question."
    },
    "RunBudgetResponse": {
     "properties": {

@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { ResearchMap } from '../../lib/types'
 import { shorten } from '../runs/Question'
-import { questionNumber, type Question } from './graph'
+import type { Question } from './graph'
 import { percent, relatedTo } from './insights'
 import { openQuestion } from './MapDetails'
 
@@ -19,7 +19,7 @@ export function ListView({ map, children }: { map: ResearchMap; children: ReactN
         <ul>
           {map.questions.map((q) => (
             <li key={q.run_id}>
-              <h3>{questionNumber(map, q)}. {link(q)}</h3>
+              <h3>{q.number}. {link(q)}</h3>
               <p className="map-summary">{q.summary}</p>
               {q.claims.length > 0 && (
                 <ul className="map-claim-list" aria-label="Key claims">

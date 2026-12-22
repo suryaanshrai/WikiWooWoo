@@ -372,21 +372,21 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/map/overview": {
+    "/v1/map/overviews": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Get Overview */
-        get: operations["get_overview_v1_map_overview_get"];
+        /** List Overviews */
+        get: operations["list_overviews_v1_map_overviews_get"];
         put?: never;
         /**
          * Request Overview
-         * @description Ask for an overview. The worker writes it; read it with GET.
+         * @description Ask for an overview of these questions. The worker writes it; read it with GET.
          */
-        post: operations["request_overview_v1_map_overview_post"];
+        post: operations["request_overview_v1_map_overviews_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -713,34 +713,41 @@ export interface components {
          * @description `content` is the last text that succeeded, also while a new one is written.
          */
         MapOverviewResponse: {
+            /** Run Ids */
+            run_ids: string[];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "summary" | "compare" | "timeline";
             /**
              * Status
              * @enum {string}
              */
-            status: "none" | "queued" | "writing" | "ready" | "failed";
+            status: "queued" | "writing" | "ready" | "failed";
             /** Error */
             error?: ("spend_capped" | "failed") | null;
             content?: components["schemas"]["OverviewContent"] | null;
-            /** Covers Until */
-            covers_until?: string | null;
-            /**
-             * Outdated
-             * @default false
-             */
-            outdated: boolean;
         };
-        /** MapQuestion */
+        /**
+         * MapQuestion
+         * @description `number` counts from the oldest question on, so it never changes.
+         */
         MapQuestion: {
             /**
              * Run Id
              * Format: uuid
              */
             run_id: string;
+            /** Number */
+            number: number;
             /**
              * Chat Id
              * Format: uuid
              */
             chat_id: string;
+            /** Chat Title */
+            chat_title: string | null;
             /** Question */
             question: string;
             /** Status */
@@ -763,7 +770,7 @@ export interface components {
         };
         /**
          * MapRelation
-         * @description Two questions that cite no common article, but passages with a similar content.
+         * @description Two questions whose answers cite passages with a similar content.
          */
         MapRelation: {
             /** Run Ids */
@@ -846,6 +853,20 @@ export interface components {
             gaps: components["schemas"]["OverviewStatement"][];
             /** Next Questions */
             next_questions: components["schemas"]["OverviewStatement"][];
+        };
+        /**
+         * OverviewRequest
+         * @description The questions to sum up, by the ids of their runs.
+         */
+        OverviewRequest: {
+            /** Run Ids */
+            run_ids: string[];
+            /**
+             * Kind
+             * @default summary
+             * @enum {string}
+             */
+            kind: "summary" | "compare" | "timeline";
         };
         /** OverviewStatement */
         OverviewStatement: {
@@ -991,6 +1012,9 @@ export interface components {
         /**
          * ResearchMapResponse
          * @description The newest answered questions; `total_questions` also counts those left out.
+         *
+         *     `similar` has every pair above the limit, the closest first. `relations` has the few worth
+         *     drawing: without a common article and at most three per question.
          */
         ResearchMapResponse: {
             /** Chat Title */
@@ -1003,6 +1027,8 @@ export interface components {
             articles: components["schemas"]["MapArticle"][];
             /** Topics */
             topics: components["schemas"]["MapTopic"][];
+            /** Similar */
+            similar: components["schemas"]["MapRelation"][];
             /** Relations */
             relations: components["schemas"]["MapRelation"][];
             /** Groups */
@@ -2131,11 +2157,9 @@ export interface operations {
             };
         };
     };
-    get_overview_v1_map_overview_get: {
+    list_overviews_v1_map_overviews_get: {
         parameters: {
-            query?: {
-                chat_id?: string | null;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
@@ -2148,30 +2172,23 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MapOverviewResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["MapOverviewResponse"][];
                 };
             };
         };
     };
-    request_overview_v1_map_overview_post: {
+    request_overview_v1_map_overviews_post: {
         parameters: {
-            query?: {
-                chat_id?: string | null;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OverviewRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             202: {

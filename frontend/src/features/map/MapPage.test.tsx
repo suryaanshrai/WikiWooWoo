@@ -13,7 +13,9 @@ import { MapPage } from './MapPage'
 
 const question = (n: number, pageIds: number[]): ResearchMap['questions'][number] => ({
   run_id: `r${n}`,
+  number: n,
   chat_id: 'c1',
+  chat_title: 'My chat',
   question: `Question ${n}?`,
   status: 'completed',
   created_at: '2026-01-02T10:00:00Z',
@@ -32,12 +34,13 @@ const map: ResearchMap = {
     { page_id: 8, title: 'Orbit', url: 'https://en.wikipedia.org/wiki/Orbit' },
   ],
   topics: [{ id: 't1', label: 'Planets' }],
+  similar: [],
   relations: [],
   groups: [],
   total_questions: 2,
 }
 
-const overview: MapOverview = { status: 'none', outdated: false }
+const overview: MapOverview = { run_ids: ['r1', 'r2'], kind: 'summary', status: 'queued' }
 const written: MapOverview = {
   ...overview,
   status: 'ready',
@@ -45,8 +48,8 @@ const written: MapOverview = {
 }
 const related: ResearchMap = { ...map, topics: [], relations: [{ run_ids: ['r1', 'r2'], score: 0.82 }], groups: [{ label: 'Planets', run_ids: ['r1', 'r2'] }] }
 
-const open = (body: ResearchMap | null, path = '/chats/c1/map', saved = overview) => {
-  server.use(http.get('/v1/map/overview', () => HttpResponse.json(saved)))
+const open = (body: ResearchMap | null, path = '/chats/c1/map', saved: MapOverview[] = []) => {
+  server.use(http.get('/v1/map/overviews', () => HttpResponse.json(saved)))
   server.use(http.get('/v1/map', () => (body ? HttpResponse.json(body) : HttpResponse.json({ error: { code: 'not_found', message: 'x' } }, { status: 404 }))))
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -175,24 +178,82 @@ it('puts a question about an article into the prompt bar of the chat', async () 
 it('writes an overview on request and links it to its questions', async () => {
   const user = userEvent.setup()
   open(map)
-  server.use(http.post('/v1/map/overview', () => HttpResponse.json(written)))
-  await user.click(await screen.findByRole('button', { name: 'Write an overview' }))
+  server.use(http.post('/v1/map/overviews', () => HttpResponse.json(written)))
+  await user.click(await screen.findByRole('button', { name: 'Write it from 2 answers' }))
   expect(await screen.findByText('Mars is small.')).toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Question 1: Question 1?' }))
   expect(screen.getByText('Summary 1.')).toBeInTheDocument()
 })
 
 it.each<[string, MapOverview, string]>([
+  ['waiting', overview, 'Reading your answers and writing…'],
   ['being written', { ...overview, status: 'writing' }, 'Reading your answers and writing…'],
-  ['outdated', { ...written, outdated: true }, 'You have newer answers than this overview.'],
-  ['failed', { ...overview, status: 'failed', error: 'failed' }, 'The overview could not be written.'],
+    ['failed', { ...overview, status: 'failed', error: 'failed' }, 'The overview could not be written.'],
   ['stopped by the budget', { ...overview, status: 'failed', error: 'spend_capped' }, 'The daily budget of this site is used up. It starts again at 00:00 UTC.'],
 ])('says when the overview is %s', async (_, saved, text) => {
-  open(map, '/map', saved)
+  open(map, '/map', [saved])
   expect(await screen.findByText(text)).toBeInTheDocument()
 })
 
 it('asks for more research before an overview', async () => {
   open({ ...map, questions: [question(1, [7])], total_questions: 1 })
   expect(await screen.findByText('It needs at least two answered questions.')).toBeInTheDocument()
+})
+
+it('offers to renew an overview that lacks a newer answer', async () => {
+  open({ ...map, questions: [question(3, [7]), ...map.questions], total_questions: 3 }, '/map', [written])
+  expect(await screen.findByText('One answer is not in this overview yet.')).toBeInTheDocument()
+  expect(screen.getByText('Mars is small.')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Write it again' })).toBeInTheDocument()
+})
+
+const inChat = (n: number, chat: string, days = 0): ResearchMap['questions'][number] => ({
+  ...question(n, [n]),
+  chat_id: chat,
+  chat_title: `Chat ${chat}`,
+  created_at: new Date(Date.now() - days * 86_400_000).toISOString(),
+})
+const manyChats: ResearchMap = {
+  ...map,
+  chat_title: null,
+  questions: [inChat(4, 'c'), inChat(3, 'b'), inChat(2, 'a', 10), inChat(1, 'a', 10)],
+  articles: [1, 2, 3, 4].map((id) => ({ page_id: id, title: `Article ${id}`, url: '' })),
+  similar: [{ run_ids: ['r1', 'r2'], score: 0.9 }, { run_ids: ['r2', 'r3'], score: 0.72 }],
+  groups: [{ label: 'Pianos', run_ids: ['r1', 'r2', 'r3'] }],
+  total_questions: 4,
+}
+
+it('covers only the chosen chats and suggests the similar ones', async () => {
+  const user = userEvent.setup()
+  const asked: unknown[] = []
+  open(manyChats, '/map')
+  server.use(http.post('/v1/map/overviews', async ({ request }) => {
+    asked.push(await request.json())
+    return HttpResponse.json({ ...overview, run_ids: ['r1', 'r2', 'r3'] })
+  }))
+  await user.click(await screen.findByRole('checkbox', { name: 'Chat a (2)', hidden: true }))
+  expect(screen.queryByRole('button', { name: 'article: Article 3' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'question: Question 1?' })).toBeInTheDocument()
+
+  // Chat b is 72% similar to a question of chat a, chat c is not.
+  const suggestions = screen.getByRole('region', { name: 'Add a similar chat' })
+  expect(within(suggestions).getAllByRole('button')).toHaveLength(1)
+  await user.click(within(suggestions).getByRole('button', { name: /Chat b.*72% similar/ }))
+  expect(screen.getByRole('button', { name: 'article: Article 3' })).toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', { name: 'Compare' }))
+  await user.click(await screen.findByRole('button', { name: 'Write it from 3 answers' }))
+  expect(asked).toEqual([{ run_ids: ['r3', 'r2', 'r1'], kind: 'compare' }])
+
+  await user.click(screen.getByRole('button', { name: 'Clear filter' }))
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Answered', hidden: true }), 'In the last 7 days')
+  expect(screen.getAllByRole('button', { name: /^question: / })).toHaveLength(2)
+})
+
+it('recommends one subject and shows its overview', async () => {
+  const user = userEvent.setup()
+  open({ ...manyChats, groups: [{ label: 'Pianos', run_ids: ['r1', 'r2'] }] }, '/map', [written])
+  expect(await screen.findByText(/An overview of one subject above says more/)).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: /^Pianos.*2 questions, up to 90% similar/ }))
+  expect(within(screen.getByRole('region', { name: 'Details' })).getByText('Mars is small.')).toBeInTheDocument()
 })

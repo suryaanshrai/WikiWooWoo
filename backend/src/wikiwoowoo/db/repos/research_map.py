@@ -19,24 +19,34 @@ MAX_RELATIONS_PER_QUESTION = 3
 
 
 async def get_research_map(
-    conn: AsyncConnection[Any], ctx: UserContext, chat_id: uuid.UUID | None = None
+    conn: AsyncConnection[Any],
+    ctx: UserContext,
+    chat_id: uuid.UUID | None = None,
+    only: list[uuid.UUID] | None = None,
 ) -> dict[str, Any]:
-    """Return the newest answered questions of one chat, or of all chats, with what they cite."""
+    """Return the newest answered questions with what they cite.
+
+    Without a chat they come from all chats; ``only`` limits them to these run ids.
+    """
     ctx.require_scope("runs:read")
     chat = await chats_repo.get_chat_summary(conn, ctx, chat_id) if chat_id else None
 
     cur = await conn.execute(
         """
-        SELECT r.id AS run_id, r.chat_id, r.question, r.status, r.created_at, a.summary, a.gaps,
-               count(*) OVER ()::int AS total
+        SELECT r.id AS run_id, r.chat_id, c.title AS chat_title, r.question, r.status,
+               r.created_at, a.summary, a.gaps,
+               count(*) OVER ()::int AS total,
+               row_number() OVER (ORDER BY r.created_at, r.id)::int AS number
         FROM runs r
         JOIN answers a ON a.run_id = r.id
+        JOIN chats c ON c.id = r.chat_id
         WHERE r.user_id = %(user_id)s
           AND (%(chat_id)s::uuid IS NULL OR r.chat_id = %(chat_id)s)
+          AND (%(only)s::uuid[] IS NULL OR r.id = ANY(%(only)s))
         ORDER BY r.created_at DESC, r.id DESC
         LIMIT %(limit)s
         """,
-        {"user_id": ctx.user_id, "chat_id": chat_id, "limit": MAX_QUESTIONS},
+        {"user_id": ctx.user_id, "chat_id": chat_id, "only": only, "limit": MAX_QUESTIONS},
     )
     questions = {
         row["run_id"]: {
@@ -107,6 +117,11 @@ async def get_research_map(
         "questions": list(questions.values()),
         "articles": list(articles.values()),
         "topics": list(topics.values()),
+        "similar": [
+            {"run_ids": pair, "score": score}
+            for pair, score in scores.items()
+            if score >= RELATED_FROM
+        ],
         "relations": _strongest_relations(scores, questions),
         "groups": [
             {"label": _group_label(group, questions, articles, topics), "run_ids": group}
@@ -179,9 +194,12 @@ def _group_label(
     articles: dict[int, dict[str, Any]],
     topics: dict[uuid.UUID, dict[str, Any]],
 ) -> str:
-    """Name a group after its most common topic, or its most cited article if no topic repeats."""
+    """Name a group after the topic or the article that most of its questions share."""
     topic_counts = Counter(t for run_id in group for t in questions[run_id]["topic_ids"])
-    if topic_counts and topic_counts.most_common(1)[0][1] > 1:
-        return str(topics[topic_counts.most_common(1)[0][0]]["label"])
     page_counts = Counter(p for run_id in group for p in questions[run_id]["page_ids"])
-    return str(articles[page_counts.most_common(1)[0][0]]["title"])
+    page_id, cited_by = page_counts.most_common(1)[0]
+    if topic_counts:
+        topic_id, used_by = topic_counts.most_common(1)[0]
+        if used_by > 1 and used_by >= cited_by:
+            return str(topics[topic_id]["label"])
+    return str(articles[page_id]["title"])

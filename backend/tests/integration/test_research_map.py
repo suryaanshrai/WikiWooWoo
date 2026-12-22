@@ -168,7 +168,10 @@ async def test_map_keeps_the_newest_questions_and_reports_the_total(
 
     body = (await env.client.get("/v1/map", headers=headers)).json()
     assert body["total_questions"] == 3
-    assert [q["run_id"] for q in body["questions"]] == [run_ids[2], run_ids[1]]
+    assert [(q["run_id"], q["number"]) for q in body["questions"]] == [
+        (run_ids[2], 3),
+        (run_ids[1], 2),
+    ]
     assert [a["title"] for a in body["articles"]] == ["Page_2", "Page_3"]
 
 
@@ -229,7 +232,7 @@ async def test_map_relates_and_groups_answers_with_similar_content(env: Env) -> 
     await env.execute("DELETE FROM articles")  # The relations must outlive the articles.
 
     body = (await env.client.get("/v1/map", headers=headers)).json()
-    assert body["relations"] == [{"run_ids": runs[:2], "score": 0.8}]
+    assert body["relations"] == body["similar"] == [{"run_ids": runs[:2], "score": 0.8}]
     assert body["groups"] == [{"label": "Planets", "run_ids": runs[:2]}]
 
 
@@ -240,3 +243,21 @@ async def test_a_common_article_is_no_extra_relation(env: Env) -> None:
     assert research_map._strongest_relations(scores, questions) == [
         {"run_ids": (second, third), "score": 0.7}
     ]
+
+
+async def test_a_group_is_named_after_what_most_of_its_questions_share(env: Env) -> None:
+    first, second, third = (new_uuid7() for _ in range(3))
+    inventor, piano = new_uuid7(), new_uuid7()
+    questions = {
+        first: {"topic_ids": [inventor], "page_ids": [1]},
+        second: {"topic_ids": [inventor, piano], "page_ids": [1]},
+        third: {"topic_ids": [piano], "page_ids": [2, 1]},
+    }
+    topics = {inventor: {"label": "Cristofori"}, piano: {"label": "Pianos"}}
+    articles = {1: {"title": "Piano"}, 2: {"title": "Guitar"}}
+
+    def label(*group: uuid.UUID) -> str:
+        return research_map._group_label(list(group), questions, articles, topics)
+
+    assert label(first, second, third) == "Piano"
+    assert label(first, second) == "Cristofori"

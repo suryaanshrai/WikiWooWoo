@@ -26,6 +26,6 @@ The choices that shape the code, and why. The longer design history is in git (b
 | Wikipedia access | The official API with plain HTTP, no wrapper library | Search results, page ids and revisions come in one call; fewer dependencies |
 | Models | Set by the operator in `config/model-presets.yaml`, with fallbacks | Users should pick speed or depth, not model names |
 | Research map | Built with SQL from saved answers and saved vectors, newest 50 questions, no model call | It opens at once, costs nothing and shows only what an answer already proved |
-| Map overview | Written by a model only when the user presses the button, then saved | Opening the map stays free, and one text serves until there are newer answers |
+| Map overview | Written by a model only when the user presses the button, for the questions they chose, then saved | Opening the map stays free, and an overview of one subject says more than one of everything |
 | Email verification | On | Otherwise anyone could sign up with a stranger's address and send them mail |
 | Eval judges | Claude Code subagents, not a paid API | Only the app itself costs money during an eval run |

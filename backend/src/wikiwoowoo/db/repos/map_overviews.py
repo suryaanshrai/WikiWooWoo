@@ -1,4 +1,4 @@
-"""The written overview of a research map: one per chat and one for all chats of a user."""
+"""The written overviews of a research map: one per set of questions and kind."""
 
 from __future__ import annotations
 
@@ -9,67 +9,80 @@ from typing import Any, Literal
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
-from wikiwoowoo.core.errors import ConflictError
+from wikiwoowoo.core.errors import ConflictError, NotFoundError
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.context import UserContext
-from wikiwoowoo.db.repos import chats as chats_repo
 from wikiwoowoo.db.repos.llm_costs import reserve_daily_spend, settle_daily_spend
 
 MIN_QUESTIONS = 2
 # Longer than a model call can take, so whoever was writing is gone.
 INTERRUPTED_AFTER_SECONDS = 600
 
-_ANSWERS_SQL = """
-    FROM answers a
-    JOIN runs r ON r.id = a.run_id
-    WHERE r.user_id = %(user_id)s
-      AND (%(chat_id)s::uuid IS NULL OR r.chat_id = %(chat_id)s)
-"""
+Kind = Literal["summary", "compare", "timeline"]
+_COLUMNS = "run_ids, kind, status, error, content"
+
+
+async def list_overviews(conn: AsyncConnection[Any], ctx: UserContext) -> list[dict[str, Any]]:
+    """The user's overviews, the latest request first."""
+    ctx.require_scope("runs:read")
+    cur = await conn.execute(
+        f"SELECT {_COLUMNS} FROM map_overviews WHERE user_id = %s "  # noqa: S608
+        "ORDER BY requested_at DESC LIMIT 100",
+        (ctx.user_id,),
+    )
+    return await cur.fetchall()
 
 
 async def get_overview(
-    conn: AsyncConnection[Any], ctx: UserContext, chat_id: uuid.UUID | None
-) -> dict[str, Any]:
+    conn: AsyncConnection[Any], ctx: UserContext, run_ids: list[uuid.UUID], kind: Kind
+) -> dict[str, Any] | None:
     ctx.require_scope("runs:read")
-    if chat_id:
-        await chats_repo.get_chat_summary(conn, ctx, chat_id)
     cur = await conn.execute(
-        f"""
-        SELECT status, error, content, covers_until,
-               EXISTS (SELECT 1 {_ANSWERS_SQL} AND a.created_at > covers_until) AS outdated
-        FROM map_overviews
-        WHERE user_id = %(user_id)s AND chat_id IS NOT DISTINCT FROM %(chat_id)s
-        """,  # noqa: S608
-        {"user_id": ctx.user_id, "chat_id": chat_id},
+        f"SELECT {_COLUMNS} FROM map_overviews "  # noqa: S608
+        "WHERE user_id = %s AND kind = %s AND run_ids = %s",
+        (ctx.user_id, kind, _as_key(run_ids)),
     )
-    return await cur.fetchone() or {"status": "none"}
+    return await cur.fetchone()
 
 
 async def request_overview(
-    conn: AsyncConnection[Any], ctx: UserContext, chat_id: uuid.UUID | None
+    conn: AsyncConnection[Any], ctx: UserContext, run_ids: list[uuid.UUID], kind: Kind
 ) -> None:
     """Ask the worker for a new overview; the old text stays until the new one is ready."""
     ctx.require_scope("runs:write")
-    params = {"id": new_uuid7(), "user_id": ctx.user_id, "chat_id": chat_id}
-    cur = await conn.execute(f"SELECT count(*) AS total {_ANSWERS_SQL}", params)  # noqa: S608
-    row = await cur.fetchone()
-    assert row is not None
-    if row["total"] < MIN_QUESTIONS:
+    key = _as_key(run_ids)
+    if len(key) < MIN_QUESTIONS:
         raise ConflictError(
             f"An overview needs at least {MIN_QUESTIONS} answered questions.",
             code="too_little_research",
         )
+    cur = await conn.execute(
+        """
+        SELECT count(*) AS total FROM answers a JOIN runs r ON r.id = a.run_id
+        WHERE r.user_id = %s AND r.id = ANY(%s)
+        """,
+        (ctx.user_id, key),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    if row["total"] < len(key):
+        raise NotFoundError("One of these questions has no answer.")
     # A second click finds the first request still open and changes nothing.
     await conn.execute(
         """
-        INSERT INTO map_overviews (id, user_id, chat_id, status)
-        VALUES (%(id)s, %(user_id)s, %(chat_id)s, 'queued')
-        ON CONFLICT (user_id, chat_id) DO UPDATE
+        INSERT INTO map_overviews (id, user_id, kind, run_ids, status)
+        VALUES (%s, %s, %s, %s, 'queued')
+        ON CONFLICT (user_id, kind, run_ids) DO UPDATE
             SET status = 'queued', error = NULL, requested_at = now()
             WHERE map_overviews.status IN ('ready', 'failed')
         """,
-        params,
+        (new_uuid7(), ctx.user_id, kind, key),
     )
+
+
+def _as_key(run_ids: list[uuid.UUID]) -> list[uuid.UUID]:
+    """The same questions are the same overview, in whatever order they come."""
+    return sorted(set(run_ids))
 
 
 async def start_next(
@@ -87,7 +100,7 @@ async def start_next(
             LIMIT 1
             FOR UPDATE SKIP LOCKED
         ) AND status = 'queued'
-        RETURNING id, user_id, chat_id, started_at, reserved_usd
+        RETURNING id, user_id, run_ids, kind, started_at, reserved_usd
         """,
         (reserved_usd,),
     )
@@ -121,7 +134,6 @@ async def finish(
         SET status = %(status)s,
             error = CASE WHEN %(status)s = 'failed' THEN 'failed' END,
             content = COALESCE(%(content)s, content),
-            covers_until = CASE WHEN %(status)s = 'ready' THEN started_at ELSE covers_until END,
             cost_usd = cost_usd + %(cost_usd)s,
             model = COALESCE(%(model)s, model)
         WHERE id = %(id)s AND status = 'writing' AND started_at = %(started_at)s

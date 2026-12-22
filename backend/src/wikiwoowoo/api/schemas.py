@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from wikiwoowoo.db.repos.map_overviews import Kind as OverviewKind
+from wikiwoowoo.db.repos.research_map import MAX_QUESTIONS
 from wikiwoowoo.db.repos.users import merge_user_settings
 
 
@@ -191,8 +193,12 @@ class MapClaim(BaseModel):
 
 
 class MapQuestion(BaseModel):
+    """`number` counts from the oldest question on, so it never changes."""
+
     run_id: uuid.UUID
+    number: int
     chat_id: uuid.UUID
+    chat_title: str | None
     question: str
     status: str
     created_at: datetime
@@ -215,7 +221,7 @@ class MapTopic(BaseModel):
 
 
 class MapRelation(BaseModel):
-    """Two questions that cite no common article, but passages with a similar content."""
+    """Two questions whose answers cite passages with a similar content."""
 
     run_ids: tuple[uuid.UUID, uuid.UUID]
     score: float
@@ -227,16 +233,28 @@ class MapGroup(BaseModel):
 
 
 class ResearchMapResponse(BaseModel):
-    """The newest answered questions; `total_questions` also counts those left out."""
+    """The newest answered questions; `total_questions` also counts those left out.
+
+    `similar` has every pair above the limit, the closest first. `relations` has the few worth
+    drawing: without a common article and at most three per question.
+    """
 
     chat_title: str | None = None
     chat_archived: bool
     questions: list[MapQuestion]
     articles: list[MapArticle]
     topics: list[MapTopic]
+    similar: list[MapRelation]
     relations: list[MapRelation]
     groups: list[MapGroup]
     total_questions: int
+
+
+class OverviewRequest(StrictRequest):
+    """The questions to sum up, by the ids of their runs."""
+
+    run_ids: list[uuid.UUID] = Field(max_length=MAX_QUESTIONS)
+    kind: OverviewKind = "summary"
 
 
 class OverviewStatement(BaseModel):
@@ -254,11 +272,11 @@ class OverviewContent(BaseModel):
 class MapOverviewResponse(BaseModel):
     """`content` is the last text that succeeded, also while a new one is written."""
 
-    status: Literal["none", "queued", "writing", "ready", "failed"]
+    run_ids: list[uuid.UUID]
+    kind: OverviewKind
+    status: Literal["queued", "writing", "ready", "failed"]
     error: Literal["spend_capped", "failed"] | None = None
     content: OverviewContent | None = None
-    covers_until: datetime | None = None
-    outdated: bool = False
 
 
 class HealthResponse(BaseModel):

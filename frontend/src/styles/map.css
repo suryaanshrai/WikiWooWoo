@@ -4,6 +4,20 @@
 .map-head > div:first-child { flex: 1; min-width: 0; }
 .map-head p { margin-top: 6px; }
 .map-head > a { min-height: 38px; align-content: center; }
+.map-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 8px; }
+.map-filters > .btn:first-child { max-width: 100%; }
+.map-filters > .btn:first-child span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.caret { flex: none; width: 8px; height: 8px; margin: -4px 0 0 2px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; rotate: 45deg; }
+.map-filter:popover-open { display: grid; gap: 16px; }
+/* Browsers without anchors show the box in the middle of the page. */
+.map-filter { width: min(400px, calc(100vw - 32px)); max-height: min(480px, calc(100dvh - 180px)); padding: 16px; overflow: auto; border: 1px solid var(--hairline); border-radius: var(--r-paper); background: var(--raised); color: var(--fg); box-shadow: var(--shadow); }
+@supports (position-area: bottom) {
+  .map-filter { position-area: bottom span-right; margin: 6px 0; }
+}
+.map-filter fieldset { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; }
+.map-filter legend { padding: 0 0 6px; font-weight: 500; }
+.map-filter .check { align-items: flex-start; padding: 4px 0; }
+.map-filter .check input { flex: none; margin-top: 2px; }
 .map-note { color: var(--muted); }
 .map-page > .page-error, .map-page > .pending { max-width: var(--measure); padding-top: 24px; }
 

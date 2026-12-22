@@ -87,13 +87,16 @@ class OverviewWriter:
 
     async def _write(self, job: dict[str, Any]) -> tuple[dict[str, Any] | None, Decimal, str]:
         async with self._pool.connection() as conn:
-            research = await get_research_map(conn, UserContext(job["user_id"]), job["chat_id"])
+            research = await get_research_map(
+                conn, UserContext(job["user_id"]), only=job["run_ids"]
+            )
         # The oldest question is Q1.
         questions = {f"Q{n}": q for n, q in enumerate(reversed(research["questions"]), 1)}
+        subjects = {run_id: g["label"] for g in research["groups"] for run_id in g["run_ids"]}
         result = await self._gateway.invoke_structured(
             stage="overview",
             schema=OverviewOutput,
-            messages=build_overview_messages(questions),
+            messages=build_overview_messages(questions, subjects, job["kind"]),
             mode="fast",
         )
         run_ids = {label: q["run_id"] for label, q in questions.items()}

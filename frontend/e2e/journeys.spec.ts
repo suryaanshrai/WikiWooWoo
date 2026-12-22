@@ -182,7 +182,7 @@ test('research map: open it from the prompt bar, explore the graph, read an over
 
   // The overview is written on request; its numbers lead to the questions.
   await details.getByRole('button', { name: 'Close details' }).click()
-  await details.getByRole('button', { name: 'Write an overview' }).click()
+  await details.getByRole('button', { name: 'Write it from 2 answers' }).click()
   await expect(details.getByText('Reading your answers and writing…')).toBeVisible()
   await expect(details.getByText('Turing laid the ground for computer science.')).toBeVisible({ timeout: 15_000 })
   await axe(page)
@@ -198,7 +198,12 @@ test('research map: open it from the prompt bar, explore the graph, read an over
   await axe(page)
 
   await page.getByRole('link', { name: 'Research map' }).click()
-  await expect(page.getByText('All your chats')).toBeVisible()
+  await page.getByRole('button', { name: 'All your chats' }).click()
+  await page.getByRole('checkbox', { name: 'Who was Alan Turing? (2)' }).check()
+  await axe(page)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog', { name: 'Filter the map' })).toBeHidden()
+  await expect(page).toHaveURL(/chats=/)
   await page.getByRole('button', { name: 'question: Who was' }).click()
   await details.getByRole('link', { name: 'Open answer' }).click()
   await expect(page).toHaveURL(/\/chats\/.+\?run=/)

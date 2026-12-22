@@ -3,8 +3,9 @@ import { Link } from 'react-router'
 import { Icon } from '../../app/Icon'
 import type { ResearchMap } from '../../lib/types'
 import { shorten } from '../runs/Question'
-import { articleId, groupId, questionId, questionNumber, topicId, type Question } from './graph'
+import { articleId, groupId, questionId, topicId, type Question } from './graph'
 import { insightNodes, insights, linkedIds, percent, relatedTo } from './insights'
+import { Overview } from './Overview'
 
 export const openQuestion = (q: Question) => `/chats/${q.chat_id}?run=${q.run_id}`
 
@@ -25,6 +26,7 @@ export const pointAt = ({ onSelect, onHover }: MapActions, id: string) => ({
 interface Props extends MapActions {
   map: ResearchMap
   selected: string | null
+  /** What the panel shows about the whole map. */
   overview: ReactNode
 }
 
@@ -37,6 +39,30 @@ export function Insights({ map, ...actions }: { map: ResearchMap } & MapActions)
         {insights(map).map((n) => (
           <li key={n.id}><button type="button" {...pointAt(actions, n.id)}><b>{n.value}</b>{' '}<span>{n.label}</span></button></li>
         ))}
+      </ul>
+    </section>
+  )
+}
+
+/** The groups of questions on one subject; each one can have an overview of its own. */
+export function Subjects({ map, ...actions }: { map: ResearchMap } & MapActions) {
+  if (!map.groups.length) return null
+  // The pairs come sorted, the closest first.
+  const closest = (runIds: string[]) => map.similar.find((s) => s.run_ids.every((id) => runIds.includes(id)))
+  return (
+    <section aria-labelledby="map-subjects">
+      <h2 id="map-subjects">Subjects</h2>
+      <ul>
+        {map.groups.map((g) => {
+          const pair = closest(g.run_ids)
+          return (
+            <li key={groupId(g)}>
+              <button type="button" className="map-jump" data-kind="group" {...pointAt(actions, groupId(g))}>
+                <span><u>{g.label}</u><small>{g.run_ids.length} questions{pair && `, up to ${percent(pair.score)} similar`}</small></span>
+              </button>
+            </li>
+          )
+        })}
       </ul>
     </section>
   )
@@ -60,7 +86,7 @@ export function MapDetails({ map, selected, overview, ...actions }: Props) {
       </button>
     </li>
   )
-  const questionItem = (q: Question, note?: string) => jump(questionId(q.run_id), 'question', q.question, note, questionNumber(map, q))
+  const questionItem = (q: Question, note?: string) => jump(questionId(q.run_id), 'question', q.question, note, q.number)
   const articleItem = (a: ResearchMap['articles'][number]) => {
     const uses = map.questions.filter((q) => q.page_ids.includes(a.page_id)).length
     return jump(articleId(a.page_id), 'article', a.title, uses > 1 ? `Cited by ${uses} questions` : undefined)
@@ -75,7 +101,7 @@ export function MapDetails({ map, selected, overview, ...actions }: Props) {
     content = (
       <>
         <p className="muted">
-          Question {questionNumber(map, question)}, {question.status === 'completed_with_gaps' ? 'answered with gaps' : 'answered'} on {new Date(question.created_at).toLocaleDateString()}
+          Question {question.number}, {question.status === 'completed_with_gaps' ? 'answered with gaps' : 'answered'} on {new Date(question.created_at).toLocaleDateString()}
         </p>
         <h2>{shorten(question.question, 200)}</h2>
         <p className="map-summary">{question.summary}</p>
@@ -111,6 +137,7 @@ export function MapDetails({ map, selected, overview, ...actions }: Props) {
         <p className="muted">{topic ? 'Topic' : 'Group of questions with a similar content'}</p>
         <h2>{label}</h2>
         {ask(label)}
+        {group && <Overview key={selected} map={map} questions={questionsOf(selected!)} {...actions} />}
         {list('Questions', questionsOf(selected!).map((q) => questionItem(q)))}
       </>
     )
@@ -127,9 +154,7 @@ export function MapDetails({ map, selected, overview, ...actions }: Props) {
   } else {
     content = (
       <>
-        <Insights map={map} {...actions} />
         {overview}
-        {list('Groups', map.groups.map((g) => jump(groupId(g), 'group', g.label, `${g.run_ids.length} questions`)))}
         <ul className="map-legend" aria-label="Legend">
           <li data-kind="question"><i className="shape">1</i>Question, numbered from the oldest</li>
           <li data-kind="article"><i className="shape" />Wikipedia article; the larger, the more questions cite it</li>

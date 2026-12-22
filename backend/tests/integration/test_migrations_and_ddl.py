@@ -18,7 +18,7 @@ from wikiwoowoo.db.migrate import run_migrations
 from wikiwoowoo.db.pools import DatabasePools, create_app_pool, create_checkpointer_pool
 
 VERSIONS_DIR = Path(__file__).resolve().parents[2] / "migrations" / "versions"
-HEAD_REVISION = "0006_remove_optional_services"
+HEAD_REVISION = "0007_overview_questions"
 EXPECTED_V1_TABLES: frozenset[str] = frozenset(
     {
         "users",

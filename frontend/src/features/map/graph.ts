@@ -34,9 +34,6 @@ export const articleId = (pageId: number) => `a-${pageId}`
 export const topicId = (id: string) => `t-${id}`
 export const groupId = (group: ResearchMap['groups'][number]) => `g-${group.run_ids[0]}`
 
-/** Questions are numbered from the oldest on, so a number never changes. */
-export const questionNumber = (map: ResearchMap, q: Question) => map.total_questions - map.questions.indexOf(q)
-
 /** Room for the marker and its label; also the width of the node on the page. */
 export const SIZE: Record<NodeKind, { width: number; height: number }> = {
   question: { width: 236, height: 84 },
@@ -81,7 +78,7 @@ export function buildGraph(map: ResearchMap): MapGraph {
     .map((t) => node(topicId(t.id), 'topic', t.label, map.questions.filter((q) => q.topic_ids.includes(t.id)).length))
     .filter((t) => t.count > 1 && !groupLabels.includes(t.label))
   const nodes = [
-    ...map.questions.map((q) => node(questionId(q.run_id), 'question', q.question, questionNumber(map, q))),
+    ...map.questions.map((q) => node(questionId(q.run_id), 'question', q.question, q.number)),
     ...map.articles.map((a) => node(articleId(a.page_id), 'article', a.title, map.questions.filter((q) => q.page_ids.includes(a.page_id)).length)),
     ...topics,
     ...map.groups.map((g) => node(groupId(g), 'group', g.label, g.run_ids.length)),
