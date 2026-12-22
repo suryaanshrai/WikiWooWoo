@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { get, ApiError } from '../../lib/api/client'
 import type { ChatDetail } from '../../lib/types'
 import { RunBlock } from '../runs/RunBlock'
+import { HomeFact } from '../facts/HomeFact'
 import { Composer } from './Composer'
 import { Threads } from './Threads'
 
@@ -11,6 +12,7 @@ export function NewChat() {
     <div className="home">
       <h1>What do you want to research?</h1>
       <Composer />
+      <HomeFact />
       <Threads />
     </div>
   )
