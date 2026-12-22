@@ -48,6 +48,7 @@ from wikiwoowoo.llm.presets import (
     compute_answer_reserve_usd,
     parse_model_spec,
     provider_api_key,
+    stage_worst_case_usd,
 )
 from wikiwoowoo.llm.pricing import PricingConfig, estimate_input_tokens
 from wikiwoowoo.llm.responses import (
@@ -135,6 +136,11 @@ class ModelGateway:
             "openai": asyncio.Semaphore(max_concurrency_openai),
             "google_genai": asyncio.Semaphore(max_concurrency_google),
         }
+
+    def worst_case_usd(self, *, stage: str, mode: str) -> Decimal:
+        """The most one call of a stage can cost."""
+        _, preset = self._presets.get_active_preset(mode)
+        return stage_worst_case_usd(preset.stages[stage], self._pricing)
 
     async def invoke_structured[T: BaseModel](
         self,

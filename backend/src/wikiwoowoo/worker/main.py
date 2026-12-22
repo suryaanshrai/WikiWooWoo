@@ -19,6 +19,7 @@ from wikiwoowoo.db.pools import (
 )
 from wikiwoowoo.worker.emails import EmailDispatcher
 from wikiwoowoo.worker.leader import MaintenanceLeader
+from wikiwoowoo.worker.overviews import OverviewWriter
 from wikiwoowoo.worker.runner import RunExecutor, RunWorker
 
 logger = structlog.get_logger(__name__)
@@ -50,14 +51,21 @@ async def run_worker_service(
     await pools.open()
 
     wikimedia_client = None
+    overviews: OverviewWriter | None = None
     active_executor: RunExecutor | None = executor
     if active_executor is None:
         assert pools.cp_pool is not None
-        active_executor, wikimedia_client = build_default_agent_runner(
+        runner, wikimedia_client = build_default_agent_runner(
             app_pool=pools.app_pool,
             cp_pool=pools.cp_pool,
             db_url=db_url,
             settings=settings,
+        )
+        active_executor = runner
+        overviews = OverviewWriter(
+            pool=pools.app_pool,
+            gateway=runner.gateway,
+            global_daily_cap_usd=settings.GLOBAL_DAILY_SPEND_CAP_USD,
         )
 
     worker = RunWorker(
@@ -79,6 +87,8 @@ async def run_worker_service(
     worker.start()
     emails.start()
     leader.start()
+    if overviews is not None:
+        overviews.start()
     logger.info("worker_started", worker_id=worker.worker_id)
 
     try:
@@ -86,8 +96,12 @@ async def run_worker_service(
     finally:
         logger.info("worker_draining", worker_id=worker.worker_id)
         await leader.stop()
-        # Together, not one after the other: both may take 30 s and we are killed after 60 s.
-        _, requeued = await asyncio.gather(emails.stop(), worker.drain(timeout_seconds=30.0))
+        # Together, not one after the other: each may take 30 s and we are killed after 60 s.
+        requeued, *_ = await asyncio.gather(
+            worker.drain(timeout_seconds=30.0),
+            emails.stop(),
+            *([overviews.stop()] if overviews is not None else []),
+        )
         if wikimedia_client is not None:
             await wikimedia_client.aclose()
         logger.info("worker_stopped", worker_id=worker.worker_id, requeued=requeued)

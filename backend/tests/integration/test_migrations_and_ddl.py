@@ -18,7 +18,7 @@ from wikiwoowoo.db.migrate import run_migrations
 from wikiwoowoo.db.pools import DatabasePools, create_app_pool, create_checkpointer_pool
 
 VERSIONS_DIR = Path(__file__).resolve().parents[2] / "migrations" / "versions"
-HEAD_REVISION = "0004_fast_by_default"
+HEAD_REVISION = "0005_research_map"
 EXPECTED_V1_TABLES: frozenset[str] = frozenset(
     {
         "users",
@@ -54,6 +54,7 @@ EXPECTED_V1_TABLES: frozenset[str] = frozenset(
         "invites",
         "operator_audit",
         "worker_heartbeats",
+        "map_overviews",
         "checkpoint_migrations",
         "checkpoints",
         "checkpoint_blobs",

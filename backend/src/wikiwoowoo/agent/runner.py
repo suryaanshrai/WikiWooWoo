@@ -131,6 +131,10 @@ class AgentRunner:
         self._fast_graph = build_fast_graph(deps, checkpointer=checkpointer)
         self._detailed_graph = build_detailed_graph(deps, checkpointer=checkpointer)
 
+    @property
+    def gateway(self) -> ModelGateway:
+        return self._deps.gateway
+
     def _select_graph(self, mode: str) -> Any:
         return self._detailed_graph if mode == "detailed" else self._fast_graph
 

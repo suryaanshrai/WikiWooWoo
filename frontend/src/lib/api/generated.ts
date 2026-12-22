@@ -372,6 +372,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/map/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Overview */
+        get: operations["get_overview_v1_map_overview_get"];
+        put?: never;
+        /**
+         * Request Overview
+         * @description Ask for an overview. The worker writes it; read it with GET.
+         */
+        post: operations["request_overview_v1_map_overview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/notifications/{notification_id}/ack": {
         parameters: {
             query?: never;
@@ -680,6 +701,34 @@ export interface components {
             /** Page Ids */
             page_ids: number[];
         };
+        /** MapGroup */
+        MapGroup: {
+            /** Label */
+            label: string;
+            /** Run Ids */
+            run_ids: string[];
+        };
+        /**
+         * MapOverviewResponse
+         * @description `content` is the last text that succeeded, also while a new one is written.
+         */
+        MapOverviewResponse: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "none" | "queued" | "writing" | "ready" | "failed";
+            /** Error */
+            error?: ("spend_capped" | "failed") | null;
+            content?: components["schemas"]["OverviewContent"] | null;
+            /** Covers Until */
+            covers_until?: string | null;
+            /**
+             * Outdated
+             * @default false
+             */
+            outdated: boolean;
+        };
         /** MapQuestion */
         MapQuestion: {
             /**
@@ -709,6 +758,21 @@ export interface components {
             topic_ids: string[];
             /** Claims */
             claims: components["schemas"]["MapClaim"][];
+            /** Gaps */
+            gaps: string[];
+        };
+        /**
+         * MapRelation
+         * @description Two questions that cite no common article, but passages with a similar content.
+         */
+        MapRelation: {
+            /** Run Ids */
+            run_ids: [
+                string,
+                string
+            ];
+            /** Score */
+            score: number;
         };
         /** MapTopic */
         MapTopic: {
@@ -771,6 +835,24 @@ export interface components {
             acked_at?: string | null;
             /** Delivered At */
             delivered_at?: string | null;
+        };
+        /** OverviewContent */
+        OverviewContent: {
+            /** Findings */
+            findings: components["schemas"]["OverviewStatement"][];
+            /** Connections */
+            connections: components["schemas"]["OverviewStatement"][];
+            /** Gaps */
+            gaps: components["schemas"]["OverviewStatement"][];
+            /** Next Questions */
+            next_questions: components["schemas"]["OverviewStatement"][];
+        };
+        /** OverviewStatement */
+        OverviewStatement: {
+            /** Text */
+            text: string;
+            /** Run Ids */
+            run_ids: string[];
         };
         /** PaginatedChatsResponse */
         PaginatedChatsResponse: {
@@ -919,12 +1001,18 @@ export interface components {
         ResearchMapResponse: {
             /** Chat Title */
             chat_title?: string | null;
+            /** Chat Archived */
+            chat_archived: boolean;
             /** Questions */
             questions: components["schemas"]["MapQuestion"][];
             /** Articles */
             articles: components["schemas"]["MapArticle"][];
             /** Topics */
             topics: components["schemas"]["MapTopic"][];
+            /** Relations */
+            relations: components["schemas"]["MapRelation"][];
+            /** Groups */
+            groups: components["schemas"]["MapGroup"][];
             /** Total Questions */
             total_questions: number;
         };
@@ -2042,6 +2130,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchMapResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_overview_v1_map_overview_get: {
+        parameters: {
+            query?: {
+                chat_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapOverviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    request_overview_v1_map_overview_post: {
+        parameters: {
+            query?: {
+                chat_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapOverviewResponse"];
                 };
             };
             /** @description Validation Error */

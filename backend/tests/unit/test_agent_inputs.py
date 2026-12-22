@@ -10,6 +10,7 @@ from tests.unit.agent_helpers import make_evidence
 from wikiwoowoo.agent.ambiguity import assume_meaning, evaluate_ambiguity, resolve_interpretation
 from wikiwoowoo.agent.candidates import new_candidates
 from wikiwoowoo.agent.fetch_tool import find_candidate
+from wikiwoowoo.agent.overview import OverviewOutput
 from wikiwoowoo.agent.plan import make_parts
 from wikiwoowoo.agent.prompts import (
     UNTRUSTED_DATA_CLAUSE,
@@ -58,6 +59,7 @@ def test_all_agent_schemas_are_strict() -> None:
         DecideActionOutput,
         AnswerDraft,
         JudgeVerdict,
+        OverviewOutput,
     ]
     for cls in models:
         problems = validate_structured_schema(cls)

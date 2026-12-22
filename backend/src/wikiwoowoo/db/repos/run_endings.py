@@ -214,6 +214,24 @@ async def _save_citations(
         )
 
 
+async def _save_answer_embedding(conn: AsyncConnection[Any], run_id: uuid.UUID) -> None:
+    """Keep the average vector of the cited passages, because articles are deleted later."""
+    await conn.execute(
+        """
+        UPDATE answers
+        SET embedding = (
+            SELECT avg(ch.embedding)
+            FROM citations ci
+            JOIN run_evidence e ON e.run_id = ci.run_id AND e.label = ci.evidence_label
+            JOIN chunks ch ON ch.id = e.chunk_id
+            WHERE ci.run_id = %(run_id)s
+        )
+        WHERE run_id = %(run_id)s
+        """,
+        {"run_id": run_id},
+    )
+
+
 async def complete_run(
     conn: AsyncConnection[Any],
     *,
@@ -238,6 +256,7 @@ async def complete_run(
     await _save_answer(conn, run_id, answer_payload, validation_report, judge_verdict)
     await _save_claims(conn, run_id, claims or [])
     await _save_citations(conn, run_id, citations or [])
+    await _save_answer_embedding(conn, run_id)
 
     await events_repo.append_event(
         conn,
