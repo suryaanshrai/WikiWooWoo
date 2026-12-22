@@ -43,6 +43,8 @@ Every status change is an `UPDATE ... WHERE status = <expected>`. If someone els
 
 The research is a LangGraph graph. Each step is saved, so a restart repeats at most one step. The user picks one of two modes; the choice is saved in the account and stays until the user changes it.
 
+In a chat, the first step also sees the earlier answered questions and rewrites a follow-up question so that it makes sense alone; a question of more than 300 characters is taken as it is. Every question is its own run, with its own 3 searches and 3 articles.
+
 **Fast**
 
 1. *Analyze*: what is asked, which articles are likely, is the question ambiguous?

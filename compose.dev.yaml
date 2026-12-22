@@ -16,8 +16,11 @@ x-app: &app
     SMTP_PORT: "1025"
     SMTP_FROM: noreply@example.com
     SMTP_TLS_MODE: none
+    LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
+    LOG_DIR: /logs
   volumes:
     - app_secrets:/run/secrets:ro
+    - ./logs:/logs
 
 services:
   postgres:
@@ -49,10 +52,13 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       DB_APP_URL: &db_url postgresql://wk_dev:wk_dev_password@postgres:5432/wikiwoowoo
       DB_MIGRATE_URL: *db_url
     volumes:
       - app_secrets:/secrets
+      - ./logs:/logs
       - ./deploy/scripts/dev-secrets.py:/dev-secrets.py:ro
     command: ["python", "/dev-secrets.py"]
 
