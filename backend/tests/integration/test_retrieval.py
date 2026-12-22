@@ -39,7 +39,7 @@ async def test_neighbour_chunks_are_added_and_links_use_verified_anchors(
     clean_collection(db_conn)
     _, _, run_id = seed_run(db_conn, status="running")
 
-    # Build a section with multiple chunks so R4 neighbour expansion finds ordinal-1/+1
+    # A section with several chunks, so that a hit has neighbours.
     para = " ".join(
         f"Sentence {i} describes solar photovoltaic cell efficiency and silicon wafers."
         for i in range(1, 90)
@@ -78,7 +78,7 @@ async def test_neighbour_chunks_are_added_and_links_use_verified_anchors(
 
         async with pool.connection() as conn:
             r4_hits = await build_retriever("R4", emb).retrieve(conn, "solar", k=1)
-            assert len(r4_hits) >= 2  # Expanded neighbour in same section
+            assert len(r4_hits) >= 2
 
             ev = await EvidenceSnapshotter().snapshot(
                 conn, run_id=run_id, chunks=r4_hits, query="solar"

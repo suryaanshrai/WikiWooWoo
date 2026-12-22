@@ -44,7 +44,7 @@ async def test_unanswered_overlong_and_crashing_runs_are_ended(test_db_url: str)
 
         async with pool.connection() as conn:
             _, ctx = await seed_verified_user(conn, email="lead@example.com")
-            # Run 1: clarification reminder + 3h expiry
+            # First run: nobody answers the clarification.
             s1, _ = await run_submission.submit_run(
                 conn,
                 ctx,
@@ -74,7 +74,6 @@ async def test_unanswered_overlong_and_crashing_runs_are_ended(test_db_url: str)
                 ttl=timedelta(hours=3),
             )
             assert paused is True
-            # Move expires_at inside 30m reminder window
             await conn.execute(
                 """
                 UPDATE clarifications SET expires_at = now() + interval '20 minutes'
@@ -85,7 +84,7 @@ async def test_unanswered_overlong_and_crashing_runs_are_ended(test_db_url: str)
             res_rem = await leader.run_60s_jobs(conn)
             assert res_rem["reminded"] == 1
             assert res_rem["expired"] == 0
-            # No notification row created for browser-only reminder (D-66)
+            # The reminder is shown in the browser only.
             assert (
                 await (
                     await conn.execute("SELECT 1 FROM notifications WHERE run_id = %s", (r1_id,))
@@ -93,7 +92,6 @@ async def test_unanswered_overlong_and_crashing_runs_are_ended(test_db_url: str)
                 is None
             )
 
-            # Move past expiry -> T10b inactivity_timeout + notification + run.expired
             await conn.execute(
                 """
                 UPDATE clarifications SET expires_at = now() - interval '1 minute'
@@ -101,7 +99,7 @@ async def test_unanswered_overlong_and_crashing_runs_are_ended(test_db_url: str)
                 """,
                 (r1_id,),
             )
-            # Also seed a dummy checkpoint row to verify deletion
+            # A checkpoint row, to see that it is deleted.
             await conn.execute(
                 """
                 INSERT INTO checkpoints (
@@ -136,7 +134,7 @@ async def test_unanswered_overlong_and_crashing_runs_are_ended(test_db_url: str)
                 ).fetchone()
             )["status"] == "pending_browser"  # type: ignore[index]
 
-            # Run 2: REL-5 active-time timeout (fast > 300s)
+            # Second run: active for longer than the limit of fast mode.
             s2, _ = await run_submission.submit_run(
                 conn,
                 ctx,
@@ -155,7 +153,7 @@ async def test_unanswered_overlong_and_crashing_runs_are_ended(test_db_url: str)
             r2_id: uuid.UUID = s2["run_id"]
             await run_queue.admit_next_run(conn, worker_id="w-l")
             await conn.execute("UPDATE runs SET active_ms = 310000 WHERE id = %s", (r2_id,))
-            # Run 3: crash_loop after 3 attempts with expired lease
+            # Third run: its worker has crashed three times.
             s3, _ = await run_submission.submit_run(
                 conn,
                 ctx,

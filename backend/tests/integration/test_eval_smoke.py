@@ -53,13 +53,11 @@ async def test_recorded_cases_replay_offline_from_plan_to_report(
     assert plan["job_count"] == 20
     assert plan["estimated_cost_usd"] == 0.0
 
-    # Replay fully offline (record=False) using saved smoke cassettes + real Postgres.
     det = await run_plan(plan_path, db_url=test_db_url)
     assert det["errors"] == []
     assert det["total_runs"] == 20
     assert det["total_cost_usd"] == 0.0
 
-    # Verify per-run artifacts exist for every planned job.
     for job in plan["jobs"]:
         art = (
             report_dir / "runs" / job["case_id"] / job["mode"] / job["preset"] / str(job["repeat"])
@@ -67,7 +65,6 @@ async def test_recorded_cases_replay_offline_from_plan_to_report(
         for fname in ("events.jsonl", "answer.json", "usage.json", "ledger.json", "bundle.json"):
             assert (art / fname).exists(), f"Missing {fname} for {job}"
 
-    # Verify deterministic metrics across all 20 offline runs.
     runs_by_key = {(r["case_id"], r["mode"]): r for r in det["runs"]}
     for r in det["runs"]:
         # The made-up accord yields no claims, so there is nothing to score.
@@ -79,7 +76,7 @@ async def test_recorded_cases_replay_offline_from_plan_to_report(
         if r["m6_must_cite"]["score"] is not None:
             assert r["m6_must_cite"]["score"] == 1.0, r["case_id"]
 
-    # Ambiguity-001 paused & resumed in both modes; nonint-001 never paused.
+    # Only the interactive case asks back.
     assert runs_by_key[("ambiguity-001", "fast")]["m9_clarification"]["asked"] is True
     assert runs_by_key[("ambiguity-001", "detailed")]["m9_clarification"]["asked"] is True
     assert runs_by_key[("nonint-001", "fast")]["m9_clarification"]["asked"] is False
@@ -88,7 +85,6 @@ async def test_recorded_cases_replay_offline_from_plan_to_report(
     assert runs_by_key[("halluc-001", "detailed")]["status"] == "completed_with_gaps"
     assert runs_by_key[("fetchfail-001", "fast")]["status"] == "completed_with_gaps"
 
-    # Build blind judge batches of 5.
     batches = build_judge_batches(plan_path, batch_size=5)
     assert len(batches) == 4
     for idx, batch_path in enumerate(batches, start=1):

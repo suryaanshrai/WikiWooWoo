@@ -1,4 +1,4 @@
-"""Unit tests for structured JSON logging and SEC-4 / MU-1 redaction."""
+"""Logs have the same fields everywhere and hold no secrets."""
 
 from __future__ import annotations
 
@@ -33,7 +33,6 @@ def test_structured_logging_required_fields_and_redaction() -> None:
         tokens={"in": 1000, "out": 200, "cache_r": 0, "cache_w": 0, "reason": 0},
         token_count=1200,
         ip_hash="abc123def456",
-        # Forbidden sensitive fields that MUST be redacted:
         question="What is the capital of Mars?",
         answer="Secret answer prose",
         password="hunter2",
@@ -52,7 +51,6 @@ def test_structured_logging_required_fields_and_redaction() -> None:
     assert len(lines) == 1
     record = json.loads(lines[0])
 
-    # OBS-1 required metadata
     assert record["ts"].endswith("Z")
     assert record["level"] == "INFO"
     assert record["service"] == "worker"
@@ -65,7 +63,6 @@ def test_structured_logging_required_fields_and_redaction() -> None:
     assert record["token_count"] == 1200
     assert record["ip_hash"] == "abc123def456"
 
-    # SEC-4 / MU-1 redactions
     for forbidden_key in (
         "question",
         "answer",

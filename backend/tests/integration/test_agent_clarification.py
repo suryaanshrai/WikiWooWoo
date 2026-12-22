@@ -188,7 +188,6 @@ async def test_clarification_pauses_the_run_and_survives_a_lost_checkpoint(
 
     runner = make_runner(agent_env, wiki=wiki, gateway=FakeGateway(handler))
 
-    # 1. Normal pause & resume
     r1 = await submit_and_admit(
         agent_env["app_pool"],
         agent_env["ctx"],
@@ -197,7 +196,7 @@ async def test_clarification_pauses_the_run_and_survives_a_lost_checkpoint(
         interactive=True,
     )
     await runner(execution_context(agent_env, r1))
-    assert wiki.search_calls == []  # D-35: zero searches before clarification!
+    assert wiki.search_calls == []  # nothing is spent before the user has answered
 
     async with agent_env["app_pool"].connection() as conn:
         d1 = await runs_repo.get_run_detail(conn, agent_env["ctx"], r1["id"])
@@ -214,7 +213,6 @@ async def test_clarification_pauses_the_run_and_survives_a_lost_checkpoint(
         assert d1_done["status"] == "completed"
         assert d1_done["answer"]["interpretation"] == "Mercury (planet)"
 
-    # 2. Deploy-incompatible checkpoint fallback (corrupt/missing checkpoint)
     r2 = await submit_and_admit(
         agent_env["app_pool"],
         agent_env["ctx"],
@@ -224,7 +222,7 @@ async def test_clarification_pauses_the_run_and_survives_a_lost_checkpoint(
     )
     await runner(execution_context(agent_env, r2))
     async with agent_env["app_pool"].connection() as conn:
-        # Simulate incompatible deploy by wiping checkpoint thread before resume.
+        # A deploy that cannot read the old checkpoint looks like a lost one.
         await run_endings.delete_checkpoint_thread(conn, r2["id"])
         await run_clarifications.reply_clarification(
             conn, agent_env["ctx"], r2["id"], option_id="planet"
@@ -291,7 +289,7 @@ async def test_non_interactive_run_covers_both_meanings_and_survives_a_failed_fe
                 401, "Mercury (planet)", 8001, "Mercury is the first planet from the Sun."
             ),
         },
-        fail_page_ids={402},  # Branch 402 fails; branch 401 MUST survive (pitfalls 6.11)!
+        fail_page_ids={402},  # Article 402 fails; 401 is read at the same time and must be kept.
     )
 
     write_seen_dual = False

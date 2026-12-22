@@ -41,7 +41,6 @@ async def test_repeated_submit_makes_one_run_and_limits_are_enforced(test_db_url
         hdr_u = auth_headers(app, ctx_u)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            # Unverified -> 403
             r_unv = await client.post(
                 "/v1/runs",
                 headers=hdr_u,
@@ -50,7 +49,7 @@ async def test_repeated_submit_makes_one_run_and_limits_are_enforced(test_db_url
             assert r_unv.status_code == 403
             assert r_unv.json()["error"]["code"] == "email_unverified"
 
-            # 20x concurrent identical request_id -> strictly 1x 201 and 19x 200
+            # Twenty equal requests at once: one makes the run, the others get it back.
             body = {
                 "request_id": "req-dup-20x",
                 "question": "Compare Apple Inc. and Microsoft founding dates.",
@@ -68,7 +67,7 @@ async def test_repeated_submit_makes_one_run_and_limits_are_enforced(test_db_url
             run_id = next(iter(run_ids))
             chat_id = responses[0].json()["chat_id"]
 
-            # Different fingerprint with same request_id -> 409 request_id_conflict
+            # Same id, other question.
             r_conf = await client.post(
                 "/v1/runs",
                 headers=hdr_a,
@@ -77,11 +76,11 @@ async def test_repeated_submit_makes_one_run_and_limits_are_enforced(test_db_url
             assert r_conf.status_code == 409
             assert r_conf.json()["error"]["code"] == "request_id_conflict"
 
-            # Foreign user -> 404 (MU-1)
+            # Another user must not learn that the run exists.
             r_foreign = await client.get(f"/v1/runs/{run_id}", headers=hdr_b)
             assert r_foreign.status_code == 404
 
-            # Second distinct run consumes quota (2/2), third hits 429 daily_quota_exceeded
+            # The daily quota is two.
             r2 = await client.post(
                 "/v1/runs",
                 headers=hdr_a,
@@ -97,7 +96,6 @@ async def test_repeated_submit_makes_one_run_and_limits_are_enforced(test_db_url
             assert r3.json()["error"]["code"] == "daily_quota_exceeded"
             assert int(r3.headers["Retry-After"]) >= 1
 
-            # Archive chat -> 409 chat_archived
             r_arch = await client.patch(
                 f"/v1/chats/{chat_id}", headers=hdr_a, json={"status": "archived"}
             )
@@ -107,7 +105,7 @@ async def test_repeated_submit_makes_one_run_and_limits_are_enforced(test_db_url
                 headers=hdr_b,
                 json={"request_id": "req-arch", "question": "Check archived.", "chat_id": chat_id},
             )
-            assert r_on_arch.status_code == 404  # B doesn't own A's chat
+            assert r_on_arch.status_code == 404
 
             async with pool.connection() as conn:
                 await conn.execute(
@@ -122,7 +120,6 @@ async def test_repeated_submit_makes_one_run_and_limits_are_enforced(test_db_url
             assert r_a_arch.status_code == 409
             assert r_a_arch.json()["error"]["code"] == "chat_archived"
 
-            # Global spend_capped -> 503 service_capacity_reached
             async with pool.connection() as conn:
                 await conn.execute(
                     """
@@ -162,13 +159,11 @@ async def test_responses_match_the_openapi_schema(test_db_url: str) -> None:
             assert "/v1/notifications/{notification_id}/ack" in raw_schema["paths"]
             assert "/v1/_selftest/stream" in raw_schema["paths"]
 
-            # Validate live responses against OpenAPI contract using schemathesis
             api_schema = (
                 schemathesis.from_dict(raw_schema)
                 if hasattr(schemathesis, "from_dict")
                 else schemathesis.openapi.from_dict(raw_schema)
             )
-            # Check /healthz, /readyz, and GET /v1/runs response conformance
             for path, method in (
                 ("/healthz", "GET"),
                 ("/readyz", "GET"),
@@ -179,7 +174,6 @@ async def test_responses_match_the_openapi_schema(test_db_url: str) -> None:
                 assert resp.status_code == 200
                 op.validate_response(resp)
 
-            # Verify POST /v1/runs 201 response validates against OpenAPI schema
             post_op = api_schema["/v1/runs"]["POST"]
             post_resp = await client.post(
                 "/v1/runs",
@@ -188,7 +182,6 @@ async def test_responses_match_the_openapi_schema(test_db_url: str) -> None:
             )
             assert post_resp.status_code == 201
             post_op.validate_response(post_resp)
-            # Ensure serialized JSON has expected schema keys
             parsed = json.loads(post_resp.text)
             assert parsed["stream_url"].endswith("/events")
 

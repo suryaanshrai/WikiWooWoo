@@ -1,4 +1,4 @@
-"""Offline scripted Wikipedia & LLM fixtures for the 10 M7 smoke cases."""
+"""Scripted Wikipedia pages and model answers, from which the smoke cases are recorded."""
 # ruff: noqa: E501
 
 from __future__ import annotations
@@ -116,7 +116,6 @@ class SmokeFixture:
 
 
 def build_smoke_fixtures() -> dict[str, SmokeFixture]:
-    """Return deterministic offline fixtures for all 10 cases tagged ``smoke``."""
     return {
         "regression-001": SmokeFixture(
             case_id="regression-001",
@@ -604,8 +603,6 @@ def build_smoke_fixtures() -> dict[str, SmokeFixture]:
 
 
 class ScriptedSmokeWikimedia:
-    """In-memory Wikimedia stand-in used to record smoke cassettes."""
-
     def __init__(self, fixture: SmokeFixture) -> None:
         self._fixture = fixture
 
@@ -670,8 +667,6 @@ def _extract_claim_numbers(messages: list[Any]) -> list[int]:
 
 
 class ScriptedSmokeGateway:
-    """In-memory scripted ModelGateway used to record smoke cassettes."""
-
     def __init__(self, fixture: SmokeFixture) -> None:
         self._fixture = fixture
         self._decide_step = 0
@@ -733,7 +728,7 @@ class ScriptedSmokeGateway:
                     r"- page_id=(\d+)\s+title=", msg_text.split("Article outcomes:")[0]
                 )
             ]
-            # Never fetch candidates already missing or disambig, pick up to 2 valid ids.
+            # Never pick a page that is missing or lists several meanings.
             page_ids = [pid for pid in cand_ids if pid in fx.articles][:2] or [
                 c.page_id for c in fx.candidates[:2] if c.page_id is not None
             ]

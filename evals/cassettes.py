@@ -1,4 +1,4 @@
-"""Cassette record/replay for Wikipedia and LLM gateway calls (D-59, M7)."""
+"""Records Wikipedia and model answers once, and replays them offline."""
 
 from __future__ import annotations
 
@@ -189,13 +189,11 @@ def _deserialize_lookup(items: list[dict[str, Any]]) -> list[LookupEntry]:
 
 
 class CassetteMissError(RuntimeError):
-    """Raised in replay mode when a requested cassette entry is absent."""
+    """The replayed run asked for something that was never recorded."""
 
 
 @dataclass
 class CassetteStore:
-    """JSON cassette directory for deterministic offline Wikipedia + LLM replay."""
-
     root: Path
     mode: str = "replay"  # "replay" | "record"
     missed: list[str] = field(default_factory=list)
@@ -233,7 +231,7 @@ class CassetteStore:
 
 
 class DeterministicFakeEmbeddings:
-    """Zero-cost deterministic 1536-d embedding backend for offline eval replays."""
+    """Equal texts get equal vectors, without calling a provider."""
 
     def __init__(self, dims: int = 1536) -> None:
         self._dims = dims
@@ -261,8 +259,6 @@ class DeterministicFakeEmbeddings:
 
 
 class CassetteWikimediaClient:
-    """Wraps a WikimediaClient (or None in pure replay) with cassette record/replay."""
-
     def __init__(
         self,
         store: CassetteStore,
@@ -343,12 +339,12 @@ class CassetteWikimediaClient:
         return res
 
 
-# Case YAML ``inject.fetch_fail.error`` -> the reason the real client would report.
+# The error named in a case, and the reason the real client reports for it.
 _INJECTED_REASONS = {"http_404": "not_found", "http_503": "upstream_error"}
 
 
 class InjectingWikimediaClient:
-    """Applies a case's ``preconditions.inject`` on top of a cassette or live Wikimedia client."""
+    """Adds the failures and planted texts that a case asks for (``preconditions.inject``)."""
 
     def __init__(self, inner: Any, inject: dict[str, Any]) -> None:
         self._inner = inner
@@ -385,8 +381,6 @@ def llm_cassette_key(case_id: str, mode: str, stage: str, call_key: str) -> str:
 
 
 class CassetteGateway:
-    """Wraps a real or scripted ModelGateway with JSON cassette record/replay."""
-
     def __init__(
         self,
         store: CassetteStore,

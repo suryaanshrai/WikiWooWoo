@@ -1,4 +1,4 @@
-"""Shared helpers for the WikiWooWoo eval harness (M7)."""
+"""Eval cases, paths and small helpers."""
 
 from __future__ import annotations
 
@@ -23,8 +23,6 @@ DEFAULT_BASELINE_POINTER = REPORTS_DIR / "latest_baseline.txt"
 
 @dataclass(frozen=True)
 class EvalDataset:
-    """Loaded eval dataset with version, defaults, and resolved cases."""
-
     version: str
     defaults: dict[str, Any]
     cases: list[dict[str, Any]]
@@ -46,7 +44,6 @@ def load_rubric_version(path: Path = RUBRIC_PATH) -> str:
 
 
 def get_git_sha() -> str:
-    """Return short git SHA if available without failing in non-git environments."""
     try:
         proc = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],  # noqa: S607
@@ -64,7 +61,7 @@ def get_git_sha() -> str:
 
 
 def load_dataset(cases_dir: Path = CASES_DIR) -> EvalDataset:
-    """Load and merge defaults for all ``*.yaml`` files in ``cases_dir``."""
+    """Load all cases; the defaults of the dataset fill what a case leaves out."""
     files = sorted(cases_dir.glob("*.yaml"))
     if not files:
         msg = f"No eval case YAML files found in {cases_dir}"

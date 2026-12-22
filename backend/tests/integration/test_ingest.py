@@ -48,7 +48,6 @@ async def test_wikipedia_permits_are_shared_and_a_long_wait_uses_tavily(
     pool = create_app_pool(test_db_url, max_size=6)
     await pool.open(wait=True)
     try:
-        # Verify at most 3 concurrent wiki_permits can be held
         held: list[tuple[int, str]] = []
         async with pool.connection() as conn:
             for i in range(3):
@@ -59,7 +58,6 @@ async def test_wikipedia_permits_are_shared_and_a_long_wait_uses_tavily(
             assert extra_slot is None
             await conn.commit()
 
-        # Setup Tavily fallback (>5s wait)
         respx.post(TAVILY_SEARCH_URL).mock(
             return_value=httpx.Response(
                 200,
@@ -112,17 +110,17 @@ async def test_wikipedia_permits_are_shared_and_a_long_wait_uses_tavily(
         assert res.route == "tavily_fallback"
         assert len(res.candidates) == 1
         assert res.candidates[0].title == "Solar energy"
-        assert res.candidates[0].page_id is None  # D-79 C-7: resolved at fetch time
+        assert (
+            res.candidates[0].page_id is None
+        )  # the page id is looked up when the article is fetched
         assert len(waiting_events) == 1 and waiting_events[0] >= 2.0
         assert len(fallback_events) == 1 and fallback_events[0] >= 5.0
 
-        # Release permits
         async with pool.connection() as conn:
             for slot, holder in held:
                 await release_permit(conn, slot=slot, holder=holder)
             await conn.commit()
 
-        # Verify blocked_until blocks acquisition globally
         await limiter.record_backoff(30.0)
         async with pool.connection() as conn:
             blocked_slot, hint = await try_acquire_permit_and_token(conn, holder="after-429")
@@ -212,7 +210,6 @@ async def test_concurrent_runs_download_an_article_once(
         assert reused.waited is True
         assert waiting_pages == [7001]
 
-        # Verify DB rows
         relations = db_conn.execute(
             "SELECT run_id, relation FROM run_articles WHERE page_id = 7001 ORDER BY relation"
         ).fetchall()
@@ -327,7 +324,7 @@ async def test_expired_articles_are_hidden_and_purged_but_evidence_stays(
                 )
                 assert outcome.status == "added"
 
-        # Expire both 8001 (linked to active_run) and 8003 (only linked to completed run)
+        # 8001 belongs to an active run, 8003 only to a completed one.
         db_conn.execute(
             "UPDATE articles SET expires_at = now() - interval '1 hour' "
             "WHERE page_id IN (8001, 8003)"
@@ -336,7 +333,7 @@ async def test_expired_articles_are_hidden_and_purged_but_evidence_stays(
             "UPDATE chunks SET expires_at = now() - interval '1 hour' WHERE page_id IN (8001, 8003)"
         )
 
-        # Hard filter: expired articles invisible to reuse and R3/R1/R2 retrieval BEFORE purge
+        # Expired articles are already hidden before the purge removes them.
         async with pool.connection() as conn:
             assert await collection_repo.get_reusable_article(conn, page_id=8003) is None
             r3 = build_retriever("R3", emb)
@@ -348,7 +345,7 @@ async def test_expired_articles_are_hidden_and_purged_but_evidence_stays(
             assert r2_hits == []
             await conn.commit()
 
-        # Snapshot 8002 into run_evidence twice (dedupe check)
+        # The same passage twice must give one evidence row.
         snapshotter = EvidenceSnapshotter()
         async with pool.connection() as conn:
             r3 = build_retriever("R3", emb)
@@ -360,9 +357,9 @@ async def test_expired_articles_are_hidden_and_purged_but_evidence_stays(
             )
             await conn.commit()
         assert [e.label for e in ev1] == ["E1"]
-        assert [e.label for e in ev2] == ["E1"]  # Deduplicated by chunk_id
+        assert [e.label for e in ev2] == ["E1"]
 
-        # Nightly purge: 8003 purged (slim tombstone kept), 8001 survives (active_run!)
+        # 8003 goes, except for a small marker row; the active run keeps 8001.
         purged = await purge_expired_articles(pool, batch_size=100)
         assert purged == 1
         row_8003 = db_conn.execute(
@@ -380,7 +377,7 @@ async def test_expired_articles_are_hidden_and_purged_but_evidence_stays(
         row_8001 = db_conn.execute("SELECT status FROM articles WHERE page_id = 8001").fetchone()
         assert row_8001 is not None and row_8001["status"] == "ready"
 
-        # Single-article purge refuses 8001 (active run), succeeds on 8002 (completed run)
+        # The operator cannot purge an article of an active run either.
         def purge(page_id: int) -> str:
             command = ["article", "purge", str(page_id), "--yes", "--db-url", test_db_url]
             return CliRunner().invoke(cli_app, command).output
@@ -389,7 +386,7 @@ async def test_expired_articles_are_hidden_and_purged_but_evidence_stays(
         assert "Purged article" in purge(8002)
         assert "not found" in purge(999999)
 
-        # run_evidence survives purge of 8002 completely intact
+        # The evidence of the finished run is not touched.
         async with pool.connection() as conn:
             loaded = await load_run_evidence(conn, run_id=done_run, limit=16)
             await conn.commit()
@@ -528,7 +525,7 @@ async def test_failed_refetch_is_linked_to_the_run_and_old_text_is_still_purged(
     ).fetchone()
     assert link == {"relation": "failed", "reason": reason}
 
-    # D-51: expired text goes after 7 days, also when the article could not be fetched again.
+    # Expired text goes after 7 days, also when the article could not be fetched again.
     assert await purge_expired_articles(ingest_env.pool) == 1
     left = db_conn.execute(
         "SELECT (SELECT count(*) FROM chunks) + (SELECT count(*) FROM article_sources) AS n"

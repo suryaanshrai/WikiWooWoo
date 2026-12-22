@@ -1,4 +1,4 @@
-"""Unit tests for M1 auth crypto, JWT rotation, revocation cache, HMAC, Turnstile, and cursors."""
+"""Passwords, tokens, captcha, client addresses and page cursors."""
 
 from __future__ import annotations
 
@@ -82,12 +82,10 @@ def test_jwt_issue_decode_kid_rotation_and_expiry() -> None:
     assert mgr2.decode(tok1).kid == "k1"
     assert mgr2.decode(tok2).kid == "k2"
 
-    # Unknown kid rejected
     mgr_other = JWTManager("k9:other-secret-at-least-32-bytes!!,k8:unused")
     with pytest.raises(UnauthorizedError):
         mgr2.decode(mgr_other.issue(user_id=uid, session_family_id=fam))
 
-    # Expired token raises token_expired
     expired = mgr1.issue(user_id=uid, session_family_id=fam, ttl_seconds=10, now=1000)
     with pytest.raises(UnauthorizedError) as exc_info:
         mgr1.decode(expired)
@@ -181,11 +179,9 @@ def test_client_ip_extraction_and_rate_bucket() -> None:
         }
         return Request(scope)
 
-    # Trusted proxy forwards client IP
     req = make_request("172.30.0.1", "203.0.113.5, 172.30.0.1")
     assert extract_client_ip(req, "172.30.0.1") == "203.0.113.5"
 
-    # Untrusted peer cannot spoof X-Forwarded-For
     spoof = make_request("198.51.100.99", "10.0.0.1")
     assert extract_client_ip(spoof, "172.30.0.1") == "198.51.100.99"
 

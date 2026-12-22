@@ -1,4 +1,4 @@
-"""Standalone worker process for the cross-process kill -9 fault test.
+"""A worker process that the crash test kills.
 
 Usage: python crash_worker.py <hold|finish> <ready_file>   (DB url in WK_TEST_DB_URL)
 

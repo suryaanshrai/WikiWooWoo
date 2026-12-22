@@ -76,7 +76,7 @@ async def test_killed_worker_is_resumed_without_spending_twice(
         p1 = _spawn("hold", ready, test_db_url)
         procs.append(p1)
         await wait_until(lambda: asyncio.sleep(0, ready.exists()), 60, "worker 1 past spend node")
-        p1.kill()  # kill -9 equivalent (TerminateProcess on Windows)
+        p1.kill()  # kill -9, or TerminateProcess on Windows
         p1.wait(timeout=10)
 
         async with pool.connection() as conn:
@@ -111,7 +111,7 @@ async def test_killed_worker_is_resumed_without_spending_twice(
             ).fetchone()
             await conn.commit()
         assert led is not None
-        # spend node ran once: one ledger row, settled once (not re-executed after resume)
+        # The step that spends ran once.
         assert led["n"] == 1 and led["att"] == 1
     finally:
         for p in procs:

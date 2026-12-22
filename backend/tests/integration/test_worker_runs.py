@@ -131,7 +131,6 @@ async def test_two_workers_respect_the_caps_and_give_runs_back_on_drain(
         assert max_per_user_seen == {ctx_a.user_id: 1, ctx_b.user_id: 1}
         assert (tmp_path / "hb1").exists()
 
-        # Drain with short timeout requeues active runs as resume_drain (T5b)
         requeued = await asyncio.gather(
             w1.drain(timeout_seconds=0.2), w2.drain(timeout_seconds=0.2)
         )  # together, or the second worker picks up what the first one put back

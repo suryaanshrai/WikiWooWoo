@@ -66,7 +66,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 pytestmark = pytest.mark.unit
 
 
-def test_dataset_and_skills_rubric_present() -> None:
+def test_cases_and_rubric_are_complete() -> None:
     ds = load_dataset()
     assert len(ds.cases) == 54
     smoke = [c for c in ds.cases if "smoke" in c["suites"]]
@@ -91,7 +91,7 @@ def test_dataset_and_skills_rubric_present() -> None:
     assert "Cohen's kappa" in label_skill
 
 
-def test_plan_filtering_d59_defaults_and_max_cost(tmp_path: Path) -> None:
+def test_plan_filters_cases_and_stops_at_the_cost_limit(tmp_path: Path) -> None:
     smoke_plan = build_plan(["--smoke", "--report-dir", str(tmp_path / "r1")])
     assert smoke_plan["case_count"] == 10
     assert smoke_plan["job_count"] == 20
@@ -99,7 +99,7 @@ def test_plan_filtering_d59_defaults_and_max_cost(tmp_path: Path) -> None:
     assert smoke_plan["args"]["offline"] is True
     assert smoke_plan["estimated_cost_usd"] == 0.0
 
-    # D-59: recorded regression cases replay offline; unrecorded and other cases run live.
+    # Recorded regression cases replay offline; all others run live.
     reg_plan = build_plan(
         [
             "--cases",
@@ -122,7 +122,7 @@ def test_plan_filtering_d59_defaults_and_max_cost(tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         build_plan(["--smoke", "--baseline", str(tmp_path / "no-such-report")])
 
-    # --max-cost abort when live estimate exceeds cap.
+    # The run stops before it starts when it would cost too much.
     with pytest.raises(SystemExit) as exc_info:
         build_plan(["--live", "--modes", "detailed", "--max-cost", "0.50"])
     assert exc_info.value.code == 2
@@ -146,7 +146,7 @@ async def test_cassette_record_replay_roundtrip_and_injections(tmp_path: Path) -
         call_key="analyze:init",
     )
 
-    # Pure replay with inner=None must match recorded data.
+    # Without a live client the recording must be enough.
     rep_store = CassetteStore(root=tmp_path / "cas", mode="replay")
     wiki_rep = InjectingWikimediaClient(
         CassetteWikimediaClient(rep_store, inner=None),
@@ -434,11 +434,11 @@ def test_judge_aggregation_uses_majority_and_counts_unsupported_claims() -> None
     agg = aggregate_judge_replies([r1, r2, r3])
     assert agg["claims"] == {"c1": "supported", "c2": "uncertain"}
     assert agg["uncertain_claims"] == 1
-    assert agg["m2"] == 1.0  # c2 excluded from denominator
+    assert agg["m2"] == 1.0  # c2 does not count
     assert agg["m16_helpfulness"] == 4.0
     assert len(agg["disagreements"]) >= 2
 
-    # M4 counts material claims with a supporting citation, not claims that merely cite.
+    # A claim counts only if its citation supports it.
     half = {**r1, "claims": [c1, {**c2, "citations": [{"chunk_id": "E1", "supports": False}]}]}
     assert aggregate_judge_replies([half])["m4"] == 0.5
     assert aggregate_judge_replies([half], {"c1"})["m4"] == 1.0
@@ -503,7 +503,7 @@ def test_report_fails_on_run_errors_and_regressions(tmp_path: Path) -> None:
     assert code == 0
     assert _gates(results, "fast:p")["Q vs baseline (regression suite)"] == "PASS"
 
-    # Correctness 0.5 lowers Q; the baseline gate must notice.
+    # Lower correctness must fail the comparison with the baseline.
     write_json(judges, [_reply(k, correctness=0.5) for k in keys])
     results, code = generate_report(new_plan, baseline_dir=base_dir, resamples=200)
     assert code == 1
@@ -605,7 +605,6 @@ def test_judge_batches_report_sections_stats_and_agreement(tmp_path: Path) -> No
     )
     assert diff["significant"] is True
 
-    # Agreement & Cohen's kappa
     assert cohens_kappa(["supported"] * 10, ["supported"] * 10) == pytest.approx(1.0)
     labels_dir = tmp_path / "labels"
     labels_dir.mkdir()

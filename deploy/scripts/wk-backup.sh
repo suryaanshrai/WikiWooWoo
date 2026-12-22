@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Daily encrypted logical backup of the app DB (D-70 exclusions). Cron 04:00 UTC as root.
+# Daily encrypted logical backup of the app DB without data that can be rebuilt. Cron 04:00 UTC as root.
 # Config: /etc/wikiwoowoo/backup.env  (WK_BACKUP_DB_URL, WK_BACKUP_DIR, WK_AGE_RECIPIENT,
 #   optional RESTIC_REPOSITORY + RESTIC_PASSWORD_FILE, BACKUP_HEARTBEAT_URL, WK_BACKUP_KEEP_DAYS)
 set -euo pipefail

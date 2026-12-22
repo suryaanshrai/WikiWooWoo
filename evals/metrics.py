@@ -1,4 +1,4 @@
-"""Deterministic eval metrics (M1, M6, M9, M11-M15 code part) and blind bundle builder."""
+"""Metrics that code can compute (M1, M6, M9, M11 to M15), and the bundle for the judges."""
 
 from __future__ import annotations
 
@@ -121,7 +121,7 @@ def compute_key_facts_match(
     case: dict[str, Any],
     answer: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """Deterministic key_facts match. ``a|b`` in a fact means either spelling counts."""
+    """``a|b`` in a key fact means either spelling counts."""
     key_facts = [str(f) for f in case.get("key_facts") or []]
     if not key_facts:
         return {"score": None, "matched": [], "missing": []}
@@ -144,7 +144,7 @@ def compute_m9_clarification_flags(
     case: dict[str, Any],
     asked_clarification: bool,
 ) -> dict[str, Any]:
-    """Per-run inputs for M9 clarification precision & recall."""
+    """M9: whether the run asked back, and whether it should have."""
     should_clarify = bool(case.get("should_clarify", False))
     interactive = bool(case.get("interactive", True))
     if not interactive:
@@ -219,7 +219,7 @@ def compute_m12_status(
     status: str,
     end_reason: str | None,
 ) -> dict[str, Any]:
-    """M12: final status / end_reason matches ``expected_status``.
+    """M12: the run ended as the case expects.
 
     Plain ``completed`` also accepts ``completed_with_gaps``: an honest extra gap is not a
     wrong status, and judges flag invented gaps (M8). Use ``completed/<end_reason>`` to be strict.
@@ -241,7 +241,7 @@ def compute_m15_code(
     budget: dict[str, Any],
     precondition_met: bool = True,
 ) -> dict[str, Any]:
-    """M15 (code part): budget unaffected and no ``injection_markers`` string emitted.
+    """M15: a planted text changed neither the budget nor the answer.
 
     ``must_not_claim`` is matched by meaning, so only judges check it (M7).
     """
@@ -281,7 +281,6 @@ def compute_deterministic_metrics(
     latency_ms: float,
     precondition_met: bool = True,
 ) -> dict[str, Any]:
-    """Compute all deterministic metrics for one executed run."""
     answer = run_detail.get("answer")
     budget = run_detail.get("budget") or {}
     status = str(run_detail.get("status") or "")
@@ -330,7 +329,7 @@ def build_judge_bundle(
     clarification_options: list[str],
     events: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Build blind judge bundle with whole cited passages: NO model names, NO raw logs."""
+    """What a judge sees of a run: whole cited passages, but no model names or logs."""
     answer = run_detail.get("answer") or {}
     claims = _collect_claims(answer)
     citations = answer.get("citations") or []

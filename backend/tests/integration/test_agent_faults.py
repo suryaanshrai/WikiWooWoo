@@ -172,7 +172,7 @@ async def test_resumed_run_does_not_search_again(agent_env: dict[str, Any]) -> N
         await runner1(execution_context(agent_env, r, worker_id="w1"))
     assert len(wiki.search_calls) == 1
 
-    # Simulate drain/crash requeue and fresh worker instance resuming from Postgres checkpoint.
+    # A new worker takes the run over.
     async with agent_env["app_pool"].connection() as conn:
         await run_queue.requeue_run_on_drain(conn, run_id=r["id"], worker_id="w1")
         r_resumed = await run_queue.admit_next_run(conn, worker_id="w2")
@@ -182,7 +182,6 @@ async def test_resumed_run_does_not_search_again(agent_env: dict[str, Any]) -> N
     runner2 = make_runner(agent_env, wiki=wiki, gateway=gw)
     await runner2(execution_context(agent_env, r_resumed, worker_id="w2"))
 
-    # Search s1 MUST NOT have executed a second time!
     assert len(wiki.search_calls) == 1
     async with agent_env["app_pool"].connection() as conn:
         detail = await runs_repo.get_run_detail(conn, agent_env["ctx"], r["id"])

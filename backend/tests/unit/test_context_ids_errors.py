@@ -1,4 +1,4 @@
-"""Unit tests for UserContext, UUIDv7/fingerprinting, and domain error envelopes."""
+"""User context, ids and error replies."""
 
 from __future__ import annotations
 

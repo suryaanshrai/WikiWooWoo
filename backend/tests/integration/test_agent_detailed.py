@@ -146,7 +146,7 @@ async def test_detailed_mode_revises_once_at_most(agent_env: dict[str, Any]) -> 
             }
         if stage == "judge":
             judge_count += 1
-            # ALWAYS return revise + missing coverage -> graph MUST loop at most once!
+            # A judge that is never satisfied.
             return {
                 "verdict": "revise",
                 "claim_judgments": [
@@ -196,7 +196,7 @@ async def test_detailed_mode_revises_once_at_most(agent_env: dict[str, Any]) -> 
     )
     await runner(execution_context(agent_env, run_row))
 
-    assert judge_count == 2  # initial + 1 post-revision pass
+    assert judge_count == 2  # first draft and one revision
     assert rewrite_count == 1
     async with agent_env["app_pool"].connection() as conn:
         detail = await runs_repo.get_run_detail(conn, agent_env["ctx"], run_row["id"])

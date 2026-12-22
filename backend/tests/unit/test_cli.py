@@ -1,4 +1,4 @@
-"""Unit tests for the wikiwoowoo CLI surface (D-79 C-6, config check, health worker)."""
+"""The operator command line."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from wikiwoowoo.cli.main import app
 
 
 @pytest.mark.unit
-def test_cli_surface_includes_c6_commands() -> None:
+def test_cli_has_all_operator_commands() -> None:
     runner = CliRunner()
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0

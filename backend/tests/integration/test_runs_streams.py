@@ -83,14 +83,13 @@ async def test_streams_replay_missed_events_and_are_capped_per_user(test_db_url:
         hdr = auth_headers(app, ctx)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            # Invalid Last-Event-ID -> 400
             r_bad = await client.get(
                 f"/v1/runs/{run_id}/events",
                 headers={**hdr, "Last-Event-ID": "not-an-int"},
             )
             assert r_bad.status_code == 400
 
-            # Replay with Last-Event-ID: 2 closes cleanly after terminal run.finished
+            # The replay starts after event 2 and ends with the run.
             r_sse = await client.get(
                 f"/v1/runs/{run_id}/events",
                 headers={**hdr, "Last-Event-ID": "2"},
@@ -106,7 +105,6 @@ async def test_streams_replay_missed_events_and_are_capped_per_user(test_db_url:
             assert "event: run.finished" in body
             assert "event: run.queued" not in body
 
-            # 6-stream cap -> 7th gets 429 too_many_streams
             hub = app.state.wk.event_hub
             for _ in range(6):
                 hub.acquire_stream(ctx.user_id, stream_type="run")
@@ -118,7 +116,6 @@ async def test_streams_replay_missed_events_and_are_capped_per_user(test_db_url:
                 for _ in range(6):
                     hub.release_stream(ctx.user_id, stream_type="run")
 
-            # Selftest rejects missing/invalid HMAC with 404
             assert (await client.get("/v1/_selftest/stream")).status_code == 404
             assert (
                 await client.get(
@@ -127,7 +124,6 @@ async def test_streams_replay_missed_events_and_are_capped_per_user(test_db_url:
                 )
             ).status_code == 404
 
-            # Valid HMAC emits 3 ticks
             sig = sign_selftest_header(settings.secrets.selftest_key.get_secret_value())  # type: ignore[union-attr]
             r_st = await client.get("/v1/_selftest/stream", headers={"X-WK-Selftest": sig})
             assert r_st.status_code == 200

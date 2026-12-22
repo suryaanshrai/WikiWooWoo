@@ -72,7 +72,7 @@ async def _seed_run(pool: Any, *, cost_cap: Decimal = Decimal("0.50")) -> UUID:
                 (user_id, f"m3-{user_id}@example.com"),
             )
             await conn.execute(
-                "INSERT INTO chats (id, user_id, title) VALUES (%s, %s, 'M3 Test')",
+                "INSERT INTO chats (id, user_id, title) VALUES (%s, %s, 'Test')",
                 (chat_id, user_id),
             )
             await conn.execute(
@@ -101,11 +101,10 @@ async def test_run_budget_is_three_searches_fetches_and_lookups(test_db_url: str
         missing_run = new_uuid7()
 
         async with pool.connection() as conn:
-            # Missing run error branch.
             with pytest.raises(LookupError):
                 await reserve_search(conn, run_id=missing_run, unit_key="s-missing")
 
-            # Search: 3 max, replay returns cached, failed search STILL counts.
+            # A repeated search returns the stored result; a failed one still counts.
             r1 = await reserve_search(conn, run_id=run_id, unit_key="s1")
             assert r1.allowed and not r1.is_replay and r1.state == "reserved"
             await settle_search(
@@ -125,7 +124,7 @@ async def test_run_budget_is_three_searches_fetches_and_lookups(test_db_url: str
             r4 = await reserve_search(conn, run_id=run_id, unit_key="s4")
             assert not r4.allowed and r4.reason == "search_budget_exhausted"
 
-            # Lookup: deterministic sorted key, replay, 3 max free.
+            # The order of the titles does not matter.
             l1 = await reserve_lookup(conn, run_id=run_id, titles=["B", "A"])
             l1_same = await reserve_lookup(conn, run_id=run_id, titles=["A", "B"])
             assert l1.allowed and not l1.is_replay
@@ -147,20 +146,19 @@ async def test_run_budget_is_three_searches_fetches_and_lookups(test_db_url: str
             l4 = await reserve_lookup(conn, run_id=run_id, titles=["E"])
             assert not l4.allowed and l4.reason == "lookup_budget_exhausted"
 
-            # Fetch: 3 failed frees fetches_used, then fail_room blocks 4th failure.
+            # A failed fetch gives its unit back, but only three may fail.
             for pid in (10, 11, 12):
                 f = await reserve_fetch(conn, run_id=run_id, page_id=pid)
                 assert f.allowed and not f.is_replay
                 await settle_fetch(
                     conn, run_id=run_id, page_id=pid, succeeded=False, reason="http_500"
                 )
-            # Failed page replay is NOT allowed (D-34 no retry).
+            # A failed page is not tried again.
             f10_replay = await reserve_fetch(conn, run_id=run_id, page_id=10)
             assert f10_replay.is_replay and not f10_replay.allowed
-            # No-op settle branches (missing and already-settled).
+            # Settling an unknown or settled unit changes nothing.
             await settle_fetch(conn, run_id=run_id, page_id=999, succeeded=True)
             await settle_fetch(conn, run_id=run_id, page_id=10, succeeded=True)
-            # 4th new page blocked by fail_room cap!
             f13 = await reserve_fetch(conn, run_id=run_id, page_id=13)
             assert not f13.allowed and f13.reason == "fetch_failure_cap_reached"
 
@@ -179,7 +177,7 @@ async def test_run_budget_is_three_searches_fetches_and_lookups(test_db_url: str
                 "lookups_used": 3,
             }
 
-            # Second run tests live=3 fetch cap.
+            # In a second run: three fetches in progress leave no room for a fourth.
             run2 = await _seed_run(pool)
             for pid in (20, 21, 22):
                 f = await reserve_fetch(conn, run_id=run2, page_id=pid)
@@ -200,18 +198,16 @@ async def test_cost_caps_stop_the_run_and_then_all_new_runs(test_db_url: str) ->
     await pool.open()
     try:
         run_id = await _seed_run(pool, cost_cap=Decimal("0.50"))
-        # Use an isolated future UTC day so test rows never collide.
+        # A day in the future, so rows of other tests do not count.
         test_day = date(2099, 5, 1)
         daily_cap = Decimal("0.60")
 
         async with pool.connection() as conn:
-            # No daily_spend row yet branch.
             empty_status = await check_daily_spend_cap(
                 conn, global_daily_cap_usd=daily_cap, day=test_day
             )
             assert not empty_status.is_capped and empty_status.spent_usd == Decimal("0")
 
-            # Missing usage row error branches.
             with pytest.raises(LookupError):
                 await settle_llm_cost(
                     conn,
@@ -226,7 +222,7 @@ async def test_cost_caps_stop_the_run_and_then_all_new_runs(test_db_url: str) ->
             with pytest.raises(LookupError):
                 await abandon_llm_cost(conn, run_id=run_id, call_key="missing", day=test_day)
 
-            # Reserve $0.20, replay returns existing reservation.
+            # Repeating a reservation returns the first one.
             res1 = await reserve_llm_cost(
                 conn,
                 run_id=run_id,
@@ -249,7 +245,7 @@ async def test_cost_caps_stop_the_run_and_then_all_new_runs(test_db_url: str) ->
             )
             assert not res1.is_replay and res1_replay.is_replay
 
-            # Abandon c1: releases $0.20 from run, retains 50% ($0.10) in daily_spend!
+            # Giving up a call frees the run's $0.20 but keeps half in the daily total.
             ab = await abandon_llm_cost(
                 conn, run_id=run_id, call_key="c1", global_daily_cap_usd=daily_cap, day=test_day
             )
@@ -269,7 +265,6 @@ async def test_cost_caps_stop_the_run_and_then_all_new_runs(test_db_url: str) ->
             assert ds_status.reserved_usd == Decimal("0.100000")
             assert not ds_status.is_capped
 
-            # Below-cap settle branch.
             await reserve_llm_cost(
                 conn,
                 run_id=run_id,
@@ -293,7 +288,7 @@ async def test_cost_caps_stop_the_run_and_then_all_new_runs(test_db_url: str) ->
             )
             assert not small_settled.spend_capped
 
-            # Effective cap ($0.50 - $0.10 reserve = $0.40) blocks pre-write overspend.
+            # $0.10 stays reserved for the answer, so the others may use $0.40.
             with pytest.raises(CostReserveReachedError):
                 await reserve_llm_cost(
                     conn,
@@ -307,7 +302,7 @@ async def test_cost_caps_stop_the_run_and_then_all_new_runs(test_db_url: str) ->
                     day=test_day,
                 )
 
-            # Settle $0.50 on c2 -> total daily = $0.50 spent + $0.10 retained = $0.60 -> CAPPED!
+            # $0.50 spent + $0.10 kept back = $0.60: over the daily cap.
             await reserve_llm_cost(
                 conn,
                 run_id=run_id,
@@ -343,7 +338,7 @@ async def test_cost_caps_stop_the_run_and_then_all_new_runs(test_db_url: str) ->
             )
             assert settled_again.already_settled is True
 
-            # Verify HTTP 503 service_capacity_reached with Retry-After until midnight UTC.
+            # New runs are refused until midnight UTC.
             with pytest.raises(ServiceCapacityError) as exc_info:
                 await raise_if_daily_spend_capped(
                     conn,
@@ -355,7 +350,7 @@ async def test_cost_caps_stop_the_run_and_then_all_new_runs(test_db_url: str) ->
             assert exc_info.value.code == "service_capacity_reached"
             assert exc_info.value.retry_after_seconds == 43200
 
-            # Verify orphaned reservation sweep abandons stale rows and keeps 50%.
+            # Reservations left by a crash are given up; half stays counted.
             run_orphan = await _seed_run(pool)
             await reserve_llm_cost(
                 conn,
@@ -375,13 +370,12 @@ async def test_cost_caps_stop_the_run_and_then_all_new_runs(test_db_url: str) ->
                 """,
                 (run_orphan,),
             )
-            # Run abandon cap-trigger branch too (0.60 already exceeded).
             swept = await sweep_orphaned_reservations(
                 conn, older_than_seconds=60, global_daily_cap_usd=daily_cap
             )
             assert swept == 1
 
-            # Also verify abandon_llm_cost directly hits daily cap threshold cleanly.
+            # Giving up a call can also reach the daily cap.
             run_ab_cap = await _seed_run(pool)
             ab_day = date(2099, 5, 2)
             await reserve_llm_cost(
@@ -406,7 +400,7 @@ async def test_cost_caps_stop_the_run_and_then_all_new_runs(test_db_url: str) ->
             )
             flag_row = await flag_cur.fetchone()
             assert flag_row is not None and flag_row["capped_at"] is not None
-            # Clean up global spend_capped flag for other tests.
+            # Other tests share this flag.
             await conn.execute(
                 "UPDATE service_flags SET value = 'false'::jsonb WHERE key = 'spend_capped'"
             )
@@ -472,7 +466,6 @@ async def test_fallback_calls_and_embeddings_are_booked(test_db_url: str) -> Non
         )
         assert res.provider == "openai"
 
-        # Wire M2 EmbeddingClient usage_recorder -> llm_usage!
         class _FakeEmbBackend:
             async def aembed_documents(
                 self, texts: list[str], *args: Any, **kwargs: Any

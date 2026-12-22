@@ -57,7 +57,7 @@ def seed_run(
         (user_id, email),
     )
     conn.execute(
-        "INSERT INTO chats (id, user_id, title) VALUES (%s, %s, 'M2 Test')",
+        "INSERT INTO chats (id, user_id, title) VALUES (%s, %s, 'Test')",
         (chat_id, user_id),
     )
     lease_owner = "worker-test" if status == "running" else None

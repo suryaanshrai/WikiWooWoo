@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 # Path prefix under src/wikiwoowoo -> minimum percent (lines and branches together).
-# shortcut: floors sit just under today's numbers; raise them to the spec's 85 as gaps close.
+# shortcut: floors sit just under today's numbers; raise them as gaps close.
 FLOORS: dict[str, float] = {
     "agent/validator.py": 99,
     "db/repos/tool_budget.py": 99,

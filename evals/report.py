@@ -1,4 +1,4 @@
-"""Aggregate judge replies, compute stats/gates, and write eval reports (`evals/report.py`, M7)."""
+"""Turns metrics and judge replies into a report with pass or fail gates."""
 
 from __future__ import annotations
 
@@ -33,11 +33,10 @@ DEFAULT_SEED = 20261222
 # Below this many shared cases a bootstrap interval says nothing.
 MIN_PAIRED_CASES = 5
 
-# Which cases each gate applies to (eval-design.md section 4); other gates use all cases.
+# Which cases each gate applies to; other gates use all cases.
 UNANSWERABLE_SUITES = {"hallucination-trap", "negative", "inactivity-expiry"}
 TRAP_SUITES = {"hallucination-trap", "false-premise"}
 
-# Initial thresholds from docs/06-evals-tests/eval-design.md §4 & spec §18
 THRESHOLDS: dict[str, dict[str, float]] = {
     "detailed": {
         "m1": 1.0,
@@ -73,7 +72,7 @@ def compute_composite_q(
     m5: float | None,
     m8: float | None,
 ) -> float | None:
-    """Q = 0.35*M2 + 0.15*M3 + 0.15*M4 + 0.25*M5 + 0.10*M8 (eval-design.md §2)."""
+    """Q = 0.35*M2 + 0.15*M3 + 0.15*M4 + 0.25*M5 + 0.10*M8."""
     weights = [(m2, 0.35), (m3, 0.15), (m4, 0.15), (m5, 0.25), (m8, 0.10)]
     present = [(v, w) for v, w in weights if v is not None]
     if not present:
@@ -143,7 +142,7 @@ def paired_bootstrap_diff(
 
 
 def _majority_label(labels: list[str]) -> tuple[str, bool]:
-    """Return ``(label, is_disagreement)``. Tie / no strict majority -> ``('uncertain', True)``."""
+    """Return ``(label, judges_disagree)``; without a strict majority the label is ``uncertain``."""
     counts = Counter(labels)
     most_common = counts.most_common()
     top_label, top_count = most_common[0]
@@ -164,7 +163,7 @@ def aggregate_judge_replies(
     replies: list[dict[str, Any]],
     material_ids: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Aggregate N judge JSON dicts for one run into consensus metrics.
+    """Combine the replies of all judges for one run.
 
     ``material_ids`` are the claims that count for M4 (default: every judged claim).
     """
@@ -309,7 +308,6 @@ def load_judge_replies_from_dir(
 
 
 def cohens_kappa(labels_a: list[str], labels_b: list[str]) -> float:
-    """Compute Cohen's kappa for two aligned categorical label lists."""
     if not labels_a or len(labels_a) != len(labels_b):
         return 0.0
     n = len(labels_a)
@@ -327,7 +325,7 @@ def compute_agreement(
     labels_dir: Path,
     judged_by_key: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
-    """Compare judge consensus labels against ``status: reviewed`` calibration YAMLs (D-60)."""
+    """Compare the judges with the labels that a human has reviewed."""
     human_claims: list[str] = []
     judge_claims: list[str] = []
     corr_matches = 0
@@ -565,7 +563,6 @@ def generate_report(
                 }
             )
 
-    # Group by (mode, preset)
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in enriched_runs:
         groups.setdefault((str(r["mode"]), str(r["preset"])), []).append(r)
@@ -706,7 +703,6 @@ def generate_report(
                         }
                     )
 
-    # Suite breakdown
     suite_buckets: dict[str, list[dict[str, Any]]] = {}
     for r in enriched_runs:
         primary = (r.get("suites") or ["unknown"])[0]
@@ -752,7 +748,6 @@ def generate_report(
     write_json(report_dir / "config.json", config_out)
     write_json(report_dir / "results.json", results_out)
 
-    # Render Markdown report matching eval-skill-spec.md §5
     lines: list[str] = [
         f"# Eval report {plan.get('label', 'eval')} ({utc_now_iso()[:10]})",
         (

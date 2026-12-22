@@ -1,4 +1,4 @@
-"""Unit tests for core.config and WK_SECRETS_DIR loading/redaction."""
+"""Settings and secrets."""
 
 from __future__ import annotations
 
@@ -76,9 +76,8 @@ def test_settings_defaults_and_secret_redaction(
     assert settings.RUN_COST_CAP_USD == Decimal("0.50")
     assert settings.CLARIFICATION_TTL == timedelta(hours=3)
     assert settings.INDEX_TTL == timedelta(days=7)
-    assert settings.EMAIL_VERIFICATION_ENABLED is True  # D-82
+    assert settings.EMAIL_VERIFICATION_ENABLED is True
 
-    # Secrets must never leak in repr/str
     for text in (repr(settings), str(settings), repr(settings.secrets), str(settings.secrets)):
         assert secret_val not in text
         assert "jwt-secret-key-material" not in text
@@ -107,7 +106,7 @@ def test_validate_for_role_requires_conditional_secrets(
     (tmp_path / "tavily_api_key").write_text("tvly-placeholder", encoding="utf-8")
     settings = load_settings(secrets_dir=tmp_path, enforce_secret_permissions=False)
     warnings = settings.validate_for_role("api", check_llm_yaml=True)
-    assert len(warnings) == 2  # model-presets.yaml & pricing.yaml absent before M3
+    assert len(warnings) == 2
 
 
 @pytest.mark.unit

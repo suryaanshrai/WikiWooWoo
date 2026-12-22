@@ -58,7 +58,7 @@ async def test_mail_goes_out_only_without_a_browser_ack_and_is_retried_five_time
         hdr = auth_headers(app, ctx)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            # 1. Cancel queued run -> 200 + skipped notification (D-70)
+            # A run cancelled by its user needs no notification.
             r_q = await client.post(
                 "/v1/runs",
                 headers=hdr,
@@ -75,7 +75,7 @@ async def test_mail_goes_out_only_without_a_browser_ack_and_is_retried_five_time
                 n_row = await n_cur.fetchone()
                 assert n_row is not None and n_row["status"] == "skipped"
 
-            # 2. Browser ACK inside 30s -> delivered_browser
+            # Confirmed by the browser in time: no mail.
             r_ack_run = await client.post(
                 "/v1/runs",
                 headers=hdr,
@@ -106,7 +106,7 @@ async def test_mail_goes_out_only_without_a_browser_ack_and_is_retried_five_time
             assert r_ack.status_code == 200
             assert r_ack.json()["status"] == "delivered_browser"
 
-            # 3. No ACK past 30s -> Mailpit delivery + Message-ID
+            # Not confirmed: a mail is sent.
             r_mail = await client.post(
                 "/v1/runs",
                 headers=hdr,
@@ -161,7 +161,7 @@ async def test_mail_goes_out_only_without_a_browser_ack_and_is_retried_five_time
                 assert n_row["status"] == "delivered_email"
                 assert n_row["attempts"] == 1
 
-            # 4. 5-try transient backoff -> failed while answer stays intact
+            # A mail server that stays down: five tries, then the mail is given up.
             r_fail = await client.post(
                 "/v1/runs",
                 headers=hdr,
@@ -223,13 +223,13 @@ async def test_mail_goes_out_only_without_a_browser_ack_and_is_retried_five_time
                 assert n_row is not None
                 assert n_row["status"] == "failed"
                 assert n_row["attempts"] == 5
-                # Answer row intact (FR-6)
+                # The answer itself is not affected.
                 a_cur = await conn.execute(
                     "SELECT summary FROM answers WHERE run_id = %s", (fail_run_id,)
                 )
                 assert (await a_cur.fetchone())["summary"] == "Answer survives email failure."
 
-            # 5. Permanent 550 fails immediately + verify_email scrubbed after send
+            # A refused address is not tried again; the link in a sent mail is wiped.
             async with pool.connection() as conn:
                 perm_id = new_uuid7()
                 verify_id = new_uuid7()

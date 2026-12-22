@@ -1,4 +1,4 @@
-"""Eval runner (`evals/run.py`, M7): executes planned cases against Postgres."""
+"""Runs the planned cases against an eval database and saves what each run produced."""
 
 from __future__ import annotations
 

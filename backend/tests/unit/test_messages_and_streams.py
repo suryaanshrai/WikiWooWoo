@@ -1,4 +1,4 @@
-"""Unit tests for M4: validation, templates, backoff, EventHub cap, and selftest HMAC."""
+"""Run input, notification and mail texts, stream frames and the self-test signature."""
 
 from __future__ import annotations
 
@@ -8,11 +8,7 @@ from datetime import timedelta
 import aiosmtplib
 import pytest
 
-from wikiwoowoo.api.selftest import (
-    NonceReplayCache,
-    sign_selftest_header,
-    verify_selftest_header,
-)
+from wikiwoowoo.api.selftest import NonceReplayCache, sign_selftest_header, verify_selftest_header
 from wikiwoowoo.api.sse import EventHub, format_sse_frame
 from wikiwoowoo.core.errors import RateLimitedError, ValidationAppError
 from wikiwoowoo.db.repos.events import (
@@ -26,16 +22,13 @@ from wikiwoowoo.db.repos.notifications import (
     render_run_finished_email,
 )
 from wikiwoowoo.db.repos.run_clarifications import validate_clarification_free_text
-from wikiwoowoo.db.repos.run_submission import (
-    normalize_and_validate_question,
-    validate_request_id,
-)
+from wikiwoowoo.db.repos.run_submission import normalize_and_validate_question, validate_request_id
 from wikiwoowoo.worker.emails import _is_permanent_smtp_error, compute_retry_delay
 
 pytestmark = pytest.mark.unit
 
 
-def test_run_input_validation_and_sanitization() -> None:
+def test_run_input_is_validated_and_cleaned() -> None:
     assert validate_request_id("req-2026.12_21:01") == "req-2026.12_21:01"
     with pytest.raises(ValidationAppError):
         validate_request_id("bad id with spaces")
@@ -56,7 +49,7 @@ def test_run_input_validation_and_sanitization() -> None:
     assert "\x00" not in sanitize_template_text("hi\x00there")
 
 
-def test_headlines_and_notification_payload_templates() -> None:
+def test_headlines_and_notifications_use_plain_words() -> None:
     assert "position 3" in format_queued_headline("new", queue_position=3)
     assert "2 research runs" in format_queued_headline("new", queue_wait_reason="user_cap")
     assert "00:00 UTC" in format_queued_headline("new", queue_wait_reason="spend_capped")
@@ -122,7 +115,7 @@ def test_email_templates_escape_html_and_respect_summary_flag() -> None:
     assert "&lt;high&gt;" in a_html
 
 
-def test_d78_email_retry_backoff_and_permanent_5xx() -> None:
+def test_mail_retry_waits_longer_and_permanent_errors_stop() -> None:
     assert compute_retry_delay(1) == timedelta(minutes=1)
     assert compute_retry_delay(2) == timedelta(minutes=5)
     assert compute_retry_delay(3) == timedelta(minutes=30)
@@ -133,7 +126,7 @@ def test_d78_email_retry_backoff_and_permanent_5xx() -> None:
     assert _is_permanent_smtp_error(ConnectionError("reset")) is False
 
 
-def test_event_hub_stream_cap_and_sse_framing() -> None:
+def test_streams_are_capped_and_framed() -> None:
     hub = EventHub("", max_streams_per_user=6)
     uid = uuid.uuid4()
     for i in range(6):
@@ -153,16 +146,13 @@ def test_event_hub_stream_cap_and_sse_framing() -> None:
     assert frame.startswith('id: 7\nevent: article.added\ndata: {"seq":7}\n\n')
 
 
-def test_selftest_hmac_window_and_nonce_replay() -> None:
+def test_selftest_signature_expires_and_works_once() -> None:
     key = "test-selftest-secret-key"
     cache = NonceReplayCache()
     hdr = sign_selftest_header(key, timestamp=1000, nonce="n1")
     assert verify_selftest_header(hdr, key, now=1010, nonce_cache=cache) is True
-    # Replay of same nonce must fail
     assert verify_selftest_header(hdr, key, now=1010, nonce_cache=cache) is False
-    # Expired window must fail
     hdr_old = sign_selftest_header(key, timestamp=1000, nonce="n2")
     assert verify_selftest_header(hdr_old, key, now=1100, nonce_cache=cache) is False
-    # Bad key / missing header must fail
     assert verify_selftest_header(hdr_old, "wrong-key", now=1005, nonce_cache=cache) is False
     assert verify_selftest_header(None, key, now=1005, nonce_cache=cache) is False

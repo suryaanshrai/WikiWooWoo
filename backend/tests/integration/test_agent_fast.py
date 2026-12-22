@@ -125,13 +125,11 @@ async def test_fast_answer_survives_the_purge_of_its_article(agent_env: dict[str
         )
         assert (await tcur.fetchone())["cnt"] == 2
 
-        # Phase 0 post-purge survival: purge article 101 from shared collection.
         purged = CliRunner().invoke(
             cli_app, ["article", "purge", "101", "--yes", "--db-url", agent_env["db_url"]]
         )
         assert purged.exit_code == 0, purged.output
 
-        # Answer, citations, topics, and run_evidence MUST survive intact.
         detail_after = await runs_repo.get_run_detail(conn, agent_env["ctx"], run_row["id"])
         assert detail_after["answer"]["citations"][0]["passage_text"] != ""
         ecur = await conn.execute(
