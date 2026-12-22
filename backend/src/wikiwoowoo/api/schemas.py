@@ -185,6 +185,44 @@ class PaginatedChatsResponse(BaseModel):
     has_more: bool
 
 
+class MapClaim(BaseModel):
+    text: str
+    page_ids: list[int]
+
+
+class MapQuestion(BaseModel):
+    run_id: uuid.UUID
+    chat_id: uuid.UUID
+    question: str
+    status: str
+    created_at: datetime
+    summary: str
+    page_ids: list[int]
+    topic_ids: list[uuid.UUID]
+    claims: list[MapClaim]
+
+
+class MapArticle(BaseModel):
+    page_id: int
+    title: str
+    url: str
+
+
+class MapTopic(BaseModel):
+    id: uuid.UUID
+    label: str
+
+
+class ResearchMapResponse(BaseModel):
+    """The newest answered questions; `total_questions` also counts those left out."""
+
+    chat_title: str | None = None
+    questions: list[MapQuestion]
+    articles: list[MapArticle]
+    topics: list[MapTopic]
+    total_questions: int
+
+
 class HealthResponse(BaseModel):
     status: str = "ok"
 

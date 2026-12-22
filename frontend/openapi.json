@@ -11,7 +11,7 @@
      "health"
     ],
     "summary": "Healthz",
-    "description": "Fast event-loop liveness probe (<10 ms); no DB or external calls.",
+    "description": "Alive when it answers; asks no other service.",
     "operationId": "healthz_healthz_get",
     "responses": {
      "200": {
@@ -33,7 +33,7 @@
      "health"
     ],
     "summary": "Readyz",
-    "description": "Check Postgres connectivity, Alembic head, EventHub LISTEN, and spend_capped.",
+    "description": "Ready when the database answers, its schema is current and live events are connected.",
     "operationId": "readyz_readyz_get",
     "responses": {
      "200": {
@@ -1048,13 +1048,63 @@
     }
    }
   },
+  "/v1/map": {
+   "get": {
+    "tags": [
+     "map"
+    ],
+    "summary": "Get Research Map",
+    "operationId": "get_research_map_v1_map_get",
+    "parameters": [
+     {
+      "name": "chat_id",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "uuid"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Chat Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ResearchMapResponse"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/notifications/{notification_id}/ack": {
    "post": {
     "tags": [
      "notifications"
     ],
     "summary": "Ack Notification",
-    "description": "Acknowledge browser delivery (session JWT only; personal tokens rejected).",
+    "description": "Mark a notification as seen in the browser, so no email follows.",
     "operationId": "ack_notification_v1_notifications__notification_id__ack_post",
     "parameters": [
      {
@@ -1098,7 +1148,7 @@
      "streaming"
     ],
     "summary": "Stream Run Events",
-    "description": "SSE replay + live stream for one run (Last-Event-ID, EventHub, 5s poll fallback).",
+    "description": "Send the events after ``Last-Event-ID``, then new ones until the run ends.",
     "operationId": "stream_run_events_v1_runs__run_id__events_get",
     "parameters": [
      {
@@ -1140,7 +1190,7 @@
      "streaming"
     ],
     "summary": "Stream User Signals",
-    "description": "Non-replayed user signal stream starting with a ``hello`` reconciliation frame.",
+    "description": "Send a ``hello`` with the current state, then signals; missed signals are not repeated.",
     "operationId": "stream_user_signals_v1_stream_get",
     "responses": {
      "200": {
@@ -1160,7 +1210,7 @@
      "selftest"
     ],
     "summary": "Selftest Stream",
-    "description": "Emit 3 SSE ticks at 0s, 2s, 4s (D-79 C-3); rejects bad HMAC with 404.",
+    "description": "Send three events two seconds apart; a bad signature gets a 404.",
     "operationId": "selftest_stream_v1__selftest_stream_get",
     "responses": {
      "200": {
@@ -1180,7 +1230,7 @@
      "config"
     ],
     "summary": "Public Config",
-    "description": "Turnstile site key (empty when captcha is disabled) registration mode, email verification flag.",
+    "description": "Turnstile site key (empty = captcha off), registration mode, verification flag.",
     "operationId": "public_config_v1_config_get",
     "responses": {
      "200": {
@@ -1678,6 +1728,135 @@
      "password"
     ],
     "title": "LoginRequest"
+   },
+   "MapArticle": {
+    "properties": {
+     "page_id": {
+      "type": "integer",
+      "title": "Page Id"
+     },
+     "title": {
+      "type": "string",
+      "title": "Title"
+     },
+     "url": {
+      "type": "string",
+      "title": "Url"
+     }
+    },
+    "type": "object",
+    "required": [
+     "page_id",
+     "title",
+     "url"
+    ],
+    "title": "MapArticle"
+   },
+   "MapClaim": {
+    "properties": {
+     "text": {
+      "type": "string",
+      "title": "Text"
+     },
+     "page_ids": {
+      "items": {
+       "type": "integer"
+      },
+      "type": "array",
+      "title": "Page Ids"
+     }
+    },
+    "type": "object",
+    "required": [
+     "text",
+     "page_ids"
+    ],
+    "title": "MapClaim"
+   },
+   "MapQuestion": {
+    "properties": {
+     "run_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Run Id"
+     },
+     "chat_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Chat Id"
+     },
+     "question": {
+      "type": "string",
+      "title": "Question"
+     },
+     "status": {
+      "type": "string",
+      "title": "Status"
+     },
+     "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "title": "Created At"
+     },
+     "summary": {
+      "type": "string",
+      "title": "Summary"
+     },
+     "page_ids": {
+      "items": {
+       "type": "integer"
+      },
+      "type": "array",
+      "title": "Page Ids"
+     },
+     "topic_ids": {
+      "items": {
+       "type": "string",
+       "format": "uuid"
+      },
+      "type": "array",
+      "title": "Topic Ids"
+     },
+     "claims": {
+      "items": {
+       "$ref": "#/components/schemas/MapClaim"
+      },
+      "type": "array",
+      "title": "Claims"
+     }
+    },
+    "type": "object",
+    "required": [
+     "run_id",
+     "chat_id",
+     "question",
+     "status",
+     "created_at",
+     "summary",
+     "page_ids",
+     "topic_ids",
+     "claims"
+    ],
+    "title": "MapQuestion"
+   },
+   "MapTopic": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Id"
+     },
+     "label": {
+      "type": "string",
+      "title": "Label"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "label"
+    ],
+    "title": "MapTopic"
    },
    "MePatchRequest": {
     "properties": {
@@ -2205,6 +2384,55 @@
      "password"
     ],
     "title": "RegisterRequest"
+   },
+   "ResearchMapResponse": {
+    "properties": {
+     "chat_title": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Chat Title"
+     },
+     "questions": {
+      "items": {
+       "$ref": "#/components/schemas/MapQuestion"
+      },
+      "type": "array",
+      "title": "Questions"
+     },
+     "articles": {
+      "items": {
+       "$ref": "#/components/schemas/MapArticle"
+      },
+      "type": "array",
+      "title": "Articles"
+     },
+     "topics": {
+      "items": {
+       "$ref": "#/components/schemas/MapTopic"
+      },
+      "type": "array",
+      "title": "Topics"
+     },
+     "total_questions": {
+      "type": "integer",
+      "title": "Total Questions"
+     }
+    },
+    "type": "object",
+    "required": [
+     "questions",
+     "articles",
+     "topics",
+     "total_questions"
+    ],
+    "title": "ResearchMapResponse",
+    "description": "The newest answered questions; `total_questions` also counts those left out."
    },
    "RunBudgetResponse": {
     "properties": {
