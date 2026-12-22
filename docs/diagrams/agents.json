@@ -1,0 +1,448 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "How does the research decide what to do next?",
+    "output": "agents.html",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/suryaanshrai/WikiWooWoo",
+      "revision": "21e373efbc2cd81886956a1cae2b1ae98cd9bd15"
+    },
+    "legend": {
+      "entries": {
+        "backend": {
+          "label": "Code"
+        },
+        "frontend": {
+          "label": "Model call"
+        },
+        "security": {
+          "label": "Decision or check"
+        },
+        "external": {
+          "label": "Wikipedia"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "fast",
+      "label": "Fast: rule decides"
+    },
+    {
+      "id": "both",
+      "label": "Both modes"
+    },
+    {
+      "id": "detailed",
+      "label": "Detailed: model decides"
+    },
+    {
+      "id": "tools",
+      "label": "Detailed: tools"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "f_search",
+      "lane": "fast",
+      "col": 0,
+      "type": "external",
+      "label": "Search",
+      "sublabel": "once",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/fast_graph.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/agent/search_tools.py"
+        }
+      ]
+    },
+    {
+      "id": "f_pick",
+      "lane": "fast",
+      "col": 1,
+      "type": "frontend",
+      "label": "Pick articles",
+      "sublabel": "2, or 3 to compare",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/fast_graph.py"
+        }
+      ]
+    },
+    {
+      "id": "f_read",
+      "lane": "fast",
+      "col": 2,
+      "type": "external",
+      "label": "Read articles",
+      "sublabel": "and find passages",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/fast_graph.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/agent/fetch_tool.py"
+        }
+      ]
+    },
+    {
+      "id": "f_write",
+      "lane": "fast",
+      "col": 3,
+      "type": "frontend",
+      "label": "Write",
+      "sublabel": "claims with sources",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/shared_nodes.py"
+        }
+      ]
+    },
+    {
+      "id": "f_check",
+      "lane": "fast",
+      "col": 4,
+      "type": "security",
+      "label": "Check citations",
+      "sublabel": "in code",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/validator.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/agent/shared_nodes.py"
+        }
+      ]
+    },
+    {
+      "id": "f_rule",
+      "lane": "fast",
+      "col": 5,
+      "type": "security",
+      "label": "Part missing?",
+      "sublabel": "rule in code",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/fast_graph.py"
+        }
+      ]
+    },
+    {
+      "id": "analyze",
+      "lane": "both",
+      "col": 0,
+      "type": "frontend",
+      "label": "Analyze",
+      "sublabel": "what is asked?",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/shared_nodes.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/agent/ambiguity.py"
+        }
+      ]
+    },
+    {
+      "id": "save",
+      "lane": "both",
+      "col": 5,
+      "type": "backend",
+      "label": "Save answer",
+      "sublabel": "with its gaps",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/shared_nodes.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/run_endings.py"
+        }
+      ]
+    },
+    {
+      "id": "d_plan",
+      "lane": "detailed",
+      "col": 0,
+      "type": "frontend",
+      "label": "Planner",
+      "sublabel": "up to 6 parts",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/detailed_graph.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/agent/plan.py"
+        }
+      ]
+    },
+    {
+      "id": "d_lookup",
+      "lane": "detailed",
+      "col": 1,
+      "type": "backend",
+      "label": "Look up parts",
+      "sublabel": "stored passages",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/detailed_graph.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/agent/evidence.py"
+        }
+      ]
+    },
+    {
+      "id": "d_decide",
+      "lane": "detailed",
+      "col": 2,
+      "type": "security",
+      "label": "Researcher",
+      "sublabel": "model picks next step",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/detailed_graph.py"
+        }
+      ]
+    },
+    {
+      "id": "d_write",
+      "lane": "detailed",
+      "col": 3,
+      "type": "frontend",
+      "label": "Write",
+      "sublabel": "claims with sources",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/shared_nodes.py"
+        }
+      ]
+    },
+    {
+      "id": "d_check",
+      "lane": "detailed",
+      "col": 4,
+      "type": "security",
+      "label": "Check citations",
+      "sublabel": "in code",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/validator.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/agent/shared_nodes.py"
+        }
+      ]
+    },
+    {
+      "id": "d_judge",
+      "lane": "detailed",
+      "col": 5,
+      "type": "security",
+      "label": "Judge",
+      "sublabel": "second model",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/detailed_graph.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/agent/prompts.py"
+        }
+      ]
+    },
+    {
+      "id": "d_read",
+      "lane": "tools",
+      "col": 1,
+      "type": "external",
+      "label": "Read articles",
+      "sublabel": "and index them",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/fetch_tool.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/tool_budget.py"
+        }
+      ]
+    },
+    {
+      "id": "d_search",
+      "lane": "tools",
+      "col": 2,
+      "type": "external",
+      "label": "Search",
+      "sublabel": "Wikipedia",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/search_tools.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/tool_budget.py"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "go-fast",
+      "from": "analyze",
+      "to": "f_search",
+      "label": "Fast",
+      "variant": "emphasis"
+    },
+    {
+      "id": "go-detailed",
+      "from": "analyze",
+      "to": "d_plan",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "route": "straight",
+      "label": "Detailed",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f1",
+      "from": "f_search",
+      "to": "f_pick"
+    },
+    {
+      "id": "f2",
+      "from": "f_pick",
+      "to": "f_read"
+    },
+    {
+      "id": "f3",
+      "from": "f_read",
+      "to": "f_write"
+    },
+    {
+      "id": "f4",
+      "from": "f_write",
+      "to": "f_check"
+    },
+    {
+      "id": "f5",
+      "from": "f_check",
+      "to": "f_rule"
+    },
+    {
+      "id": "f-again",
+      "from": "f_rule",
+      "to": "f_search",
+      "role": "return",
+      "fromSide": "top",
+      "toSide": "top",
+      "route": "up-channel",
+      "label": "yes: one more round",
+      "variant": "dashed"
+    },
+    {
+      "id": "f-stop",
+      "from": "f_rule",
+      "to": "save",
+      "label": "no, or limit reached",
+      "variant": "emphasis"
+    },
+    {
+      "id": "d1",
+      "from": "d_plan",
+      "to": "d_lookup"
+    },
+    {
+      "id": "d2",
+      "from": "d_lookup",
+      "to": "d_decide"
+    },
+    {
+      "id": "d-finish",
+      "from": "d_decide",
+      "to": "d_write",
+      "label": "done, or limit",
+      "variant": "emphasis"
+    },
+    {
+      "id": "d3",
+      "from": "d_write",
+      "to": "d_check"
+    },
+    {
+      "id": "d4",
+      "from": "d_check",
+      "to": "d_judge"
+    },
+    {
+      "id": "d-search",
+      "from": "d_decide",
+      "to": "d_search",
+      "label": "search"
+    },
+    {
+      "id": "d-found",
+      "from": "d_search",
+      "to": "d_decide",
+      "role": "return",
+      "variant": "dashed"
+    },
+    {
+      "id": "d-read",
+      "from": "d_decide",
+      "to": "d_read",
+      "label": "read"
+    },
+    {
+      "id": "d-lookup-again",
+      "from": "d_read",
+      "to": "d_lookup",
+      "role": "return",
+      "variant": "dashed"
+    },
+    {
+      "id": "d-revise",
+      "from": "d_judge",
+      "to": "d_decide",
+      "role": "return",
+      "label": "evidence missing: back once",
+      "variant": "dashed"
+    },
+    {
+      "id": "d-stop",
+      "from": "d_judge",
+      "to": "save",
+      "label": "good enough",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "The limits stop both modes",
+      "items": [
+        "At most 3 searches and 3 articles per question. The database counts them before each call goes out (db/repos/tool_budget.py).",
+        "When nothing is left, the answer is written from what was found, and says what is missing."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Citations are checked in code",
+      "items": [
+        "Each claim must name stored passages. A claim that names none is removed and listed as a gap.",
+        "If too many claims fail, the writer first tries once more (agent/validator.py)."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Not drawn",
+      "items": [
+        "If a question has several clear meanings, the run asks the user first.",
+        "The judge can also have unsupported claims rewritten; the citations are then checked again.",
+        "Select a box to open its files."
+      ]
+    }
+  ]
+}
