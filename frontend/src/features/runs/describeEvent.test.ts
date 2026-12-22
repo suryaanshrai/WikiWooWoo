@@ -32,4 +32,11 @@ describe('toSteps', () => {
     expect(step.text).not.toContain('\n')
     expect(step.text.length).toBeLessThan(130)
   })
+
+  it('shows the place in the line only until the run has started', () => {
+    const queued = { ...lookup(1, ''), type: 'run.queued', headline: 'Waiting in line (position 1)' }
+    const started = { ...lookup(2, ''), type: 'run.started', headline: 'Getting started' }
+    expect(toSteps([queued]).map((s) => s.text)).toEqual(['Waiting in line (position 1)'])
+    expect(toSteps([queued, started]).map((s) => s.text)).toEqual(['Getting started'])
+  })
 })

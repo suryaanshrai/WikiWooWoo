@@ -31,6 +31,8 @@ export function toSteps(events: RunEvent[]) {
     const text = describeEvent(e)
     if (text === null) continue
     const payload = (e.payload ?? {}) as Record<string, unknown>
+    // The place in the line says nothing any more once the run has started.
+    if (e.type === 'run.started' && steps.at(-1)?.type === 'run.queued') steps.pop()
     const last = steps.at(-1)
     if (e.type !== 'retrieval.completed') steps.push({ ...e, text, parts: strings(payload.parts) })
     else if (last?.type !== e.type) steps.push({ ...e, text, parts: strings([payload.query]) })
