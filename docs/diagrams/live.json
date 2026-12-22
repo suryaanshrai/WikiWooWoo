@@ -1,0 +1,323 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "How does the browser learn what happens, and what if nobody is watching?",
+    "output": "live.html",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/suryaanshrai/WikiWooWoo",
+      "revision": "05b0c913236087a1e4b407f19fd4b33a50c5b6d7"
+    },
+    "legend": {
+      "entries": {
+        "emphasis": {
+          "label": "main step"
+        },
+        "dashed": {
+          "label": "wake-up, or later"
+        },
+        "default": {
+          "label": "other step"
+        },
+        "return": {
+          "label": "answer or signal"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "browser",
+      "type": "frontend",
+      "label": "Browser app",
+      "sublabel": "open tab",
+      "sources": [
+        {
+          "path": "frontend/src/lib/sse/fetchStream.ts"
+        },
+        {
+          "path": "frontend/src/lib/notifications/coordinator.ts"
+        },
+        {
+          "path": "frontend/src/features/runs/RunBlock.tsx"
+        }
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "API",
+      "sublabel": "event hub",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/api/sse.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/api/routes/streams.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/api/routes/notifications.py"
+        }
+      ]
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "Postgres",
+      "sublabel": "events + states",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/events.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/notifications.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/outbox.py"
+        }
+      ]
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "Worker",
+      "sublabel": "one or more",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/worker/runner.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/worker/leader.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/worker/emails.py"
+        }
+      ]
+    },
+    {
+      "id": "mail",
+      "type": "external",
+      "label": "SMTP server",
+      "sublabel": "email",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/worker/emails.py"
+        }
+      ]
+    }
+  ],
+  "segments": [
+    {
+      "from": 154,
+      "to": 332,
+      "label": "A step happens"
+    },
+    {
+      "from": 362,
+      "to": 506,
+      "label": "After a reload or a lost connection"
+    },
+    {
+      "from": 536,
+      "to": 784,
+      "label": "The run ends, a tab is open"
+    },
+    {
+      "from": 814,
+      "to": 956,
+      "label": "Nobody confirms within 30 s"
+    },
+    {
+      "from": 986,
+      "to": 1208,
+      "label": "The email cannot be sent"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "worker",
+      "to": "db",
+      "y": 184,
+      "label": "save event + NOTIFY",
+      "variant": "emphasis",
+      "note": "one transaction; events of a run are numbered 1, 2, 3, ..."
+    },
+    {
+      "id": "m2",
+      "from": "db",
+      "to": "api",
+      "y": 246,
+      "label": "NOTIFY: new event",
+      "variant": "dashed"
+    },
+    {
+      "id": "m3",
+      "from": "api",
+      "to": "db",
+      "y": 280,
+      "label": "read the new events"
+    },
+    {
+      "id": "m4",
+      "from": "api",
+      "to": "browser",
+      "y": 314,
+      "label": "live event",
+      "variant": "return"
+    },
+    {
+      "id": "m5",
+      "from": "browser",
+      "to": "api",
+      "y": 392,
+      "label": "last number seen",
+      "variant": "emphasis",
+      "note": "a reloaded page first loads the run with its events so far"
+    },
+    {
+      "id": "m6",
+      "from": "api",
+      "to": "db",
+      "y": 454,
+      "label": "read events after it"
+    },
+    {
+      "id": "m7",
+      "from": "api",
+      "to": "browser",
+      "y": 488,
+      "label": "missed events, then live",
+      "variant": "return"
+    },
+    {
+      "id": "m8",
+      "from": "worker",
+      "to": "db",
+      "y": 566,
+      "label": "end the run",
+      "variant": "emphasis",
+      "note": "one transaction: answer, last event, notification (pending_browser)"
+    },
+    {
+      "id": "m9",
+      "from": "db",
+      "to": "api",
+      "y": 638,
+      "label": "NOTIFY: run ended",
+      "variant": "dashed"
+    },
+    {
+      "id": "m10",
+      "from": "api",
+      "to": "browser",
+      "y": 672,
+      "label": "notification",
+      "variant": "return"
+    },
+    {
+      "id": "m11",
+      "from": "browser",
+      "to": "api",
+      "y": 706,
+      "label": "confirm",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m12",
+      "from": "api",
+      "to": "db",
+      "y": 740,
+      "label": "delivered_browser",
+      "note": "an email that still waits is not sent"
+    },
+    {
+      "id": "m13",
+      "from": "worker",
+      "to": "db",
+      "y": 844,
+      "label": "write an email",
+      "variant": "emphasis",
+      "note": "checked every 5 s by the elected worker (pending_email)"
+    },
+    {
+      "id": "m14",
+      "from": "worker",
+      "to": "mail",
+      "y": 904,
+      "label": "send email",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m15",
+      "from": "worker",
+      "to": "db",
+      "y": 938,
+      "label": "delivered_email"
+    },
+    {
+      "id": "m16",
+      "from": "mail",
+      "to": "worker",
+      "y": 1016,
+      "label": "error",
+      "variant": "return"
+    },
+    {
+      "id": "m17",
+      "from": "worker",
+      "to": "db",
+      "y": 1050,
+      "label": "try again later",
+      "variant": "dashed",
+      "note": "after 1, 5 and 30 min, then after 6 h (pending_retry)"
+    },
+    {
+      "id": "m18",
+      "from": "worker",
+      "to": "db",
+      "y": 1112,
+      "label": "give up",
+      "variant": "emphasis",
+      "note": "after 5 attempts, or at once if the error is final (failed)"
+    },
+    {
+      "id": "m19",
+      "from": "api",
+      "to": "browser",
+      "y": 1174,
+      "label": "not delivered",
+      "variant": "return",
+      "note": "shown beside the answer"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Nothing is missed",
+      "items": [
+        "NOTIFY only says that there is something new. The API always reads the events from the table.",
+        "If a NOTIFY is lost, the stream still looks every 5 seconds."
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "The answer comes first",
+      "items": [
+        "The answer is saved before anybody is told. A failed email never hides it.",
+        "If the user cancels a run, there is no notification."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Where to look",
+      "items": [
+        "One notification per run, with its state: db/repos/notifications.py",
+        "Emails and their retries: worker/emails.py",
+        "Select a part at the top to open its files."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,361 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "How does an article become a source for a claim?",
+    "output": "articles.html",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/suryaanshrai/WikiWooWoo",
+      "revision": "05b0c913236087a1e4b407f19fd4b33a50c5b6d7"
+    },
+    "legend": {
+      "entries": {
+        "backend": {
+          "label": "Code"
+        },
+        "frontend": {
+          "label": "Model call"
+        },
+        "security": {
+          "label": "Decision or check"
+        },
+        "external": {
+          "label": "Wikipedia"
+        },
+        "database": {
+          "label": "Saved in Postgres"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "side",
+      "label": "Wait, or go on without it"
+    },
+    {
+      "id": "once",
+      "label": "Get the article"
+    },
+    {
+      "id": "run",
+      "label": "Use it in one run"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "wait",
+      "lane": "side",
+      "col": 1,
+      "type": "backend",
+      "label": "Wait",
+      "sublabel": "then use its result",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/indexing/pipeline.py"
+        }
+      ]
+    },
+    {
+      "id": "failed",
+      "lane": "side",
+      "col": 3,
+      "type": "backend",
+      "label": "Not read",
+      "sublabel": "reason is shown",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/fetch_tool.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/indexing/pipeline.py"
+        }
+      ]
+    },
+    {
+      "id": "search",
+      "lane": "once",
+      "col": 0,
+      "type": "external",
+      "label": "Search",
+      "sublabel": "finds articles",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/search_tools.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/sources/wikimedia.py"
+        }
+      ]
+    },
+    {
+      "id": "claim",
+      "lane": "once",
+      "col": 1,
+      "type": "security",
+      "label": "Stored already?",
+      "sublabel": "if not, claim it",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/indexing/pipeline.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/collection.py"
+        }
+      ]
+    },
+    {
+      "id": "load",
+      "lane": "once",
+      "col": 2,
+      "type": "external",
+      "label": "Download",
+      "sublabel": "article HTML",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/sources/wikimedia.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/sources/limiter.py"
+        }
+      ]
+    },
+    {
+      "id": "split",
+      "lane": "once",
+      "col": 3,
+      "type": "backend",
+      "label": "Text, passages",
+      "sublabel": "up to 512 tokens",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/sources/extractor.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/indexing/chunker.py"
+        }
+      ]
+    },
+    {
+      "id": "embed",
+      "lane": "once",
+      "col": 4,
+      "type": "frontend",
+      "label": "Embeddings",
+      "sublabel": "one per passage",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/llm/embeddings.py"
+        }
+      ]
+    },
+    {
+      "id": "store",
+      "lane": "once",
+      "col": 5,
+      "type": "database",
+      "label": "Store",
+      "sublabel": "kept for 7 days",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/collection.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/indexing/purge.py"
+        }
+      ]
+    },
+    {
+      "id": "find",
+      "lane": "run",
+      "col": 1,
+      "type": "backend",
+      "label": "Find passages",
+      "sublabel": "meaning + words",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/retrieval/strategies.py"
+        }
+      ]
+    },
+    {
+      "id": "copy",
+      "lane": "run",
+      "col": 2,
+      "type": "database",
+      "label": "Copy for the run",
+      "sublabel": "labels E1, E2, ...",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/retrieval/snapshots.py"
+        }
+      ]
+    },
+    {
+      "id": "write",
+      "lane": "run",
+      "col": 3,
+      "type": "frontend",
+      "label": "Write",
+      "sublabel": "claims with labels",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/prompts.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/agent/shared_nodes.py"
+        }
+      ]
+    },
+    {
+      "id": "check",
+      "lane": "run",
+      "col": 4,
+      "type": "security",
+      "label": "Check citations",
+      "sublabel": "in code",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/validator.py"
+        }
+      ]
+    },
+    {
+      "id": "answer",
+      "lane": "run",
+      "col": 5,
+      "type": "database",
+      "label": "Answer",
+      "sublabel": "with its sources",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/run_endings.py"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "a1",
+      "from": "search",
+      "to": "claim"
+    },
+    {
+      "id": "a-new",
+      "from": "claim",
+      "to": "load",
+      "label": "no",
+      "variant": "emphasis"
+    },
+    {
+      "id": "a2",
+      "from": "load",
+      "to": "split"
+    },
+    {
+      "id": "a3",
+      "from": "split",
+      "to": "embed"
+    },
+    {
+      "id": "a4",
+      "from": "embed",
+      "to": "store"
+    },
+    {
+      "id": "a-busy",
+      "from": "claim",
+      "to": "wait",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "route": "straight",
+      "label": "another run reads it"
+    },
+    {
+      "id": "a-reuse",
+      "from": "claim",
+      "to": "find",
+      "label": "yes: reuse",
+      "variant": "emphasis"
+    },
+    {
+      "id": "a-new-ready",
+      "from": "store",
+      "to": "find",
+      "label": "ready for every run",
+      "variant": "emphasis"
+    },
+    {
+      "id": "a-fail",
+      "from": "load",
+      "to": "failed",
+      "role": "error",
+      "label": "failed",
+      "variant": "dashed"
+    },
+    {
+      "id": "a5",
+      "from": "find",
+      "to": "copy"
+    },
+    {
+      "id": "a6",
+      "from": "copy",
+      "to": "write"
+    },
+    {
+      "id": "a7",
+      "from": "write",
+      "to": "check",
+      "fromSide": "right",
+      "toSide": "left",
+      "route": "straight"
+    },
+    {
+      "id": "a-ok",
+      "from": "check",
+      "to": "answer",
+      "variant": "emphasis"
+    },
+    {
+      "id": "a-again",
+      "from": "check",
+      "to": "write",
+      "role": "return",
+      "fromSide": "bottom",
+      "toSide": "bottom",
+      "route": "bottom-channel",
+      "label": "once more",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Read once",
+      "items": [
+        "One row per article decides who downloads it. Other runs wait and use the result (db/repos/collection.py).",
+        "A stored article costs no download, so it does not count toward the 3 per question."
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Old answers stay complete",
+      "items": [
+        "A run keeps its own copy of the passages it found. Stored articles can expire without breaking an answer.",
+        "A passage keeps its article, section and link."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "When something fails",
+      "items": [
+        "A failed download gives its place back, but a run stops downloading after 3 failures. It goes on with what it has.",
+        "A claim that cites no passage of this run is removed and listed as a gap.",
+        "Select a box to open its files."
+      ]
+    }
+  ]
+}
