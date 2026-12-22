@@ -29,6 +29,7 @@ async def run_question(
     question: str,
     mode: str,
     interactive: bool = False,
+    chat_id: uuid.UUID | None = None,
     **settings: Any,
 ) -> dict[str, Any]:
     """Run one question to its end (or its clarification pause) and return the run detail."""
@@ -39,7 +40,12 @@ async def run_question(
         settings=make_agent_settings(**({"FAST_LIGHT_JUDGE_ENABLED": False} | settings)),
     )
     row = await submit_and_admit(
-        env["app_pool"], env["ctx"], question=question, mode=mode, interactive=interactive
+        env["app_pool"],
+        env["ctx"],
+        question=question,
+        mode=mode,
+        interactive=interactive,
+        chat_id=chat_id,
     )
     await runner(execution_context(env, row))
     return await load_detail(env, row["id"])
@@ -68,6 +74,7 @@ async def submit_and_admit(
     question: str,
     mode: str,
     interactive: bool = True,
+    chat_id: uuid.UUID | None = None,
     worker_id: str = "w-test",
 ) -> dict[str, Any]:
     async with app_pool.connection() as conn:
@@ -78,7 +85,7 @@ async def submit_and_admit(
             question=question,
             mode=mode,  # type: ignore[arg-type]
             interactive=interactive,
-            chat_id=None,
+            chat_id=chat_id,
             preset_id=f"{mode}-p6-v1",
             models={},
             embedding_model="openai:text-embedding-3-small",

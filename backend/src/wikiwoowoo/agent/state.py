@@ -19,7 +19,8 @@ class ResearchState(TypedDict):
     chat_id: str
     mode: Literal["fast", "detailed"]
     flow_version: int
-    question: str
+    question: str  # as typed, until analyze rewrites a follow-up to make sense on its own
+    history: NotRequired[list[dict[str, str]]]  # only for analyze: never evidence for an answer
     interactive: bool
     preset_id: str
     models: dict[str, Any]

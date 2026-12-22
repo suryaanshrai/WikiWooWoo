@@ -216,6 +216,7 @@ def make_analysis(**over: Any) -> dict[str, Any]:
         "candidate_titles": [],
         "first_query": "first query",
         "parts": [],
+        "standalone_question": "",
         "out_of_scope": False,
         "out_of_scope_reason": "",
     } | over

@@ -74,6 +74,7 @@ async def test_detailed_mode_revises_once_at_most(agent_env: dict[str, Any]) -> 
                 "candidate_titles": [],
                 "first_query": "Rust language",
                 "parts": [],
+                "standalone_question": "",
                 "out_of_scope": False,
                 "out_of_scope_reason": "",
             }

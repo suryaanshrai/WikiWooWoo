@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from wikiwoowoo.llm.schemas import StrictLLMOutput
 
@@ -32,6 +32,9 @@ class ClarificationReply(BaseModel):
 class AnalyzeInitialOutput(StrictLLMOutput):
     """Structured output of initial ``analyze`` pass (before any search)."""
 
+    standalone_question: str = Field(
+        description="Empty, unless the prompt shows earlier answers and asks for a rewrite."
+    )
     question_type: Literal[
         "simple",
         "composite",

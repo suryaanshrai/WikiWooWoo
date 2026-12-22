@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import replace
 from typing import Any
 
@@ -72,6 +73,7 @@ async def test_fast_answer_survives_the_purge_of_its_article(agent_env: dict[str
                 "candidate_titles": [],
                 "first_query": "Python programming language",
                 "parts": [],
+                "standalone_question": "",
                 "out_of_scope": False,
                 "out_of_scope_reason": "",
             }
@@ -476,3 +478,107 @@ async def test_cited_article_has_its_picture_also_when_it_was_stored_without_one
         detail = await run_question(agent_env, wiki, script, question="Who made Go?", mode="fast")
         assert [c["picture"] for c in detail["answer"]["citations"]] == [known]
         assert len(wiki.fetch_calls) == fetches
+
+
+_FOLLOW_UP = "And who designed it?"
+_REWRITTEN = "Who designed the Go programming language?"
+
+
+def _go_script(rewritten: str = "", **over: Any) -> ScriptedModel:
+    replies = {
+        "analyze": make_analysis(standalone_question=rewritten),
+        "write": make_answer(WRITTEN[0], summary="Google designed Go."),
+    }
+    return ScriptedModel(**(replies | over))
+
+
+async def test_follow_up_is_rewritten_once_from_the_chat_also_after_a_crash(
+    agent_env: dict[str, Any],
+) -> None:
+    first_script = _go_script("Something the model made up")
+    first = await run_question(
+        agent_env, go_wiki(), first_script, question="What is Go?", mode="fast"
+    )
+    assert "earlier_answer" not in first_script.prompts["analyze"][0]
+    assert "Question: What is Go?" in first_script.prompts["write"][0]
+
+    script = _go_script(_REWRITTEN, write=[ValueError("worker died"), make_answer(WRITTEN[0])])
+    runner = make_runner(
+        agent_env,
+        wiki=go_wiki(),
+        gateway=FakeGateway(script),
+        settings=make_agent_settings(FAST_LIGHT_JUDGE_ENABLED=False),
+    )
+    row = await submit_and_admit(
+        agent_env["app_pool"],
+        agent_env["ctx"],
+        question=_FOLLOW_UP,
+        mode="fast",
+        chat_id=first["chat_id"],
+    )
+    with pytest.raises(ValueError, match="worker died"):
+        await runner(execution_context(agent_env, row))
+    async with agent_env["app_pool"].connection() as conn:
+        await run_queue.requeue_run_on_drain(conn, run_id=row["id"], worker_id="w-test")
+        again = await run_queue.admit_next_run(conn, worker_id="w-test")
+        await conn.commit()
+    assert again is not None
+    await runner(execution_context(agent_env, again))
+
+    [analyze] = script.prompts["analyze"]
+    assert "Question: What is Go?\nAnswer: Go was designed at Google." in analyze
+    assert analyze.endswith(f"Question: {_FOLLOW_UP}")
+    for prompt in script.prompts["write"]:
+        assert _REWRITTEN in prompt
+        assert _FOLLOW_UP not in prompt
+        assert "earlier_answer" not in prompt
+    detail = await load_detail(agent_env, row["id"])
+    assert (detail["status"], detail["question"]) == ("completed", _FOLLOW_UP)
+    headlines = [e["headline"] for e in await load_events(agent_env, row["id"])]
+    assert headlines.count(f"Understood as: {_REWRITTEN}") == 1
+
+
+async def test_history_stays_in_its_chat_and_shortens_older_answers(
+    agent_env: dict[str, Any],
+) -> None:
+    chat_id = None
+    for n in range(1, 4):
+        detail = await run_question(
+            agent_env, go_wiki(), _go_script(), question=f"Go {n}?", mode="fast", chat_id=chat_id
+        )
+        chat_id = detail["chat_id"]
+
+    script = _go_script()
+    await run_question(
+        agent_env, go_wiki(), script, question=_FOLLOW_UP, mode="fast", chat_id=chat_id
+    )
+    turns = [
+        "Question: Go 1?\nAnswer: Google designed Go.\n",
+        "Question: Go 2?\nAnswer: Go was designed at Google.\n",
+        "Question: Go 3?\nAnswer: Go was designed at Google.\n",
+    ]
+    places = [script.prompts["analyze"][0].find(turn) for turn in turns]
+    assert -1 not in places
+    assert places == sorted(places)
+
+    # A long text is researched as it was pasted.
+    long_question = "Is this right? " + "Go was designed at Google. " * 20
+    long_script = _go_script("Is it right?")
+    await run_question(
+        agent_env, go_wiki(), long_script, question=long_question, mode="fast", chat_id=chat_id
+    )
+    assert "earlier_answer" not in long_script.prompts["analyze"][0]
+    assert long_question.strip() in long_script.prompts["write"][0]
+
+    other_id = uuid.uuid4()
+    async with agent_env["app_pool"].connection() as conn:
+        await conn.execute(
+            "INSERT INTO users (id, email, password_hash, status) "
+            "VALUES (%s, 'other@example.com', 'hash', 'active')",
+            (other_id,),
+        )
+    other_user = agent_env | {"ctx": replace(agent_env["ctx"], user_id=other_id)}
+    for env in (agent_env, other_user):
+        new_chat = _go_script()
+        await run_question(env, go_wiki(), new_chat, question=_FOLLOW_UP, mode="fast")
+        assert "earlier_answer" not in new_chat.prompts["analyze"][0]
