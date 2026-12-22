@@ -46,7 +46,7 @@ Page: [`/architecture/agents`](http://localhost:8080/architecture/agents). Code:
 
 The research is a LangGraph graph. Each step is saved, so a restart repeats at most one step. The user picks fast or detailed mode; the choice is saved in the account.
 
-- **Follow-up questions.** The first step also sees the earlier answered questions of the chat and rewrites a follow-up so that it makes sense alone. Every question is its own run, with its own limits.
+- **Follow-up questions.** The first step also sees the earlier answered questions of the chat, with the gaps shown under the newest two, and rewrites a follow-up so that it makes sense alone. "Address the gaps" becomes a question for the missing facts. Every question is its own run, with its own limits.
 - **Long questions.** A question of more than 300 characters is taken as it is and never used as one lookup. It is split into parts: in fast mode by the *Analyze* step, without an extra model call, in detailed mode by the *Planner*, about one part per claim.
 - **Several meanings.** If a question is ambiguous ("Mercury"), the run asks the user and gives up its slot while it waits. Senders that cannot answer set `interactive: false` and get a short answer for the two most likely meanings.
 - **Second look.** Fast mode does one more round if the draft says that something is missing. In detailed mode, a second model judges the draft and can send the run back once.

@@ -538,6 +538,32 @@ async def test_follow_up_is_rewritten_once_from_the_chat_also_after_a_crash(
     assert headlines.count(f"Understood as: {_REWRITTEN}") == 1
 
 
+async def test_follow_up_about_the_gaps_sees_them_and_researches_them(
+    agent_env: dict[str, Any],
+) -> None:
+    first = await run_question(
+        agent_env,
+        go_wiki(),
+        _go_script(write=make_answer(WRITTEN[0], gaps=[_EVEREST_GAP])),
+        question="Who designed Go and how high is Everest?",
+        mode="fast",
+    )
+    assert first["status"] == "completed_with_gaps"
+
+    script = _go_script("How high is Mount Everest?")
+    await run_question(
+        agent_env,
+        _heights_wiki(),
+        script,
+        question="let us address the gaps and the limitations as well?",
+        mode="fast",
+        chat_id=first["chat_id"],
+    )
+    [analyze] = script.prompts["analyze"]
+    assert f"\nGaps and limitations:\n- {_EVEREST_GAP['detail']}\n</earlier_answer>" in analyze
+    assert "Question: How high is Mount Everest?" in script.prompts["write"][0]
+
+
 async def test_history_stays_in_its_chat_and_shortens_older_answers(
     agent_env: dict[str, Any],
 ) -> None:

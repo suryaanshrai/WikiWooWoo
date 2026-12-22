@@ -224,7 +224,7 @@ async def list_earlier_answers(
     """The answered questions before this run in the same chat, newest first."""
     cur = await conn.execute(
         """
-        SELECT r.question, a.summary, a.body
+        SELECT r.question, a.summary, a.body, a.gaps
         FROM runs this
         JOIN runs r ON r.chat_id = this.chat_id AND r.user_id = this.user_id
                    AND r.chat_ordinal < this.chat_ordinal

@@ -128,11 +128,22 @@ def build_analyze_messages(
             "them. If the question does not make sense without them, set standalone_question to "
             "the question rewritten so that it does: keep its meaning and every condition, and add "
             "nothing else. Then fill in all other fields for the rewritten question. Leave "
-            "standalone_question empty if the question makes sense alone or starts a new subject."
+            "standalone_question empty if the question makes sense alone or starts a new subject.\n"
+            "The user saw the 'Gaps and limitations' of each answer below it. If they ask to "
+            "address, fill or explain the gaps, the limitations or what is missing, they mean "
+            "those points, of the newest answer that has any unless they say otherwise. Then "
+            "standalone_question must ask directly for the missing facts, naming their subject, "
+            "in at most 45 words. Never ask what the gaps or limitations of the subject are: for "
+            "'Mount Everest: the passages do not give its height.' write 'How high is Mount "
+            "Everest?'."
         )
         blocks = [
             "<earlier_answer>\n"
-            + neutralize_untrusted_xml(f"Question: {turn['question']}\nAnswer: {turn['answer']}")
+            + neutralize_untrusted_xml(
+                f"Question: {turn['question']}\nAnswer: {turn['answer']}"
+                # A run saved by an older version has no gaps in its history.
+                + (f"\nGaps and limitations:\n{turn['gaps']}" if turn.get("gaps") else "")
+            )
             + "\n</earlier_answer>"
             for turn in history
         ]

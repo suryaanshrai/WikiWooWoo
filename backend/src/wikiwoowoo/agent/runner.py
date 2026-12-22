@@ -18,6 +18,7 @@ from wikiwoowoo.agent.fast_graph import build_fast_graph
 from wikiwoowoo.agent.state import FLOW_VERSION
 from wikiwoowoo.core.config import Settings, reveal
 from wikiwoowoo.core.logging import get_logger
+from wikiwoowoo.core.text import one_line
 from wikiwoowoo.db.repos import run_clarifications, run_endings
 from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
@@ -37,7 +38,7 @@ logger = get_logger(__name__)
 
 RECURSION_LIMIT = 60
 
-# Earlier questions of the chat: the newest with their answer, older ones with its summary only.
+# Earlier questions of the chat: the newest with answer and gaps, older ones with a summary only.
 HISTORY_QUESTIONS = 10
 HISTORY_FULL_ANSWERS = 2
 
@@ -164,12 +165,13 @@ class AgentRunner:
             rows = await runs_repo.list_earlier_answers(conn, run_id, limit=HISTORY_QUESTIONS)
         history = []
         for i, row in enumerate(rows):
-            answer = ""
+            answer = gaps = ""
             if i < HISTORY_FULL_ANSWERS:
                 sections = row["body"].get("sections", [])
                 answer = " ".join(claim["text"] for sec in sections for claim in sec["claims"])
+                gaps = "\n".join(f"- {one_line(gap['detail'])[:300]}" for gap in row["gaps"][:5])
             answer = answer[:1500] or row["summary"][:400]
-            history.append({"question": row["question"][:300], "answer": answer})
+            history.append({"question": row["question"][:300], "answer": answer, "gaps": gaps})
         return history[::-1]
 
     async def _load_resumable_snapshot(
