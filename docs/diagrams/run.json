@@ -1,0 +1,330 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "What happens to one question?",
+    "output": "run.html",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "emphasis": {
+          "label": "main step"
+        },
+        "dashed": {
+          "label": "wake-up, or later"
+        },
+        "default": {
+          "label": "other step"
+        },
+        "return": {
+          "label": "answer"
+        }
+      }
+    },
+    "repository": {
+      "url": "https://github.com/suryaanshrai/WikiWooWoo",
+      "revision": "21e373efbc2cd81886956a1cae2b1ae98cd9bd15"
+    }
+  },
+  "participants": [
+    {
+      "id": "browser",
+      "type": "frontend",
+      "label": "Browser app",
+      "sublabel": "open tab",
+      "sources": [
+        {
+          "path": "frontend/src/app/UserStream.tsx"
+        },
+        {
+          "path": "frontend/src/lib/sse/fetchStream.ts"
+        }
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "API",
+      "sublabel": "FastAPI",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/api/routes/runs.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/api/sse.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/api/routes/notifications.py"
+        }
+      ]
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "Postgres",
+      "sublabel": "queue + state",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/run_submission.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/run_queue.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/run_endings.py"
+        }
+      ]
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "Worker",
+      "sublabel": "one or more",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/worker/runner.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/agent/runner.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/worker/leader.py"
+        }
+      ]
+    },
+    {
+      "id": "outside",
+      "type": "external",
+      "label": "Outside",
+      "sublabel": "Wikipedia, models, SMTP",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/sources/wikimedia.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/llm/gateway.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/worker/emails.py"
+        }
+      ]
+    }
+  ],
+  "segments": [
+    {
+      "from": 154,
+      "to": 312,
+      "label": "Submit"
+    },
+    {
+      "from": 342,
+      "to": 462,
+      "label": "Queue"
+    },
+    {
+      "from": 492,
+      "to": 642,
+      "label": "Research, step by step"
+    },
+    {
+      "from": 672,
+      "to": 828,
+      "label": "Only if the question has several meanings"
+    },
+    {
+      "from": 858,
+      "to": 1006,
+      "label": "Only if a worker crashes"
+    },
+    {
+      "from": 1036,
+      "to": 1274,
+      "label": "End"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "browser",
+      "to": "api",
+      "y": 184,
+      "label": "POST question",
+      "variant": "emphasis",
+      "note": "with a request_id"
+    },
+    {
+      "id": "m2",
+      "from": "api",
+      "to": "db",
+      "y": 232,
+      "label": "save run as queued",
+      "variant": "emphasis",
+      "note": "same request_id again: the first run is returned"
+    },
+    {
+      "id": "m3",
+      "from": "api",
+      "to": "browser",
+      "y": 294,
+      "label": "run id",
+      "variant": "return"
+    },
+    {
+      "id": "m4",
+      "from": "db",
+      "to": "worker",
+      "y": 372,
+      "label": "NOTIFY: run queued",
+      "variant": "dashed"
+    },
+    {
+      "id": "m5",
+      "from": "worker",
+      "to": "db",
+      "y": 406,
+      "label": "take the next run",
+      "variant": "emphasis",
+      "note": "only if fewer than 2 runs are active; the run gets a 60 s lease"
+    },
+    {
+      "id": "m6",
+      "from": "worker",
+      "to": "outside",
+      "y": 522,
+      "label": "search, read, ask"
+    },
+    {
+      "id": "m7",
+      "from": "worker",
+      "to": "db",
+      "y": 556,
+      "label": "save step + events",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m8",
+      "from": "db",
+      "to": "api",
+      "y": 590,
+      "label": "NOTIFY: new event",
+      "variant": "dashed"
+    },
+    {
+      "id": "m9",
+      "from": "api",
+      "to": "browser",
+      "y": 624,
+      "label": "live event",
+      "variant": "return"
+    },
+    {
+      "id": "m10",
+      "from": "worker",
+      "to": "db",
+      "y": 702,
+      "label": "pause and free the slot",
+      "note": "status awaiting_clarification"
+    },
+    {
+      "id": "m11",
+      "from": "browser",
+      "to": "api",
+      "y": 750,
+      "label": "reply"
+    },
+    {
+      "id": "m12",
+      "from": "api",
+      "to": "db",
+      "y": 784,
+      "label": "queue again",
+      "note": "the run keeps its place in the line"
+    },
+    {
+      "id": "m13",
+      "from": "worker",
+      "to": "db",
+      "y": 888,
+      "label": "back to the queue",
+      "note": "its worker died and the lease ran out; the elected worker does this"
+    },
+    {
+      "id": "m14",
+      "from": "db",
+      "to": "worker",
+      "y": 950,
+      "label": "last saved step",
+      "variant": "return",
+      "note": "any worker goes on from here; no search or article is counted twice"
+    },
+    {
+      "id": "m15",
+      "from": "worker",
+      "to": "db",
+      "y": 1066,
+      "label": "end the run",
+      "variant": "emphasis",
+      "note": "one transaction: answer, status, notification, last event"
+    },
+    {
+      "id": "m16",
+      "from": "db",
+      "to": "api",
+      "y": 1128,
+      "label": "NOTIFY: run ended",
+      "variant": "dashed"
+    },
+    {
+      "id": "m17",
+      "from": "api",
+      "to": "browser",
+      "y": 1162,
+      "label": "notification",
+      "variant": "return"
+    },
+    {
+      "id": "m18",
+      "from": "browser",
+      "to": "api",
+      "y": 1196,
+      "label": "seen"
+    },
+    {
+      "id": "m19",
+      "from": "worker",
+      "to": "outside",
+      "y": 1230,
+      "label": "send email",
+      "variant": "dashed",
+      "note": "only if no open tab confirms within 30 s"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Nothing is lost",
+      "items": [
+        "A run is a row in the database, not a job in memory. Closing the tab or stopping a worker does not end it.",
+        "After 3 starts without an end, the run fails instead of looping."
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "All or nothing",
+      "items": [
+        "Every change of status is saved together with its event.",
+        "The answer and its notification are saved in one transaction (db/repos/run_endings.py)."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Where to look",
+      "items": [
+        "Clarifications: db/repos/run_clarifications.py",
+        "Notifications: db/repos/notifications.py",
+        "Select a part at the top to open its files."
+      ]
+    }
+  ]
+}

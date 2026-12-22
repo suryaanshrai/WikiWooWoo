@@ -3,7 +3,8 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
 const api = process.env.WK_API_URL ?? 'http://127.0.0.1:18080'
-const proxy = { '/v1': { target: api, changeOrigin: false } }
+const target = { target: api, changeOrigin: false }
+const proxy = { '/v1': target, '/architecture': target }
 
 export default defineConfig({
   plugins: [react()],
