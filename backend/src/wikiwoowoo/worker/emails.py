@@ -54,11 +54,6 @@ def _is_permanent_smtp_error(exc: Exception) -> bool:
     return False
 
 
-def _message_id_domain(settings: Settings) -> str:
-    parsed = urlparse(settings.PUBLIC_BASE_URL)
-    return parsed.hostname or "wikiwoowoo.local"
-
-
 def _build_email_message(
     settings: Settings,
     *,
@@ -68,12 +63,13 @@ def _build_email_message(
     body_text: str,
     body_html: str | None = None,
 ) -> EmailMessage:
+    domain = urlparse(settings.PUBLIC_BASE_URL).hostname or "wikiwoowoo.local"
     msg = EmailMessage()
     sender_name, sender_address = parseaddr(settings.SMTP_FROM)
     msg["From"] = formataddr((sender_name or "WikiWooWoo", sender_address))
     msg["To"] = to_address
     msg["Subject"] = subject
-    msg["Message-ID"] = f"<email-{email_id}@{_message_id_domain(settings)}>"
+    msg["Message-ID"] = f"<email-{email_id}@{domain}>"
     msg["Auto-Submitted"] = "auto-generated"
     msg.set_content(body_text)
     if body_html:
@@ -152,13 +148,8 @@ async def reclaim_stale_email_leases(conn: AsyncConnection[Any]) -> int:
     return len(rows)
 
 
-async def claim_due_emails(
-    conn: AsyncConnection[Any],
-    *,
-    worker_id: str,
-    batch_size: int = 10,
-) -> list[dict[str, Any]]:
-    """Claim emails to send: account mails first, then alerts, then run results."""
+async def _claim_next_email(conn: AsyncConnection[Any], worker_id: str) -> dict[str, Any] | None:
+    """Claim the next email to send: account mails first, then alerts, then run results."""
     cur = await conn.execute(
         """
         UPDATE outbound_emails
@@ -166,7 +157,7 @@ async def claim_due_emails(
             lease_owner = %s,
             lease_expires_at = now() + make_interval(secs => %s),
             attempts = attempts + 1
-        WHERE id IN (
+        WHERE id = (
             SELECT id
             FROM outbound_emails
             WHERE status IN ('queued', 'retry_wait')
@@ -179,23 +170,24 @@ async def claim_due_emails(
                     ELSE 2
                 END,
                 next_attempt_at ASC
-            LIMIT %s
+            LIMIT 1
             FOR UPDATE SKIP LOCKED
         )
         RETURNING id, user_id, kind, to_address, subject, body_text, body_html,
                   attempts, created_at
         """,
-        (worker_id, EMAIL_LEASE_SECONDS, batch_size),
+        (worker_id, EMAIL_LEASE_SECONDS),
     )
-    rows = await cur.fetchall()
-    await conn.execute(
-        """
-        UPDATE notifications SET status = 'sending'
-        WHERE email_id = ANY(%s) AND status IN ('pending_email', 'pending_retry')
-        """,
-        ([r["id"] for r in rows],),
-    )
-    return [dict(r) for r in rows]
+    mail: dict[str, Any] | None = await cur.fetchone()
+    if mail is not None:
+        await conn.execute(
+            """
+            UPDATE notifications SET status = 'sending'
+            WHERE email_id = %s AND status IN ('pending_email', 'pending_retry')
+            """,
+            (mail["id"],),
+        )
+    return mail
 
 
 async def dispatch_email_batch(
@@ -214,11 +206,11 @@ async def dispatch_email_batch(
     stats = {"reclaimed": await reclaim_stale_email_leases(conn)}
     stats |= {"sent": 0, "retry_wait": 0, "failed": 0}
     for _ in range(batch_size):
-        claimed = await claim_due_emails(conn, worker_id=worker_id, batch_size=1)
+        mail = await _claim_next_email(conn, worker_id)
         await conn.commit()
-        if not claimed:
+        if mail is None:
             break
-        outcome = await _send_claimed(conn, settings, claimed[0], send_fn or default_send_smtp)
+        outcome = await _send_claimed(conn, settings, mail, send_fn or default_send_smtp)
         await conn.commit()
         stats[outcome] += 1
     return stats
@@ -336,14 +328,13 @@ async def _record_sent(conn: AsyncConnection[Any], mail: dict[str, Any], seconds
     wk_notification_delivery_seconds.labels(channel="email").observe(seconds)
 
 
-async def update_outbox_backlog_metrics(conn: AsyncConnection[Any]) -> dict[str, int]:
+async def update_outbox_backlog_metrics(conn: AsyncConnection[Any]) -> None:
     cur = await conn.execute(
         "SELECT status, count(*)::int AS cnt FROM outbound_emails GROUP BY status"
     )
-    counts = {str(r["status"]): int(r["cnt"]) for r in await cur.fetchall()}
+    counts = {r["status"]: r["cnt"] for r in await cur.fetchall()}
     for st in ("queued", "sending", "retry_wait", "failed"):
         wk_email_outbox_backlog.labels(status=st).set(counts.get(st, 0))
-    return counts
 
 
 async def send_direct_operator_alert(

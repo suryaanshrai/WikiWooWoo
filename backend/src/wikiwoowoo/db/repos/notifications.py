@@ -152,7 +152,6 @@ async def create_notification_for_terminal_run(
     run_status: str,
     end_reason: str | None,
     browser_ack_seconds: int = 30,
-    now: datetime | None = None,
 ) -> tuple[uuid.UUID, str]:
     """Create the one notification of a finished run.
 
@@ -172,8 +171,7 @@ async def create_notification_for_terminal_run(
         deadline = None
     else:
         status = "pending_browser"
-        ts = now if now is not None else datetime.now(UTC)
-        deadline = ts + timedelta(seconds=browser_ack_seconds)
+        deadline = datetime.now(UTC) + timedelta(seconds=browser_ack_seconds)
 
     await conn.execute(
         """
