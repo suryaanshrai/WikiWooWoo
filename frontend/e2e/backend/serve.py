@@ -107,13 +107,18 @@ PICTURE = {
 
 
 class PacedWikimedia(FakeWikimedia):
-    """Takes its time to search, so that a browser can see a run while it is going on."""
+    """Takes its time, so that a browser can see a run while it is going on."""
 
     seconds = 1.5
+    read_seconds = 0.0
 
     async def search(self, query: str, **kwargs: Any) -> Any:
         await asyncio.sleep(self.seconds)
         return await super().search(query, **kwargs)
+
+    async def fetch_article(self, *, page_id: int, **kwargs: Any) -> Any:
+        await asyncio.sleep(self.read_seconds)
+        return await super().fetch_article(page_id=page_id, **kwargs)
 
 
 def script_for(question: str) -> tuple[PacedWikimedia, ScriptedModel]:
@@ -125,7 +130,7 @@ def script_for(question: str) -> tuple[PacedWikimedia, ScriptedModel]:
         articles={hit.page_id: article},
     )
     if "slow" in question.lower():
-        wiki.seconds = 3
+        wiki.seconds = wiki.read_seconds = 3
     answer = cite_by_title(
         ("Alan Turing was an English mathematician.", hit.title),
         ("He formalised the concept of the algorithm.", hit.title),
