@@ -1,5 +1,7 @@
 # WikiWooWoo
 
+> **woo-woo** *(noun)*: a belief held without evidence. This app is here to reduce it, one cited claim at a time.
+
 Ask a research question. The app decides which English Wikipedia articles to read, reads them, and answers with a source for every claim. You watch it work, and it tells you when it is done.
 
 The task is described in [problem_statement.md](problem_statement.md).
