@@ -100,3 +100,35 @@ test('dark mode via OS preference and settings, settings page is accessible', as
   await page.getByRole('button', { name: 'Revoke ci' }).click()
   await expect(page.getByRole('button', { name: 'Revoke ci' })).toHaveCount(0)
 })
+
+test('research map: open it from a chat, select an article, read the list, see all chats', async ({ page }) => {
+  await registerUser(page)
+  await ask(page, 'Who was Alan Turing?')
+  await expect(page.getByText('Alan Turing was an English mathematician.')).toBeVisible({ timeout: 30_000 })
+  await page.getByRole('link', { name: 'Map of this chat' }).click()
+  await expect(page.getByRole('heading', { name: 'Research map', level: 1 })).toBeVisible()
+
+  const details = page.getByRole('region', { name: 'Details' })
+  await page.getByRole('button', { name: 'article: Alan Turing' }).click()
+  await expect(details.getByRole('link', { name: 'Open on Wikipedia' })).toHaveAttribute('href', 'https://en.wikipedia.org/wiki/Alan_Turing')
+  await axe(page)
+
+  // The keyboard moves to the question and selects it.
+  for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
+    if (await page.getByRole('button', { name: 'question: Who was' }).evaluate((b) => b === document.activeElement)) break
+    await page.keyboard.press(key)
+  }
+  await page.keyboard.press('Enter')
+  await expect(details).toContainText('Turing was a pioneering mathematician.')
+  await axe(page)
+
+  await page.getByRole('button', { name: 'List', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Articles' })).toBeVisible()
+  await axe(page)
+
+  await page.getByRole('link', { name: 'Research map' }).click()
+  await expect(page.getByText('All your chats')).toBeVisible()
+  await page.getByRole('button', { name: 'question: Who was' }).click()
+  await details.getByRole('link', { name: 'Open question' }).click()
+  await expect(page).toHaveURL(/\/chats\/.+\?run=/)
+})

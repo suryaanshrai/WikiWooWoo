@@ -23,7 +23,7 @@ from wikiwoowoo.core.config import SecretsBundle, Settings
 from wikiwoowoo.db.migrate import run_migrations
 from wikiwoowoo.db.pools import DatabasePools, configure_windows_event_loop, create_app_pool
 from wikiwoowoo.db.repos import events as events_repo
-from wikiwoowoo.db.repos import run_endings
+from wikiwoowoo.db.repos import run_endings, run_metadata
 from wikiwoowoo.worker.emails import EmailDispatcher
 from wikiwoowoo.worker.runner import RunExecutionContext, RunWorker
 
@@ -136,6 +136,9 @@ async def fake_executor(ctx: RunExecutionContext) -> None:
             conn, run_id=rid, end_reason="gaps_reported", answer_payload=answer,
             claims=claims, citations=cits, worker_id=ctx.worker_id,
             browser_ack_seconds=ctx.settings.BROWSER_ACK_SECONDS,
+        )
+        await run_metadata.save_topics(
+            conn, run_id=rid, user_id=ctx.run_row["user_id"], topics=answer["topics"]
         )
         await conn.commit()
     assert ok

@@ -21,7 +21,7 @@ export function UserStream() {
         }
         switch (m.event) {
           case 'hello':
-            invalidate('chats', 'chat', 'run', 'me')
+            invalidate('chats', 'chat', 'run', 'map', 'me')
             for (const n of d.pending_notifications ?? [])
               void handleNotification({
                 id: n.notification_id,
@@ -33,7 +33,7 @@ export function UserStream() {
           case 'run.status_changed':
           case 'queue.position':
           case 'chat.updated':
-            invalidate('chats', 'chat', 'run', 'me')
+            invalidate('chats', 'chat', 'run', 'map', 'me')
             break
           case 'notification.due':
             void handleNotification({ id: d.notification_id, title: d.title, body: d.body, targetPath: d.target_path })

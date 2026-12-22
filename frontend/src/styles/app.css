@@ -118,7 +118,7 @@ button { cursor: pointer; }
 
 /* chat */
 .thread { display: flex; flex: 1 0 auto; flex-direction: column; gap: 56px; width: 100%; max-width: 1240px; padding: 48px var(--margin) 56px; }
-.chat-heading { margin-bottom: -32px; font: 500 var(--t-ui)/1.4 var(--font-sans); letter-spacing: 0; color: var(--muted); }
+.chat-heading { font: 500 var(--t-ui)/1.4 var(--font-sans); letter-spacing: 0; color: var(--muted); }
 .composer-wrap { position: sticky; bottom: 0; z-index: 10; padding: 8px var(--margin) 16px; background: var(--bg); }
 .composer-wrap .composer { display: flex; flex-wrap: wrap; align-items: flex-end; max-width: 860px; }
 .composer-wrap textarea { flex: 1 1 260px; width: auto; }
