@@ -62,6 +62,8 @@ logger = get_logger(__name__)
 # Keeps the answer JSON well below the write stage's max_output_tokens.
 FAST_MAX_CLAIMS = 12
 DETAILED_MAX_CLAIMS = 25
+# The third article comes from the search, in case the model remembers a title wrongly.
+FAST_MAX_NAMED_TITLES = 2
 
 
 def is_llm_node_retryable(exc: BaseException) -> bool:
@@ -305,6 +307,10 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
             # The bare term is itself a meaning ("Apple" is the fruit), so always look it up.
             titles = [str(updates["subject_term"]), *titles]
 
+        if mode == "fast" and parsed.question_type == "simple" and not suspected:
+            # Looked up together with the search, which saves a round trip.
+            updates["named_titles"] = titles[:FAST_MAX_NAMED_TITLES]
+
         # Free title lookup before any search.
         entries: list[dict[str, Any]] = []
         if titles and (suspected or several_subjects):
@@ -464,6 +470,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
                 question=" ".join(
                     [retrieval_query(state), *(state.get("other_interpretations") or [])]
                 ),
+                rewrite_for_summary=mode == "detailed",
             )
             step.update(output=result.to_report())
         next_retries = retries + 1 if result.action == "retry_writer" else retries

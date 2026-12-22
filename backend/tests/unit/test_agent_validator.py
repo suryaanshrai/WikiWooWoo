@@ -342,6 +342,7 @@ def test_framing_line_without_facts_is_kept(line: str) -> None:
         "Visitors can climb 330 metres.",  # first word is only capitalised by position
         "The Burj Khalifa is not covered.",  # named in the question
         "Wikipedia says that the Eiffel Tower opened in 1889.",
+        "The 1889-opened Eiffel-Tower stands.",  # hyphens join words that are all known
     ],
 )
 def test_summary_backed_by_the_sources_or_the_question_is_untouched(summary: str) -> None:

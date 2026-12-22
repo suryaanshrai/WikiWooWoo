@@ -1,7 +1,8 @@
-"""Fast mode: one search and one draft, plus one extra round if the draft misses a part."""
+"""Fast mode: one model call to plan, one to write; code does everything in between."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -11,16 +12,20 @@ from langgraph.types import Send
 from wikiwoowoo.agent.candidates import (
     fetch_sends,
     new_candidates,
-    read_something,
+    readable,
     unread,
 )
 from wikiwoowoo.agent.deps import AgentDeps
 from wikiwoowoo.agent.evidence import load_evidence_by_label, look_up
 from wikiwoowoo.agent.plan import MAX_LOOKUP_CHARS
 from wikiwoowoo.agent.progress import set_run_phase
-from wikiwoowoo.agent.prompts import build_judge_messages, build_pick_articles_messages
-from wikiwoowoo.agent.schemas import JudgeVerdict, PickArticlesOutput
-from wikiwoowoo.agent.search_tools import search_wikipedia
+from wikiwoowoo.agent.prompts import build_judge_messages
+from wikiwoowoo.agent.schemas import JudgeVerdict
+from wikiwoowoo.agent.search_tools import (
+    lookup_candidates,
+    lookup_titles,
+    search_wikipedia,
+)
 from wikiwoowoo.agent.shared_nodes import (
     LLM_RETRY_POLICY,
     call_model,
@@ -30,13 +35,8 @@ from wikiwoowoo.agent.shared_nodes import (
     support_by_claim_text,
 )
 from wikiwoowoo.agent.state import ResearchState
-from wikiwoowoo.agent.validator import extract_numbers_years_and_proper_nouns
 from wikiwoowoo.core.logging import get_logger
-from wikiwoowoo.db.repos.tool_budget import (
-    MAX_FAILED_FETCHES_PER_RUN,
-    MAX_FETCHES_PER_RUN,
-    MAX_SEARCHES_PER_RUN,
-)
+from wikiwoowoo.db.repos.tool_budget import MAX_FETCHES_PER_RUN, MAX_SEARCHES_PER_RUN
 from wikiwoowoo.llm.errors import (
     CostReserveReachedError,
     InvalidModelOutputError,
@@ -45,45 +45,25 @@ from wikiwoowoo.llm.errors import (
 
 logger = get_logger(__name__)
 
-# One of the three fetches stays free for the extra round, unless three subjects are compared.
-FIRST_ROUND_READS = 2
 FAST_EVIDENCE_LIMIT = 16
-FAST_EXTRA_EVIDENCE = 8  # for the part that the first draft could not answer
 
 
-def _missing_parts(state: ResearchState) -> list[str]:
-    """What the draft says the question asked for but no passage answers."""
-    draft = state.get("draft") or {}
-    missing = [
-        str(g["detail"])
-        for g in draft.get("gaps") or []
-        if g["kind"] in ("no_evidence", "fetch_failed")
-    ]
-    if not missing and not state.get("evidence_labels"):
-        return [part["text"] for part in state.get("sub_questions") or []] or [state["question"]]
-    return missing
-
-
-def _needs_another_article(state: ResearchState) -> bool:
-    return (
-        bool(_missing_parts(state))
-        and not state.get("revision_round")
-        and not state.get("out_of_scope")
-        and not state.get("cost_cap_hit")
-        and int(state.get("searches_used") or 0) < MAX_SEARCHES_PER_RUN
-        and int(state.get("fetches_used") or 0) < MAX_FETCHES_PER_RUN
-        and int(state.get("fetch_failures") or 0) < MAX_FAILED_FETCHES_PER_RUN
-    )
-
-
-def _query_for(missing: str) -> str:
-    """The writer starts a gap with an article title; otherwise the names in it must do."""
-    title, colon, _ = missing.partition(":")
-    if colon and len(title) <= 80:
-        return title
-    names = extract_numbers_years_and_proper_nouns(missing)
-    words = [w.strip(".,;:!?()'\"") for w in missing.split()]
-    return " ".join(w for w in words if w.lower() in names) or missing
+def _reading_order(state: ResearchState) -> list[int]:
+    """The articles to read, best first; decided in code because a model call costs seconds."""
+    eligible = {
+        int(c["page_id"]): c
+        for c in unread(state.get("candidates") or [], state.get("article_outcomes") or [])
+    }
+    pinned = [pid for pid in state.get("pinned_page_ids") or [] if pid in eligible]
+    if len(pinned) >= 2 and not state.get("named_titles"):
+        return pinned  # compared subjects: anything else would only crowd them out
+    if state.get("interpretation"):
+        # The other looked-up pages are meanings that the question does not have.
+        eligible = {
+            pid: c for pid, c in eligible.items() if c.get("source") != "lookup" or pid in pinned
+        }
+    ranked = [*pinned, *(state.get("found_page_ids") or []), *eligible]
+    return [pid for pid in dict.fromkeys(ranked) if pid in eligible]
 
 
 def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
@@ -91,89 +71,65 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
 
     async def search(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
-        extra_round = 1 if state.get("draft") else 0
-        if extra_round:
-            query = _query_for(_missing_parts(state)[0])
-        else:
-            query = str(state.get("first_query") or state["question"])[:300]
-        status, found, budget = await search_wikipedia(
-            deps, run_id=run_id, unit_key=f"fast_s{extra_round + 1}", query=query
+        query = str(state.get("first_query") or state["question"])[:300]
+        (status, found, budget), (_, entries) = await asyncio.gather(
+            search_wikipedia(deps, run_id=run_id, unit_key="fast_s1", query=query),
+            lookup_titles(deps, run_id=run_id, titles=state.get("named_titles") or []),
         )
+        log = [f"{query!r}: {status}, {len(found)} results"]
+        named = await lookup_candidates(deps, [e for e in entries if not e.get("missing")])
+        known = [*(state.get("candidates") or []), *named]
+        simpler = str(state.get("subject_term") or "")
+        if (
+            not readable([*known, *found])
+            and simpler not in ("", query)
+            and not state["question"].startswith(simpler)  # the plan named no subject
+        ):
+            status, found, budget = await search_wikipedia(
+                deps, run_id=run_id, unit_key="fast_s2", query=simpler
+            )
+            log.append(f"{simpler!r}: {status}, {len(found)} results")
         updates: dict[str, Any] = {
-            "candidates": new_candidates(state.get("candidates") or [], found),
-            "search_log": [f"{query!r}: {status}, {len(found)} results"],
+            "candidates": [*named, *new_candidates(known, found)],
+            "found_page_ids": [int(c["page_id"]) for c in found],
+            "search_log": log,
             "searches_used": budget.searches_used,
-            "revision_round": extra_round,
         }
+        if named:
+            updates["pinned_page_ids"] = [int(c["page_id"]) for c in readable(named)]
         if status == "budget_exhausted":
             updates["budget_exhausted_flag"] = True
         return updates
 
     async def pick_articles(state: ResearchState) -> dict[str, Any]:
-        eligible = unread(state.get("candidates") or [], state.get("article_outcomes") or [])
-        by_id = {int(c["page_id"]): c for c in eligible}
-        extra_round = int(state.get("revision_round") or 0)
-        fetches_left = MAX_FETCHES_PER_RUN - max(
-            int(state.get("fetches_used") or 0), int(state.get("fetch_failures") or 0)
-        )
-        # Compared subjects and chosen meanings are always read; the model fills the rest.
-        picked = [pid for pid in state.get("pinned_page_ids") or [] if pid in by_id][:fetches_left]
-        max_picks = fetches_left if extra_round else max(FIRST_ROUND_READS, len(picked))
-        if len(eligible) <= max_picks:
-            return {"next_action": {"page_ids": list(by_id)}}
-        if len(picked) < max_picks:
-            try:
-                res = await call_model(
-                    deps,
-                    state,
-                    stage="pick_articles",
-                    schema=PickArticlesOutput,
-                    messages=build_pick_articles_messages(
-                        question=state["question"],
-                        interpretation=state.get("interpretation"),
-                        candidates=eligible,
-                        max_picks=max_picks,
-                        missing=" ".join(_missing_parts(state)) if extra_round else "",
-                    ),
-                    call_key="pick_articles:r1" if extra_round else "pick_articles",
-                )
-                picked += [pid for pid in res.parsed.page_ids if pid in by_id]
-            except CostReserveReachedError:
-                return {"cost_cap_hit": True, "next_action": {"page_ids": []}}
-            except InvalidModelOutputError:
-                logger.warning("pick_articles_failed_using_top_results", run_id=state["run_id"])
-        if not picked and not extra_round:
-            picked = list(by_id)
-        picked = list(dict.fromkeys(picked))[:max_picks]
-        return {"next_action": {"page_ids": picked}}
+        return {"next_action": {"page_ids": _reading_order(state)[:MAX_FETCHES_PER_RUN]}}
 
     async def retrieve(state: ResearchState) -> dict[str, Any]:
-        labels = list(state["evidence_labels"])
         calls_before = int(state.get("retrieve_calls") or 0)
-        limit = FAST_EVIDENCE_LIMIT
-        if state.get("revision_round"):
-            queries, limit = _missing_parts(state)[:4], FAST_EXTRA_EVIDENCE
-        elif state.get("sub_questions"):
+        if state.get("sub_questions"):
             queries = [part["text"] for part in state["sub_questions"]]
         elif len(state["question"]) > MAX_LOOKUP_CHARS:
             queries = [str(state["first_query"])]
         else:
-            # Each compared subject or meaning also gets its own passages, so none is crowded out.
-            pinned = set(state.get("pinned_page_ids") or [])
+            pinned = set() if state.get("named_titles") else set(state.get("pinned_page_ids") or [])
             titles = {
                 str(c["title"]) for c in state.get("candidates") or [] if c.get("page_id") in pinned
             }
-            queries = [retrieval_query(state), *(sorted(titles)[:3] if len(titles) >= 2 else [])]
+            # Each compared subject or meaning also gets its own passages, so none is crowded out.
+            # Otherwise the search query helps: it names what the question only hints at.
+            more = sorted(titles)[:3] if len(titles) >= 2 else [str(state.get("first_query") or "")]
+            asked = retrieval_query(state)
+            queries = [asked, *(q for q in more if q not in asked or len(titles) >= 2)]
         found = await look_up(
             deps,
             run_id=uuid.UUID(state["run_id"]),
             queries=queries,
-            limit=limit,
+            limit=FAST_EVIDENCE_LIMIT,
             mode="fast",
             calls_before=calls_before,
         )
         return {
-            "evidence_labels": list(dict.fromkeys(labels + found)),
+            "evidence_labels": list(dict.fromkeys([*state["evidence_labels"], *found])),
             "retrieve_calls": calls_before + len(queries),
         }
 
@@ -235,33 +191,21 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         return "light_judge" if deps.settings.FAST_LIGHT_JUDGE_ENABLED else "finalize"
 
     def route_after_pick(state: ResearchState) -> list[Send] | str:
-        return fetch_sends(state) or (finish() if state.get("revision_round") else "retrieve")
+        return fetch_sends(state) or "retrieve"
 
-    def route_after_collect(state: ResearchState) -> str:
-        if not state.get("revision_round"):
-            return "retrieve"
-        return "retrieve" if read_something(state) else finish()
-
-    def route_after_draft(state: ResearchState) -> str:
-        return "search" if _needs_another_article(state) else finish()
-
-    def route_after_write(state: ResearchState) -> str:
-        if deps.settings.FAST_VALIDATOR_ENABLED:
-            return "validate_citations"
-        return route_after_draft(state)
+    def route_after_write(_state: ResearchState) -> str:
+        return "validate_citations" if deps.settings.FAST_VALIDATOR_ENABLED else finish()
 
     def route_after_validate(state: ResearchState) -> str:
         report = state.get("validation_report") or {}
-        if report.get("action") == "retry_writer":
-            return "write"
-        return route_after_draft(state)
+        return "write" if report.get("action") == "retry_writer" else finish()
 
     builder = StateGraph(ResearchState)
     builder.add_node("intake", shared["intake"])
     builder.add_node("analyze", shared["analyze"], retry_policy=LLM_RETRY_POLICY)
     builder.add_node("clarify", shared["clarify"])
     builder.add_node("search", search)
-    builder.add_node("pick_articles", pick_articles, retry_policy=LLM_RETRY_POLICY)
+    builder.add_node("pick_articles", pick_articles)
     builder.add_node("fetch_article", shared["fetch_article"])
     builder.add_node("collect", shared["collect"], defer=True)
     builder.add_node("retrieve", retrieve)
@@ -290,24 +234,20 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
     builder.add_conditional_edges(
         "pick_articles",
         route_after_pick,
-        ["fetch_article", "retrieve", "light_judge", "finalize"],
+        ["fetch_article", "retrieve"],
     )
     builder.add_edge("fetch_article", "collect")
-    builder.add_conditional_edges(
-        "collect",
-        route_after_collect,
-        ["retrieve", "light_judge", "finalize"],
-    )
+    builder.add_edge("collect", "retrieve")
     builder.add_edge("retrieve", "write")
     builder.add_conditional_edges(
         "write",
         route_after_write,
-        ["validate_citations", "search", "light_judge", "finalize"],
+        ["validate_citations", "light_judge", "finalize"],
     )
     builder.add_conditional_edges(
         "validate_citations",
         route_after_validate,
-        ["write", "search", "light_judge", "finalize"],
+        ["write", "light_judge", "finalize"],
     )
     builder.add_edge("light_judge", "finalize")
     builder.add_edge("finalize", END)

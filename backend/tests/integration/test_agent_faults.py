@@ -240,8 +240,7 @@ async def test_shipped_fast_preset_serves_every_stage_the_graph_calls(
     )
     script = ScriptedModel(
         analyze=make_analysis(),
-        pick_articles={"page_ids": [604], "reason": ""},
-        write=make_answer(("Go 4 is a thing.", "E1")),
+        write=make_answer(("Go 0 is a thing.", "E1")),
     )
     gateway = scripted_provider_gateway(agent_env["app_pool"], script)
     runner = make_runner(agent_env, wiki=wiki, gateway=gateway)
@@ -249,7 +248,7 @@ async def test_shipped_fast_preset_serves_every_stage_the_graph_calls(
         agent_env["app_pool"], agent_env["ctx"], question="Go?", mode="fast"
     )
     await runner(execution_context(agent_env, row))
-    assert wiki.fetch_calls == [604]  # the model's choice, not the top three
+    assert sorted(wiki.fetch_calls) == [600, 601, 602]
     assert len(script.prompts["judge"]) == 1
     assert (await load_detail(agent_env, row["id"]))["status"] == "completed"
 
@@ -327,7 +326,7 @@ async def test_failed_search_is_a_headline(agent_env: dict[str, Any]) -> None:
         raise WikimediaError("timeout", "no answer")
 
     wiki.search = broken_search  # type: ignore[method-assign, assignment]
-    script = ScriptedModel(analyze=make_analysis(), write=make_answer())
+    script = ScriptedModel(analyze=make_analysis(subject_term="Go"), write=make_answer())
     detail = await run_question(agent_env, wiki, script, question="Who designed Go?", mode="fast")
     assert detail["status"] == "completed_with_gaps"
     events = await load_events(agent_env, detail["run_id"])
@@ -423,7 +422,7 @@ async def test_query_embedding_holds_no_connection_and_may_fail(
         agent_env["app_pool"], agent_env["ctx"], question="Who designed Go?", mode="fast"
     )
     await runner(execution_context(agent_env, row))
-    assert backend.connections_in_use == [0]
+    assert backend.connections_in_use == [0, 0]  # the question and the search query
     detail = await load_detail(agent_env, row["id"])
     assert detail["status"] == "completed"
     assert len(detail["answer"]["citations"]) == 1

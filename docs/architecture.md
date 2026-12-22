@@ -49,7 +49,8 @@ The research is a LangGraph graph. Each step is saved, so a restart repeats at m
 - **Follow-up questions.** The first step also sees the earlier answered questions of the chat, with the gaps shown under the newest two, and rewrites a follow-up so that it makes sense alone. "Address the gaps" becomes a question for the missing facts. Every question is its own run, with its own limits.
 - **Long questions.** A question of more than 300 characters is taken as it is and never used as one lookup. It is split into parts: in fast mode by the *Analyze* step, without an extra model call, in detailed mode by the *Planner*, about one part per claim.
 - **Several meanings.** If a question is ambiguous ("Mercury"), the run asks the user and gives up its slot while it waits. Senders that cannot answer set `interactive: false` and get a short answer for the two most likely meanings.
-- **Second look.** Fast mode does one more round if the draft says that something is missing. In detailed mode, a second model judges the draft and can send the run back once.
+- **Fast mode.** Two model calls: *Analyze* writes the search query and names up to two articles, *Write* answers. In between, code looks the titles up while it searches, and reads up to three articles at once: the named ones, then the best search results. If nothing is found, it searches once more for the bare subject. Passages are looked up with the question and with the search query, which names what the question only hints at. What the articles do not answer is reported as a gap.
+- **Second look.** Only in detailed mode: a second model judges the draft and can send the run back once.
 
 ## Articles and citations
 
@@ -57,7 +58,7 @@ Page: [`/architecture/articles`](http://localhost:8080/architecture/articles). C
 
 - Search over passages combines meaning (vectors) and exact words (Postgres full text), merged by rank.
 - Articles expire after 7 days. A run keeps its own copy of the passages it found, so old answers stay complete.
-- The model may only cite passages that were found in this run. Code drops every other label. A claim that states a fact and has no valid passage left is removed and reported as a gap. If more than 30% of such claims fail, the writer first tries once more.
+- The model may only cite passages that were found in this run. Code drops every other label. A claim that states a fact and has no valid passage left is removed and reported as a gap. If more than 30% of such claims fail, the writer first tries once more. A summary sentence with a name or number that no source has is removed too; in detailed mode the writer first gets a chance to correct it.
 - Numbers, years and names in a claim are compared with the cited text. A difference does not remove the claim; the model that reviews the draft is told about it.
 - The search request also brings the free lead image of an article. The browser loads it from `upload.wikimedia.org`, and it links to its file page, which names the author and the licence.
 

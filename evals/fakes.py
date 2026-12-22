@@ -23,7 +23,6 @@ from wikiwoowoo.agent.schemas import (
     DecideActionOutput,
     DecomposeOutput,
     JudgeVerdict,
-    PickArticlesOutput,
 )
 from wikiwoowoo.core.config import Settings
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
@@ -326,7 +325,6 @@ class ScriptedModel:
 _STAGE_OF_SCHEMA: dict[type[Any], str] = {
     AnalyzeInitialOutput: "analyze",
     AmbiguityScoreOutput: "score",
-    PickArticlesOutput: "pick_articles",
     DecomposeOutput: "decompose",
     DecideActionOutput: "decide",
     AnswerDraft: "write",

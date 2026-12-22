@@ -79,7 +79,7 @@ def test_a_preset_without_a_needed_stage_stops_the_start(
     command: str, one_key_env: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     raw = yaml.safe_load(PRESETS_PATH.read_text(encoding="utf-8"))
-    del raw["presets"]["fast-p6-v1"]["stages"]["pick_articles"]
+    del raw["presets"]["fast-p6-v1"]["stages"]["write"]
     old_file = tmp_path / "old-presets.yaml"
     old_file.write_text(yaml.safe_dump(raw), encoding="utf-8")
     monkeypatch.setenv("MODEL_PRESETS_PATH", str(old_file))
@@ -91,7 +91,7 @@ def test_a_preset_without_a_needed_stage_stops_the_start(
     result = CliRunner().invoke(app, [command])
     assert result.exit_code == 1
     assert result.stderr.splitlines() == [
-        f"Cannot start {command}: {old_file}: presets > fast-p6-v1: missing stage(s): pick_articles"
+        f"Cannot start {command}: {old_file}: presets > fast-p6-v1: missing stage(s): write"
     ]
 
 

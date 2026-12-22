@@ -38,7 +38,9 @@ class ResearchState(TypedDict):
 
     # Planning and research loop
     first_query: NotRequired[str]
-    pinned_page_ids: NotRequired[list[int]]  # compared subjects or chosen meanings: always read
+    pinned_page_ids: NotRequired[list[int]]  # subjects, meanings or named articles: read first
+    named_titles: NotRequired[list[str]]  # articles the plan of fast mode wants to read
+    found_page_ids: NotRequired[list[int]]  # what the search of fast mode found, best first
     sub_questions: NotRequired[list[dict[str, Any]]]
     next_action: NotRequired[dict[str, Any] | None]
     research_turns: NotRequired[int]

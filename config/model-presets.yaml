@@ -20,15 +20,6 @@ presets:
           - "anthropic:claude-haiku-5-5"
           - "openai:gpt-6-luna"
           - "google_genai:gemini-3.1-flash-lite"
-      pick_articles:
-        max_input_tokens: 5000
-        max_output_tokens: 300
-        timeout_seconds: 15
-        prompt_cache: false
-        chain:
-          - "anthropic:claude-haiku-5-5"
-          - "openai:gpt-6-luna"
-          - "google_genai:gemini-3.1-flash-lite"
       write:
         max_input_tokens: 14000
         max_output_tokens: 4000

@@ -1,4 +1,4 @@
-"""Fast mode: one search and draft, and the one extra round."""
+"""Fast mode: what is read, one draft and its checks."""
 
 from __future__ import annotations
 
@@ -164,7 +164,6 @@ async def test_fast_comparison_reads_and_retrieves_both_sides(agent_env: dict[st
             candidate_titles=["K2", "Mount Everest"],
             first_query="K2 height",
         ),
-        pick_articles={"page_ids": [11, 20, 21], "reason": ""},  # the model forgets Everest
         write=make_answer(("K2 is 8,611 metres tall.", "E1")),
     )
     detail = await run_question(
@@ -235,6 +234,7 @@ def _heights_wiki(**over: Any) -> FakeWikimedia:
             {
                 "search_candidates": [_K2[0]],
                 "results": {"Mount Everest": [_K2[0], _EVEREST[0]]},
+                "lookup_entries": [_K2[1], _EVEREST[1]],
                 "articles": {11: _K2[2], 12: _EVEREST[2]},
             }
             | over
@@ -242,157 +242,109 @@ def _heights_wiki(**over: Any) -> FakeWikimedia:
     )
 
 
-async def test_fast_mode_looks_for_another_article_when_the_draft_misses_a_part(
+async def test_unsupported_summary_sentence_costs_no_second_draft(
     agent_env: dict[str, Any],
 ) -> None:
-    wiki = _heights_wiki()
-    script = ScriptedModel(analyze=make_analysis(), write=[_HALF_ANSWER, _FULL_ANSWER])
-    detail = await run_question(agent_env, wiki, script, question=_HEIGHTS, mode="fast")
-    assert wiki.search_calls == ["first query", "Mount Everest"]
-    assert wiki.fetch_calls == [11, 12]
-    assert "8,849 metres" not in script.prompts["write"][0]
-    assert "8,849 metres" in script.prompts["write"][1]
-    assert detail["status"] == "completed"
-    assert detail["answer"]["gaps"] == []
-
-
-async def test_fast_mode_does_no_extra_work_when_the_first_draft_is_complete(
-    agent_env: dict[str, Any],
-) -> None:
-    wiki = _heights_wiki()
-    script = ScriptedModel(
-        analyze=make_analysis(), write=make_answer(("K2 is 8,611 metres tall.", "E1"))
-    )
-    await run_question(agent_env, wiki, script, question="How tall is K2?", mode="fast")
-    assert wiki.search_calls == ["first query"]
-    assert {stage: len(p) for stage, p in script.prompts.items()} == {"analyze": 1, "write": 1}
-
-
-async def test_fast_mode_searches_again_when_nothing_was_found(agent_env: dict[str, Any]) -> None:
-    wiki = _heights_wiki(search_candidates=[])
+    summary = "K2 is 8,611 metres tall. It was first climbed by Lino Lacedelli."
     script = ScriptedModel(
         analyze=make_analysis(),
-        write=[
-            make_answer(gaps=[_EVEREST_GAP]),
-            make_answer(("Mount Everest is 8,849 metres tall.", "E2")),
-        ],
+        write=make_answer(("K2 is 8,611 metres tall.", "E1"), summary=summary),
+    )
+    detail = await run_question(
+        agent_env, _heights_wiki(), script, question="How tall is K2?", mode="fast"
+    )
+    assert len(script.prompts["write"]) == 1
+    assert detail["answer"]["summary"] == "K2 is 8,611 metres tall."
+
+
+async def test_fast_mode_makes_two_model_calls_and_reports_what_is_missing(
+    agent_env: dict[str, Any],
+) -> None:
+    wiki = _heights_wiki()
+    script = ScriptedModel(analyze=make_analysis(), write=_HALF_ANSWER)
+    detail = await run_question(agent_env, wiki, script, question=_HEIGHTS, mode="fast")
+    assert {stage: len(p) for stage, p in script.prompts.items()} == {"analyze": 1, "write": 1}
+    assert wiki.search_calls == ["first query"]
+    assert wiki.fetch_calls == [11]
+    assert detail["status"] == "completed_with_gaps"
+    assert [g["detail"] for g in detail["answer"]["gaps"]] == [_EVEREST_GAP["detail"]]
+
+
+async def test_named_articles_are_read_also_when_the_search_misses_them(
+    agent_env: dict[str, Any],
+) -> None:
+    films = [make_page(30 + i, f"K2 film {i}", f"K2 film {i} is a movie.") for i in range(4)]
+    wiki = _heights_wiki(
+        search_candidates=[f[0] for f in films],
+        articles={11: _K2[2], 12: _EVEREST[2]} | {f[0].page_id: f[2] for f in films},
+    )
+    script = ScriptedModel(
+        analyze=make_analysis(candidate_titles=["Mount Everest", "K2", "K2 film 3"]),
+        write=make_answer(("Mount Everest is 8,849 metres tall.", "E1")),
+    )
+    detail = await run_question(agent_env, wiki, script, question=_HEIGHTS, mode="fast")
+    assert wiki.lookup_calls == [["Mount Everest", "K2"]]
+    assert sorted(wiki.fetch_calls) == [11, 12, 30]  # the last place belongs to the search
+    assert "8,849 metres" in script.prompts["write"][0]
+    assert detail["budget"]["fetches_used"] == 3
+
+
+async def test_passages_are_also_looked_up_with_the_search_query(agent_env: dict[str, Any]) -> None:
+    script = ScriptedModel(
+        analyze=make_analysis(first_query="K2 height"),
+        write=make_answer(("K2 is 8,611 metres tall.", "E1")),
+    )
+    question = "How far up is the savage mountain?"
+    detail = await run_question(agent_env, _heights_wiki(), script, question=question, mode="fast")
+    events = await load_events(agent_env, detail["run_id"])
+    queries = [e["payload"]["query"] for e in events if e["event_type"] == "retrieval.completed"]
+    assert queries == [question, "K2 height"]
+
+
+async def test_a_title_the_model_made_up_leaves_its_place_to_the_search(
+    agent_env: dict[str, Any],
+) -> None:
+    wiki = _heights_wiki(search_candidates=[_K2[0], _EVEREST[0]], lookup_entries=[])
+    script = ScriptedModel(
+        analyze=make_analysis(candidate_titles=["Heights of the Himalaya"]), write=_FULL_ANSWER
+    )
+    detail = await run_question(agent_env, wiki, script, question=_HEIGHTS, mode="fast")
+    assert sorted(wiki.fetch_calls) == [11, 12]
+    assert detail["status"] == "completed"
+
+
+async def test_empty_search_is_tried_again_with_the_bare_subject(agent_env: dict[str, Any]) -> None:
+    wiki = _heights_wiki(search_candidates=[])
+    script = ScriptedModel(
+        analyze=make_analysis(subject_term="Mount Everest"),
+        write=make_answer(("Mount Everest is 8,849 metres tall.", "E1")),
     )
     await run_question(agent_env, wiki, script, question="How tall is Mount Everest?", mode="fast")
     assert wiki.search_calls == ["first query", "Mount Everest"]
     assert 12 in wiki.fetch_calls
+    assert len(script.prompts["analyze"]) == 1
 
 
-async def test_fast_mode_has_one_extra_round_at_most(agent_env: dict[str, Any]) -> None:
-    others = [
-        make_page(13, "Lhotse", "Lhotse is tall."),
-        make_page(14, "Makalu", "Makalu is tall."),
-    ]
-    wiki = _heights_wiki(
-        results={"Mount Everest": [_EVEREST[0], *(p[0] for p in others)]},
-        articles={11: _K2[2], 12: _EVEREST[2], 13: others[0][2], 14: others[1][2]},
-    )
-    script = ScriptedModel(
-        analyze=make_analysis(),
-        write=_HALF_ANSWER,
-        pick_articles=[{"page_ids": [12], "reason": ""}, {"page_ids": [13], "reason": ""}],
-    )
-    detail = await run_question(agent_env, wiki, script, question=_HEIGHTS, mode="fast")
-    assert wiki.fetch_calls == [11, 12]
-    assert detail["budget"]["searches_used"] == 2
-    assert len(script.prompts["write"]) == 2
-    assert detail["status"] == "completed_with_gaps"
-
-
-async def test_extra_round_never_picks_an_article_that_failed(agent_env: dict[str, Any]) -> None:
-    summits = make_page(13, "Eight-thousander", "Mount Everest is the tallest at 8,849 metres.")
-    wiki = _heights_wiki(
-        search_candidates=[_K2[0], _EVEREST[0]],
-        results={"Mount Everest": [_EVEREST[0], summits[0]]},
-        articles={11: _K2[2], 13: summits[2]},
-        fail_page_ids={12},
-    )
-    script = ScriptedModel(analyze=make_analysis(), write=[_HALF_ANSWER, _FULL_ANSWER])
-    await run_question(agent_env, wiki, script, question=_HEIGHTS, mode="fast")
-    assert sorted(wiki.fetch_calls) == [11, 12, 13]
-
-
-@pytest.mark.parametrize("problem", [{"results": {}}, {"fail_page_ids": {12}}])
-async def test_first_draft_is_kept_when_the_extra_round_reads_nothing_new(
-    agent_env: dict[str, Any], problem: dict[str, Any]
+async def test_another_article_is_read_in_place_of_a_disambiguation_page(
+    agent_env: dict[str, Any],
 ) -> None:
-    wiki = _heights_wiki(**problem)
+    several = replace(_EVEREST[1], page_id=40, title="Everest", requested_title="Everest")
+    wiki = _heights_wiki(lookup_entries=[replace(several, is_disambiguation=True)])
     script = ScriptedModel(
-        analyze=make_analysis(), write=[_HALF_ANSWER, ValueError("must not write again")]
+        analyze=make_analysis(candidate_titles=["Everest"]),
+        write=make_answer(("K2 is 8,611 metres tall.", "E1")),
     )
-    detail = await run_question(agent_env, wiki, script, question=_HEIGHTS, mode="fast")
-    assert len(wiki.search_calls) == 2
-    assert detail["status"] == "completed_with_gaps"
-    assert len(detail["answer"]["citations"]) == 1
-
-
-async def test_extra_round_reads_nothing_when_no_candidate_fits(agent_env: dict[str, Any]) -> None:
-    films = [make_page(30 + i, f"K2 film {i}", f"K2 film {i} is a movie.") for i in range(4)]
-    wiki = _heights_wiki(results={"Mount Everest": [f[0] for f in films]})
-    script = ScriptedModel(
-        analyze=make_analysis(),
-        write=_HALF_ANSWER,
-        pick_articles={"page_ids": [], "reason": "none"},
-    )
-    await run_question(agent_env, wiki, script, question=_HEIGHTS, mode="fast")
+    await run_question(agent_env, wiki, script, question="How tall is K2?", mode="fast")
     assert wiki.fetch_calls == [11]
-    assert "Mount Everest: the passages do not" in script.prompts["pick_articles"][0]
 
 
-async def test_first_round_leaves_a_fetch_for_the_extra_round(agent_env: dict[str, Any]) -> None:
-    pages = [
-        _K2,
-        make_page(21, "K1", "K1 is a mountain."),
-        make_page(22, "K3", "K3 is a mountain."),
-    ]
-    wiki = _heights_wiki(
-        search_candidates=[p[0] for p in pages],
-        articles={12: _EVEREST[2], **{p[0].page_id: p[2] for p in pages}},
-        results={"Mount Everest": [_EVEREST[0]]},
-    )
-    script = ScriptedModel(
-        analyze=make_analysis(),
-        write=[_HALF_ANSWER, _FULL_ANSWER],
-        pick_articles=[
-            {"page_ids": [11, 21, 22], "reason": "all of them"},
-            {"page_ids": [12], "reason": "the missing part"},
-        ],
-    )
-    await run_question(agent_env, wiki, script, question=_HEIGHTS, mode="fast")
-    assert sorted(wiki.fetch_calls[:2]) == [11, 21]
-    assert wiki.fetch_calls[2:] == [12]
-
-
-async def test_no_extra_round_without_fetches_left(agent_env: dict[str, Any]) -> None:
-    pages = [
-        _K2,
-        make_page(21, "K1", "K1 is a mountain."),
-        make_page(22, "K3", "K3 is a mountain."),
-    ]
-    wiki = _heights_wiki(
-        search_candidates=[p[0] for p in pages],
-        lookup_entries=[p[1] for p in pages],
-        articles={p[0].page_id: p[2] for p in pages},
-    )
-    script = ScriptedModel(
-        analyze=make_analysis(question_type="comparison", candidate_titles=["K2", "K1", "K3"]),
-        write=_HALF_ANSWER,
-    )
-    await run_question(agent_env, wiki, script, question=_HEIGHTS, mode="fast")
-    assert sorted(wiki.fetch_calls) == [11, 21, 22]
-    assert wiki.search_calls == ["first query"]
-
-
-async def test_crash_in_the_extra_round_does_not_repeat_its_searches_or_fetches(
+async def test_crash_while_writing_does_not_repeat_searches_lookups_or_fetches(
     agent_env: dict[str, Any],
 ) -> None:
     wiki = _heights_wiki()
     script = ScriptedModel(
-        analyze=make_analysis(), write=[_HALF_ANSWER, ValueError("worker died"), _FULL_ANSWER]
+        analyze=make_analysis(candidate_titles=["Mount Everest"]),
+        write=[ValueError("worker died"), _FULL_ANSWER],
     )
     runner = make_runner(
         agent_env,
@@ -413,22 +365,9 @@ async def test_crash_in_the_extra_round_does_not_repeat_its_searches_or_fetches(
     await runner(execution_context(agent_env, again))
     detail = await load_detail(agent_env, row["id"])
     assert detail["status"] == "completed"
-    assert wiki.search_calls == ["first query", "Mount Everest"]
-    assert wiki.fetch_calls == [11, 12]
-    assert (detail["budget"]["searches_used"], detail["budget"]["fetches_used"]) == (2, 2)
-
-
-async def test_dropped_claims_of_a_replaced_draft_do_not_count(agent_env: dict[str, Any]) -> None:
-    first = make_answer(
-        ("K2 is 8,611 metres tall.", "E1"),
-        ("K2 is tall.", "E1"),
-        ("K2 is high.", "E1"),
-        ("K2 was climbed in 1954.", ""),
-        gaps=[_EVEREST_GAP],
-    )
-    script = ScriptedModel(analyze=make_analysis(), write=[first, _FULL_ANSWER])
-    detail = await run_question(agent_env, _heights_wiki(), script, question=_HEIGHTS, mode="fast")
-    assert detail["status"] == "completed"
+    assert wiki.search_calls == ["first query"]
+    assert wiki.lookup_calls == [["Mount Everest"]]
+    assert sorted(wiki.fetch_calls) == [11, 12]
 
 
 async def test_uncited_fact_is_dropped_even_if_the_writer_calls_it_immaterial(

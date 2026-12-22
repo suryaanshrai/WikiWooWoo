@@ -174,6 +174,11 @@ def extract_numbers_years_and_proper_nouns(text: str) -> set[str]:
     return found
 
 
+def _missing_from(known: set[str], facts: set[str]) -> set[str]:
+    """The facts that ``known`` lacks; "Viking-age" is there if "Viking" and "age" are."""
+    return {f for f in facts if f not in known and not ("-" in f and set(f.split("-")) <= known)}
+
+
 def _unsupported_summary_sentences(summary: str, known: set[str]) -> list[dict[str, Any]]:
     problems = []
     for sentence in _SENTENCE_END_RE.split(summary):
@@ -181,12 +186,12 @@ def _unsupported_summary_sentences(summary: str, known: set[str]) -> list[dict[s
         # A lone capital at the start says nothing: "Visitors can ..." is not a name.
         starts_with_fact = rest[:1].isupper() or first[:1].isdigit()
         facts = extract_numbers_years_and_proper_nouns(sentence if starts_with_fact else rest)
-        if facts - known:
+        if missing := _missing_from(known, facts):
             problems.append(
                 {
                     "rule": "unsupported_summary",
                     "claim": sentence,
-                    "missing": sorted(facts - known),
+                    "missing": sorted(missing),
                 }
             )
     return problems
@@ -205,11 +210,13 @@ def validate_citations(
     has_retry_budget: bool = True,
     enforce_rejection: bool = True,
     question: str = "",
+    rewrite_for_summary: bool = True,
 ) -> ValidationResult:
     """Turn evidence labels into citations and reject facts that cite nothing.
 
     With ``enforce_rejection=False`` (used by one evaluation arm) uncited facts are kept, but
-    unknown labels are still dropped.
+    unknown labels are still dropped. With ``rewrite_for_summary=False`` an unsupported summary
+    sentence is removed at once and costs no other model call.
     """
     checked = draft.model_copy(deep=True)
     checked.gaps = [gap for gap in checked.gaps if gap.detail.strip()]
@@ -241,7 +248,7 @@ def validate_citations(
                     cited_text = " ".join(
                         evidence_by_label[label].text for label in claim.evidence_labels
                     )
-                    missing = facts - _extract_tokens(cited_text)
+                    missing = _missing_from(_extract_tokens(cited_text), facts)
                     if missing:
                         drift_warnings.append({"claim": claim.text, "missing": sorted(missing)})
             # The model's own "material" flag must not excuse an uncited fact.
@@ -284,7 +291,8 @@ def validate_citations(
         failure_rate=failure_rate,
     )
     too_many_failed = enforce_rejection and failure_rate > RETRY_FAILURE_RATE_THRESHOLD
-    if (too_many_failed or bad_summary) and retry_count == 0 and has_retry_budget:
+    needs_rewrite = too_many_failed or (bool(bad_summary) and rewrite_for_summary)
+    if needs_rewrite and retry_count == 0 and has_retry_budget:
         result.action = "retry_writer"
         return result
 

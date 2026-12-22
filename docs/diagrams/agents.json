@@ -30,7 +30,7 @@
   "lanes": [
     {
       "id": "fast",
-      "label": "Fast: rule decides"
+      "label": "Fast: one pass"
     },
     {
       "id": "both",
@@ -52,7 +52,7 @@
       "col": 0,
       "type": "external",
       "label": "Search",
-      "sublabel": "once",
+      "sublabel": "and look up titles",
       "sources": [
         {
           "path": "backend/src/wikiwoowoo/agent/fast_graph.py"
@@ -66,9 +66,9 @@
       "id": "f_pick",
       "lane": "fast",
       "col": 1,
-      "type": "frontend",
+      "type": "backend",
       "label": "Pick articles",
-      "sublabel": "2, or 3 to compare",
+      "sublabel": "up to 3, in code",
       "sources": [
         {
           "path": "backend/src/wikiwoowoo/agent/fast_graph.py"
@@ -107,7 +107,7 @@
     {
       "id": "f_check",
       "lane": "fast",
-      "col": 4,
+      "col": 5,
       "type": "security",
       "label": "Check citations",
       "sublabel": "in code",
@@ -117,19 +117,6 @@
         },
         {
           "path": "backend/src/wikiwoowoo/agent/shared_nodes.py"
-        }
-      ]
-    },
-    {
-      "id": "f_rule",
-      "lane": "fast",
-      "col": 5,
-      "type": "security",
-      "label": "Part missing?",
-      "sublabel": "rule in code",
-      "sources": [
-        {
-          "path": "backend/src/wikiwoowoo/agent/fast_graph.py"
         }
       ]
     },
@@ -327,26 +314,9 @@
       "to": "f_check"
     },
     {
-      "id": "f5",
-      "from": "f_check",
-      "to": "f_rule"
-    },
-    {
-      "id": "f-again",
-      "from": "f_rule",
-      "to": "f_search",
-      "role": "return",
-      "fromSide": "top",
-      "toSide": "top",
-      "route": "up-channel",
-      "label": "yes: one more round",
-      "variant": "dashed"
-    },
-    {
       "id": "f-stop",
-      "from": "f_rule",
+      "from": "f_check",
       "to": "save",
-      "label": "no, or limit reached",
       "variant": "emphasis"
     },
     {

@@ -19,7 +19,7 @@ The choices that shape the code, and why. The longer design history is in git (b
 | Follow-up questions | The first step sees the last 10 answered questions of the chat (the newest two with their answer and its gaps, older ones with their summary) and rewrites the question so it stands alone | One place knows the chat; every fact still needs a passage from this run, and no extra model call is needed |
 | Question length | Up to 4,000 characters, in the API and in the form | Pasted texts are common; the form says when a text is too long and never cuts it |
 | Pictures | Only the article's own free lead image, loaded from one Wikimedia host | It helps to recognise a source; no extra request, and nothing is generated or searched for |
-| Extra round in Fast | One more search and article if the draft misses something | The problem statement asks the assistant to look further when evidence is thin |
+| Calls of Fast mode | One to plan, one to write; no extra round and no call to pick articles | The extra round took 9 to 17 seconds and helped mostly when the search had missed the obvious article. Now the plan names that article and code checks that it exists. Looking further when evidence is thin is what Detailed is for |
 | Citation check in code | Runs on every answer | A model that checks itself misses its own mistakes; code does not cost anything |
 | Answer appears at once | No word-by-word streaming of the answer | Unchecked claims should not be shown and then disappear |
 | Notifications | Open browser tab first, email otherwise | Reaches the user wherever they are, without a second email for something they already saw |

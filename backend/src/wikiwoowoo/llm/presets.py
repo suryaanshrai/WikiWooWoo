@@ -26,7 +26,7 @@ _PROVIDER_SECRET_FIELD: dict[str, str] = {
 _ANSWER_RESERVE_BUFFER_USD = Decimal("0.01")
 # The stages each graph calls; the overview of the research map uses the fast preset.
 REQUIRED_STAGES: dict[str, frozenset[str]] = {
-    "fast": frozenset({"analyze", "pick_articles", "write", "judge", "overview"}),
+    "fast": frozenset({"analyze", "write", "judge", "overview"}),
     "detailed": frozenset({"analyze", "decompose", "decide", "write", "judge", "rewrite"}),
 }
 

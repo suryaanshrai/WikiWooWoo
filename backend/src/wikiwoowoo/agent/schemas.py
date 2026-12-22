@@ -68,13 +68,6 @@ class AmbiguityScoreOutput(StrictLLMOutput):
     interpretations: list[InterpretationCandidate]
 
 
-class PickArticlesOutput(StrictLLMOutput):
-    """Fast-mode article selector choosing up to 3 candidate page IDs."""
-
-    page_ids: list[int]
-    reason: str
-
-
 class SubQuestionDraft(StrictLLMOutput):
     """One short, self-contained sub-question."""
 

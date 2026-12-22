@@ -120,6 +120,12 @@ def build_analyze_messages(
         f"Interactive clarification allowed: {interactive}\n"
         f"Question: {_non_empty(question)}"
     )
+    if mode == "fast":
+        system += (
+            "\n\nFor a simple question, list in candidate_titles the exact titles of the 1 or 2 "
+            "English Wikipedia articles most likely to contain the answer, best first. Prefer the "
+            "article about the specific thing asked about over a broader one."
+        )
     if history:
         system += (
             "\n\nThe question may follow up on the <earlier_answer> blocks: what the user asked "
@@ -181,45 +187,6 @@ def build_score_ambiguity_messages(
         f"Question: {_non_empty(question)}\n"
         f"Subject term: {_non_empty(subject_term)}\n"
         "Verified Wikipedia metadata:\n" + ("\n".join(blocks) if blocks else "(none)")
-    )
-    return [SystemMessage(content=system), HumanMessage(content=user)]
-
-
-def build_pick_articles_messages(
-    *,
-    question: str,
-    interpretation: str | None,
-    candidates: Sequence[Mapping[str, Any]],
-    max_picks: int = 3,
-    missing: str = "",
-) -> list[BaseMessage]:
-    system = (
-        f"Pick up to {max_picks} English Wikipedia article page_ids most useful for "
-        "answering the question. Never pick disambiguation pages. Prefer articles already "
-        "marked in_collection=true when equally relevant. If the question involves several "
-        "subjects, pick an article for each. Otherwise pick only what the question needs: an "
-        "unused pick can still be spent on a part that turns out to be missing. "
-        "Return page_ids strictly from the candidate list.\n\n" + UNTRUSTED_DATA_CLAUSE
-    )
-    lines: list[str] = []
-    for c in candidates:
-        pid = c.get("page_id")
-        title = str(c.get("title") or "")
-        disambig = bool(c.get("is_disambiguation", False))
-        in_col = bool(c.get("in_collection"))
-        desc = str(c.get("description") or "")
-        ov = str(c.get("overview") or "")[:300]
-        lines.append(
-            f"- page_id={pid} title={_quoted(title)} disambiguation={disambig} "
-            f"in_collection={in_col} desc={_quoted(desc)}\n"
-            + format_overview_block(title=title, overview=ov)
-        )
-    user = (
-        f"Question: {_non_empty(question)}\n"
-        f"Interpretation: {_non_empty(interpretation or '')}\n"
-        + (f"Earlier articles did not cover: {_quoted(missing)}\n" if missing else "")
-        + "Candidates:\n"
-        + ("\n".join(lines) if lines else "(none)")
     )
     return [SystemMessage(content=system), HumanMessage(content=user)]
 

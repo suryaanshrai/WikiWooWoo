@@ -566,7 +566,6 @@ async def test_second_compared_subject_is_not_a_meaning_of_the_ambiguous_one(
             candidate_titles=["Apple Inc.", "Microsoft"],
         ),
         score=make_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, fruit_likelihood)),
-        pick_articles={"page_ids": [], "reason": ""},
         write=make_answer(("Apple Inc. was founded in 1976.", "E1")),
     )
     detail = await run_question(
