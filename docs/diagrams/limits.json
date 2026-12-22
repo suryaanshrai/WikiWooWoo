@@ -1,0 +1,414 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "What keeps the limits when many things happen at once?",
+    "output": "limits.html",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/suryaanshrai/WikiWooWoo",
+      "revision": "05b0c913236087a1e4b407f19fd4b33a50c5b6d7"
+    },
+    "legend": {
+      "entries": {
+        "external": {
+          "label": "What could go wrong"
+        },
+        "database": {
+          "label": "Row or lock in Postgres"
+        },
+        "backend": {
+          "label": "What happens instead"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "slots",
+      "label": "2 active runs"
+    },
+    {
+      "id": "budget",
+      "label": "3 searches, 3 articles"
+    },
+    {
+      "id": "article",
+      "label": "1 download"
+    },
+    {
+      "id": "same",
+      "label": "1 run per request"
+    },
+    {
+      "id": "money",
+      "label": "Money"
+    },
+    {
+      "id": "dead",
+      "label": "Dead worker"
+    }
+  ],
+  "phases": [
+    {
+      "id": "p0",
+      "label": "What could go wrong",
+      "fromCol": 0,
+      "toCol": 0
+    },
+    {
+      "id": "p1",
+      "label": "What decides",
+      "fromCol": 2,
+      "toCol": 2
+    },
+    {
+      "id": "p2",
+      "label": "What happens instead",
+      "fromCol": 4,
+      "toCol": 4
+    }
+  ],
+  "nodes": [
+    {
+      "id": "slots_0",
+      "lane": "slots",
+      "col": 0,
+      "type": "external",
+      "label": "Two workers start a run",
+      "sublabel": "only one slot is free",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/worker/runner.py"
+        }
+      ]
+    },
+    {
+      "id": "slots_1",
+      "lane": "slots",
+      "col": 2,
+      "type": "database",
+      "label": "One lock for all",
+      "sublabel": "count, then start",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/run_queue.py"
+        }
+      ]
+    },
+    {
+      "id": "slots_2",
+      "lane": "slots",
+      "col": 4,
+      "type": "backend",
+      "label": "The second one waits",
+      "sublabel": "then it counts 2 runs",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/run_queue.py"
+        }
+      ]
+    },
+    {
+      "id": "budget_0",
+      "lane": "budget",
+      "col": 0,
+      "type": "external",
+      "label": "Steps run in parallel",
+      "sublabel": "or again after a crash",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/agent/fetch_tool.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/agent/search_tools.py"
+        }
+      ]
+    },
+    {
+      "id": "budget_1",
+      "lane": "budget",
+      "col": 2,
+      "type": "database",
+      "label": "budget_ledger",
+      "sublabel": "a row before each call",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/tool_budget.py"
+        }
+      ]
+    },
+    {
+      "id": "budget_2",
+      "lane": "budget",
+      "col": 4,
+      "type": "backend",
+      "label": "No fourth call",
+      "sublabel": "a repeated one is free",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/tool_budget.py"
+        }
+      ]
+    },
+    {
+      "id": "article_0",
+      "lane": "article",
+      "col": 0,
+      "type": "external",
+      "label": "Two runs want one article",
+      "sublabel": "at the same time",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/indexing/pipeline.py"
+        }
+      ]
+    },
+    {
+      "id": "article_1",
+      "lane": "article",
+      "col": 2,
+      "type": "database",
+      "label": "articles",
+      "sublabel": "one row per article",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/collection.py"
+        }
+      ]
+    },
+    {
+      "id": "article_2",
+      "lane": "article",
+      "col": 4,
+      "type": "backend",
+      "label": "One run downloads",
+      "sublabel": "the other one waits",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/indexing/pipeline.py"
+        }
+      ]
+    },
+    {
+      "id": "same_0",
+      "lane": "same",
+      "col": 0,
+      "type": "external",
+      "label": "A question is sent twice",
+      "sublabel": "slow network, or a retry",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/api/routes/runs.py"
+        }
+      ]
+    },
+    {
+      "id": "same_1",
+      "lane": "same",
+      "col": 2,
+      "type": "database",
+      "label": "Lock on request_id",
+      "sublabel": "unique for each user",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/run_submission.py"
+        }
+      ]
+    },
+    {
+      "id": "same_2",
+      "lane": "same",
+      "col": 4,
+      "type": "backend",
+      "label": "The first run is returned",
+      "sublabel": "other content: refused",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/run_submission.py"
+        }
+      ]
+    },
+    {
+      "id": "money_0",
+      "lane": "money",
+      "col": 0,
+      "type": "external",
+      "label": "Calls cost too much",
+      "sublabel": "many at the same time",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/llm/gateway.py"
+        }
+      ]
+    },
+    {
+      "id": "money_1",
+      "lane": "money",
+      "col": 2,
+      "type": "database",
+      "label": "llm_usage, daily_spend",
+      "sublabel": "highest price first",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/llm_costs.py"
+        }
+      ]
+    },
+    {
+      "id": "money_2",
+      "lane": "money",
+      "col": 4,
+      "type": "backend",
+      "label": "The call is not made",
+      "sublabel": "daily cap: no new runs",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/llm_costs.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/service_flags.py"
+        }
+      ]
+    },
+    {
+      "id": "dead_0",
+      "lane": "dead",
+      "col": 0,
+      "type": "external",
+      "label": "A worker dies",
+      "sublabel": "its run holds a slot",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/worker/runner.py"
+        }
+      ]
+    },
+    {
+      "id": "dead_1",
+      "lane": "dead",
+      "col": 2,
+      "type": "database",
+      "label": "Lease on the run",
+      "sublabel": "60 s, renewed every 15 s",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/run_queue.py"
+        }
+      ]
+    },
+    {
+      "id": "dead_2",
+      "lane": "dead",
+      "col": 4,
+      "type": "backend",
+      "label": "Back to the queue",
+      "sublabel": "after 3 starts it fails",
+      "sources": [
+        {
+          "path": "backend/src/wikiwoowoo/worker/leader.py"
+        },
+        {
+          "path": "backend/src/wikiwoowoo/db/repos/run_queue.py"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "slots-a",
+      "from": "slots_0",
+      "to": "slots_1"
+    },
+    {
+      "id": "slots-b",
+      "from": "slots_1",
+      "to": "slots_2",
+      "variant": "emphasis"
+    },
+    {
+      "id": "budget-a",
+      "from": "budget_0",
+      "to": "budget_1"
+    },
+    {
+      "id": "budget-b",
+      "from": "budget_1",
+      "to": "budget_2",
+      "variant": "emphasis"
+    },
+    {
+      "id": "article-a",
+      "from": "article_0",
+      "to": "article_1"
+    },
+    {
+      "id": "article-b",
+      "from": "article_1",
+      "to": "article_2",
+      "variant": "emphasis"
+    },
+    {
+      "id": "same-a",
+      "from": "same_0",
+      "to": "same_1"
+    },
+    {
+      "id": "same-b",
+      "from": "same_1",
+      "to": "same_2",
+      "variant": "emphasis"
+    },
+    {
+      "id": "money-a",
+      "from": "money_0",
+      "to": "money_1"
+    },
+    {
+      "id": "money-b",
+      "from": "money_1",
+      "to": "money_2",
+      "variant": "emphasis"
+    },
+    {
+      "id": "dead-a",
+      "from": "dead_0",
+      "to": "dead_1"
+    },
+    {
+      "id": "dead-b",
+      "from": "dead_1",
+      "to": "dead_2",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "violet",
+      "title": "Why the database",
+      "items": [
+        "Several workers can run, and each can stop at any time. A counter in memory would be wrong in both cases.",
+        "A check on the runs table also refuses a fourth search or article, even if the code has a bug."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Reserve first, then call",
+      "items": [
+        "The row is saved before the call goes out. After a crash it still counts.",
+        "For money, the highest possible price is reserved and later replaced by the real one.",
+        "A question may cost up to $0.50 by default."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Also shared by all workers",
+      "items": [
+        "Requests to Wikipedia: 3 at a time, 150 per minute (sources/limiter.py).",
+        "Regular jobs run on one elected worker (worker/leader.py).",
+        "Select a box to open its files."
+      ]
+    }
+  ]
+}
