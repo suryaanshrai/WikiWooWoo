@@ -59,7 +59,7 @@ One question, from the request to the notification. The paths are in `backend/sr
 4. [`worker/runner.py`](backend/src/wikiwoowoo/worker/runner.py): `_execute_and_record_end`: lease, time limit, cancelling, errors.
 5. [`agent/runner.py`](backend/src/wikiwoowoo/agent/runner.py): `AgentRunner.__call__`: starts the graph, or continues it from a checkpoint.
 6. [`agent/fast_graph.py`](backend/src/wikiwoowoo/agent/fast_graph.py): the steps of Fast mode and the rules for what comes next. `detailed_graph.py` beside it has the same form.
-7. [`agent/shared_nodes.py`](backend/src/wikiwoowoo/agent/shared_nodes.py): `analyze`, `write` and `finalize`: the steps both modes share.
+7. [`agent/understanding.py`](backend/src/wikiwoowoo/agent/understanding.py): `analyze`, then [`agent/shared_nodes.py`](backend/src/wikiwoowoo/agent/shared_nodes.py): `write` and `finalize`: the steps both modes share.
 8. [`agent/fetch_tool.py`](backend/src/wikiwoowoo/agent/fetch_tool.py): `fetch_article`: one article from the budget to the stored passages.
 9. [`agent/validator.py`](backend/src/wikiwoowoo/agent/validator.py): `validate_citations`: which claims are kept, sent back or dropped.
 10. [`db/repos/run_endings.py`](backend/src/wikiwoowoo/db/repos/run_endings.py): `complete_run`: answer, status and notification in one transaction.
