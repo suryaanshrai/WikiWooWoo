@@ -23,7 +23,7 @@ uv run --project backend python evals/run.py --plan plan.json
 uv run --project backend python evals/report.py --plan plan.json
 ```
 
-`--smoke` replays recorded searches and model answers for 11 cases, so it costs nothing and gives the same result every time. It checks the pipeline, not the models. `--live` uses Wikipedia and the configured models; `plan.py` prints the estimated cost first, and `--max-cost` stops the run at a limit.
+`--smoke` runs 11 cases on a scripted Wikipedia and scripted model answers (`evals/smoke_fixtures.py`). It costs nothing and gives the same result every time. **It checks the pipeline, not model quality**: we wrote the answers, so good scores there say nothing about the models. Without `--smoke`, runs use Wikipedia and the configured models and cost money; `plan.py` prints the estimated cost first, and `--max-cost` stops the run at a limit.
 
 ## Metrics
 
@@ -49,7 +49,7 @@ Quality score: `Q = 0.35*M2 + 0.15*M3 + 0.15*M4 + 0.25*M5 + 0.10*M8`.
 
 ## Gates
 
-`report.py` fails when a gate is missed, a run crashed, judge replies are missing, or Q is significantly lower than in the baseline (at least 5 shared cases, bootstrap interval).
+`report.py` prints the report path, the failed gates and PASS or FAIL. It fails when a gate is missed, a run crashed, judge replies are missing, or Q is significantly lower than in the baseline (at least 5 shared cases, bootstrap interval).
 
 | Gate | Detailed | Fast |
 |---|---|---|
@@ -74,6 +74,5 @@ One behaviour per case, stable facts, and the reason in `notes`. Useful fields b
 | `should_clarify`, `clarification_reply` | Whether the run should ask, and the reply to send |
 | `expected_status` | For example `completed` (also accepts `completed_with_gaps`) |
 | `preconditions` | Articles already stored, injected failures, double submission |
-| `verified` | `true` once a person checked the facts against Wikipedia |
 
 When a real answer goes wrong and is fixed, add the question here.
