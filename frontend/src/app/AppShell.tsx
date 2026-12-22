@@ -172,6 +172,7 @@ export function AppShell() {
         <Link to="/" className="btn new-btn">New question</Link>
         <ChatList />
         <div className="side-foot">
+          <Link to="/map" className="side-item"><Icon name="map" />Research map</Link>
           <button className="side-item" onClick={openPalette}><Icon name="search" />Search<kbd>Ctrl K</kbd></button>
           <button className="side-item" onClick={toggleTheme}><Icon name="theme" />Switch light or dark</button>
           <Link to="/settings" className="side-item"><Icon name="settings" />Settings</Link>

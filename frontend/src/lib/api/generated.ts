@@ -13,7 +13,7 @@ export interface paths {
         };
         /**
          * Healthz
-         * @description Fast event-loop liveness probe (<10 ms); no DB or external calls.
+         * @description Alive when it answers; asks no other service.
          */
         get: operations["healthz_healthz_get"];
         put?: never;
@@ -33,7 +33,7 @@ export interface paths {
         };
         /**
          * Readyz
-         * @description Check Postgres connectivity, Alembic head, EventHub LISTEN, and spend_capped.
+         * @description Ready when the database answers, its schema is current and live events are connected.
          */
         get: operations["readyz_readyz_get"];
         put?: never;
@@ -355,6 +355,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/map": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Research Map */
+        get: operations["get_research_map_v1_map_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/notifications/{notification_id}/ack": {
         parameters: {
             query?: never;
@@ -366,7 +383,7 @@ export interface paths {
         put?: never;
         /**
          * Ack Notification
-         * @description Acknowledge browser delivery (session JWT only; personal tokens rejected).
+         * @description Mark a notification as seen in the browser, so no email follows.
          */
         post: operations["ack_notification_v1_notifications__notification_id__ack_post"];
         delete?: never;
@@ -384,7 +401,7 @@ export interface paths {
         };
         /**
          * Stream Run Events
-         * @description SSE replay + live stream for one run (Last-Event-ID, EventHub, 5s poll fallback).
+         * @description Send the events after ``Last-Event-ID``, then new ones until the run ends.
          */
         get: operations["stream_run_events_v1_runs__run_id__events_get"];
         put?: never;
@@ -404,7 +421,7 @@ export interface paths {
         };
         /**
          * Stream User Signals
-         * @description Non-replayed user signal stream starting with a ``hello`` reconciliation frame.
+         * @description Send a ``hello`` with the current state, then signals; missed signals are not repeated.
          */
         get: operations["stream_user_signals_v1_stream_get"];
         put?: never;
@@ -424,7 +441,7 @@ export interface paths {
         };
         /**
          * Selftest Stream
-         * @description Emit 3 SSE ticks at 0s, 2s, 4s (D-79 C-3); rejects bad HMAC with 404.
+         * @description Send three events two seconds apart; a bad signature gets a 404.
          */
         get: operations["selftest_stream_v1__selftest_stream_get"];
         put?: never;
@@ -444,7 +461,7 @@ export interface paths {
         };
         /**
          * Public Config
-         * @description Turnstile site key (empty when captcha is disabled) registration mode, email verification flag.
+         * @description Turnstile site key (empty = captcha off), registration mode, verification flag.
          */
         get: operations["public_config_v1_config_get"];
         put?: never;
@@ -647,6 +664,62 @@ export interface components {
             /** Password */
             password: string;
         };
+        /** MapArticle */
+        MapArticle: {
+            /** Page Id */
+            page_id: number;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+        };
+        /** MapClaim */
+        MapClaim: {
+            /** Text */
+            text: string;
+            /** Page Ids */
+            page_ids: number[];
+        };
+        /** MapQuestion */
+        MapQuestion: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Chat Id
+             * Format: uuid
+             */
+            chat_id: string;
+            /** Question */
+            question: string;
+            /** Status */
+            status: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Summary */
+            summary: string;
+            /** Page Ids */
+            page_ids: number[];
+            /** Topic Ids */
+            topic_ids: string[];
+            /** Claims */
+            claims: components["schemas"]["MapClaim"][];
+        };
+        /** MapTopic */
+        MapTopic: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Label */
+            label: string;
+        };
         /** MePatchRequest */
         MePatchRequest: {
             /** Display Name */
@@ -838,6 +911,22 @@ export interface components {
             display_name?: string | null;
             /** Turnstile Token */
             turnstile_token?: string | null;
+        };
+        /**
+         * ResearchMapResponse
+         * @description The newest answered questions; `total_questions` also counts those left out.
+         */
+        ResearchMapResponse: {
+            /** Chat Title */
+            chat_title?: string | null;
+            /** Questions */
+            questions: components["schemas"]["MapQuestion"][];
+            /** Articles */
+            articles: components["schemas"]["MapArticle"][];
+            /** Topics */
+            topics: components["schemas"]["MapTopic"][];
+            /** Total Questions */
+            total_questions: number;
         };
         /** RunBudgetResponse */
         RunBudgetResponse: {
@@ -1922,6 +2011,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CancelRunResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_map_v1_map_get: {
+        parameters: {
+            query?: {
+                chat_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchMapResponse"];
                 };
             };
             /** @description Validation Error */

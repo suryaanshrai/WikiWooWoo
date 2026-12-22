@@ -6,7 +6,7 @@ import { toggleTheme } from '../settings/theme'
 
 interface Cmd { id: string; label: string; run: () => void }
 
-/** Ctrl/Cmd+K palette: new chat, jump to a chat, settings, theme, sign out. */
+/** Ctrl/Cmd+K palette: new chat, jump to a chat, research map, settings, theme, sign out. */
 export function CommandPalette({ onSignOut }: { onSignOut: () => void }) {
   const nav = useNavigate()
   const qc = useQueryClient()
@@ -47,6 +47,7 @@ export function CommandPalette({ onSignOut }: { onSignOut: () => void }) {
     return [
       { id: 'new', label: 'New question', run: () => nav('/') },
       ...chats.filter((c) => c.status === 'active').map((c) => ({ id: c.id, label: `Open: ${c.title}`, run: () => nav(`/chats/${c.id}`) })),
+      { id: 'map', label: 'Research map', run: () => nav('/map') },
       { id: 'settings', label: 'Settings', run: () => nav('/settings') },
       { id: 'theme', label: 'Toggle theme', run: toggleTheme },
       { id: 'out', label: 'Sign out', run: onSignOut },

@@ -2,6 +2,7 @@ import { Link, Navigate, Outlet, createBrowserRouter, useLocation } from 'react-
 import { useAuth } from '../lib/auth/authStore'
 import { Forgot, Login, Register, ResetPassword, Verify } from '../features/auth/AuthPages'
 import { ChatPage, NewChat } from '../features/chats/ChatPage'
+import { MapPage } from '../features/map/MapPage'
 import { Settings } from '../features/settings/Settings'
 import { AppShell } from './AppShell'
 import { Wordmark } from './Icon'
@@ -54,6 +55,8 @@ export const router = createBrowserRouter([
         children: [
           { path: '/', element: <NewChat /> },
           { path: '/chats/:chatId', element: <ChatPage /> },
+          { path: '/chats/:chatId/map', element: <MapPage key="chat" /> },
+          { path: '/map', element: <MapPage key="all" /> },
           { path: '/settings', element: <Settings /> },
           { path: '*', element: <NotFound /> },
         ],

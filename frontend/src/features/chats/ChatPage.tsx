@@ -44,7 +44,10 @@ export function ChatPage() {
   return (
     <>
       <div className="thread">
-        <h1 className={repeats(data.title, runs[0]?.question) ? 'sr-only' : 'chat-heading'}>{data.title}</h1>
+        <div className="chat-top">
+          <h1 className={repeats(data.title, runs[0]?.question) ? 'sr-only' : 'chat-heading'}>{data.title}</h1>
+          <Link to={`/chats/${chatId}/map`}>Map of this chat</Link>
+        </div>
         {runs.map((r, i) => (
           <RunBlock key={r.id} runId={r.id} showNotifyPrompt={i === 0 && sp.get('run') === r.id} scrollTo={sp.get('run') === r.id} />
         ))}

@@ -23,6 +23,7 @@ from wikiwoowoo.api.routes import (
     health,
     me,
     notifications,
+    research_map,
     runs,
     streams,
 )
@@ -127,6 +128,7 @@ def create_app(
     app.include_router(me.router)
     app.include_router(chats.router)
     app.include_router(runs.router)
+    app.include_router(research_map.router)
     app.include_router(notifications.router)
     app.include_router(streams.router)
     app.include_router(selftest.router)

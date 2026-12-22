@@ -6,6 +6,7 @@ import { applyTheme, currentTheme } from './features/settings/theme'
 import { router } from './app/router'
 import './styles/tokens.css'
 import './styles/app.css'
+import './styles/map.css'
 
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, staleTime: 5000 } } })
 // Clear caches when the session ends (sign-out in any tab).

@@ -79,6 +79,10 @@ Each step writes a row to `run_events` with a running number per run. The browse
 
 When a run finishes, open tabs of the user get a message and confirm it. Without a confirmation within 30 seconds, the app sends an email: five attempts in total, 1 minute, 5 minutes, 30 minutes and 6 hours apart. The run page shows the state: delivered in the browser, emailed, waiting for another attempt, or failed. The answer is saved before any of this starts, so it is always available.
 
+## Research map
+
+`GET /v1/map` returns the newest 50 answered questions of a user (or of one chat) with the articles they cite, their topics and their key claims. All of it is saved when a run finishes, so the map needs no model and no Wikipedia call. The browser places the nodes with `d3-force` and offers the same data as a list.
+
 ## When something fails
 
 | Failure | What happens |
