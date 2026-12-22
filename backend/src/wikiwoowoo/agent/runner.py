@@ -124,11 +124,9 @@ class AgentRunner:
         deps: AgentDeps,
         *,
         checkpointer: Any,
-        recursion_limit: int = RECURSION_LIMIT,
     ) -> None:
         self._deps = deps
         self._checkpointer = checkpointer
-        self._recursion_limit = recursion_limit
         self._deps.checkpointer = checkpointer
         self._fast_graph = build_fast_graph(deps, checkpointer=checkpointer)
         self._detailed_graph = build_detailed_graph(deps, checkpointer=checkpointer)
@@ -190,7 +188,7 @@ class AgentRunner:
                 "thread_id": str(ctx.run_id),
                 "worker_id": ctx.worker_id,
             },
-            "recursion_limit": self._recursion_limit,
+            "recursion_limit": RECURSION_LIMIT,
         }
         if self._deps.tracer is not None:
             cfg["metadata"] = self._deps.tracer.trace_metadata(

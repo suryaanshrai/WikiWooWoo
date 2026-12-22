@@ -91,19 +91,19 @@ class TokenBucketLimiter:
         self._lock = threading.Lock()
         self._buckets: dict[str, tuple[float, float]] = {}
 
-    def check(self, key: str, *, cost: float = 1.0, now: float | None = None) -> RateLimitResult:
+    def check(self, key: str, *, now: float | None = None) -> RateLimitResult:
         current = time.time() if now is None else now
         with self._lock:
             tokens, last_ts = self._buckets.get(key, (self._capacity, current))
             elapsed = max(0.0, current - last_ts)
             tokens = min(self._capacity, tokens + elapsed * self._refill_per_sec)
-            if tokens >= cost:
-                tokens -= cost
+            if tokens >= 1.0:
+                tokens -= 1.0
                 allowed = True
                 retry_after = 0
             else:
                 allowed = False
-                deficit = cost - tokens
+                deficit = 1.0 - tokens
                 retry_after = max(1, math.ceil(deficit / self._refill_per_sec))
             self._buckets[key] = (tokens, current)
             remaining = int(tokens)
