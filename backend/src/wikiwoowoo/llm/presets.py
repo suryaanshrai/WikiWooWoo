@@ -10,6 +10,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from wikiwoowoo.core.config import SecretsBundle, reveal
 from wikiwoowoo.core.errors import ConfigError
 from wikiwoowoo.llm.pricing import PricingConfig, quantize_usd
 
@@ -27,21 +28,26 @@ REQUIRED_STAGES: dict[str, frozenset[str]] = {
 }
 
 
-def _split_provider_model(model_spec: str) -> tuple[str, str]:
+def parse_model_spec(model_spec: str) -> tuple[str, str]:
+    """Split ``provider:model``; raise if the provider is not supported."""
     raw = model_spec.strip()
     if ":" not in raw:
-        raise ValueError(f"Model spec must use 'provider:model' format, got {model_spec!r}")
+        raise ValueError(f"Model spec must be 'provider:model', got {model_spec!r}")
     provider, model_name = raw.split(":", 1)
     prov = provider.strip().lower()
     name = model_name.strip()
     if prov not in SUPPORTED_PROVIDERS:
         raise ValueError(
-            f"Unsupported provider {provider!r} in {model_spec!r}; "
-            f"expected one of {sorted(SUPPORTED_PROVIDERS)}"
+            f"Unsupported provider {provider!r}; expected one of {sorted(SUPPORTED_PROVIDERS)}"
         )
     if not name:
         raise ValueError(f"Empty model name in {model_spec!r}")
     return prov, name
+
+
+def provider_api_key(secrets: SecretsBundle | None, provider: str) -> str:
+    """Return the key of a provider, or an empty string when there is none."""
+    return reveal(getattr(secrets, _PROVIDER_SECRET_FIELD[provider], None))
 
 
 def normalize_embedding_pricing_key(embedding_model: str) -> str:
@@ -73,7 +79,7 @@ class StageConfig(BaseModel):
     @classmethod
     def _validate_chain(cls, chain: list[str]) -> list[str]:
         for spec in chain:
-            _split_provider_model(spec)
+            parse_model_spec(spec)
         return chain
 
 
@@ -135,7 +141,7 @@ def _stage_worst_case_usd(
 ) -> Decimal:
     worst = Decimal("0")
     for spec in stage.chain:
-        provider, _ = _split_provider_model(spec)
+        provider, _ = parse_model_spec(spec)
         est_in = int(stage.max_input_tokens * (1.3 if provider == "anthropic" else 1.0))
         cost = pricing.estimate_reservation_usd(
             spec,
@@ -169,7 +175,7 @@ def validate_presets_startup(
     presets: ModelPresetsConfig,
     pricing: PricingConfig,
     *,
-    secrets: object | None,
+    secrets: SecretsBundle | None,
     embedding_model: str,
     run_cost_cap_usd: Decimal,
     require_keys: bool = True,
@@ -197,7 +203,7 @@ def validate_presets_startup(
             )
         for stage in preset.stages.values():
             for spec in stage.chain:
-                provider, _ = _split_provider_model(spec)
+                provider, _ = parse_model_spec(spec)
                 referenced_providers.add(provider)
                 referenced_models.add(spec)
 
@@ -210,7 +216,7 @@ def validate_presets_startup(
             )
 
     emb_key = normalize_embedding_pricing_key(embedding_model)
-    emb_provider, _ = _split_provider_model(emb_key)
+    emb_provider, _ = parse_model_spec(emb_key)
     referenced_providers.add(emb_provider)
     referenced_models.add(emb_key)
 
@@ -220,10 +226,8 @@ def validate_presets_startup(
     if require_keys:
         missing_keys: list[str] = []
         for provider in sorted(referenced_providers):
-            secret_field = _PROVIDER_SECRET_FIELD[provider]
-            secret_val = getattr(secrets, secret_field, None) if secrets is not None else None
-            if secret_val is None or not str(secret_val.get_secret_value()).strip():
-                missing_keys.append(secret_field)
+            if not provider_api_key(secrets, provider).strip():
+                missing_keys.append(_PROVIDER_SECRET_FIELD[provider])
         if missing_keys:
             raise ConfigError(
                 f"Missing required LLM provider API key secret(s): {', '.join(missing_keys)}"

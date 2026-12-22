@@ -35,7 +35,7 @@ from wikiwoowoo.db.repos.tool_budget import (
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.llm.errors import CostReserveReachedError, TransientProviderError
 from wikiwoowoo.llm.gateway import ModelGateway, make_embedding_usage_recorder
-from wikiwoowoo.llm.presets import compute_answer_reserve_usd, load_presets_config
+from wikiwoowoo.llm.presets import load_presets_config
 from wikiwoowoo.llm.pricing import load_pricing_config
 from wikiwoowoo.llm.schemas import StrictLLMOutput
 from wikiwoowoo.llm.usage import TokenUsage
@@ -463,9 +463,6 @@ async def test_gateway_db_fallback_and_embedding_usage_recorder(test_db_url: str
             call_key="analyze-0",
             is_pre_write=True,
             cost_cap_usd=Decimal("0.50"),
-            answer_reserve_usd=compute_answer_reserve_usd(
-                presets.get_preset("detailed-p6-v1"), pricing
-            ),
         )
         assert res.provider == "openai"
 

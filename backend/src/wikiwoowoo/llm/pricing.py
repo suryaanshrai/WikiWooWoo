@@ -67,12 +67,6 @@ def estimate_input_tokens(char_count: int, provider: str) -> int:
     return base
 
 
-def _provider_from_model_id(model_id: str) -> str:
-    if ":" in model_id:
-        return model_id.split(":", 1)[0].strip().lower()
-    return ""
-
-
 class PricingConfig:
     def __init__(self, rates: dict[str, list[PricingRate]]) -> None:
         self._rates: dict[str, tuple[PricingRate, ...]] = {
@@ -129,7 +123,7 @@ class PricingConfig:
         prompt_cache: bool = False,
         at: datetime | None = None,
     ) -> Decimal:
-        provider = _provider_from_model_id(model_id)
+        provider = model_id.split(":", 1)[0]
         est_tokens = estimate_input_tokens(char_count, provider)
         return self.estimate_reservation_usd(
             model_id,

@@ -7,36 +7,12 @@ from typing import Any
 
 from langchain_core.messages import BaseMessage, HumanMessage
 
-from wikiwoowoo.llm.errors import (
-    ModelRefusalError,
-    PromptTooLargeError,
-    ProviderSafetyBlockError,
-)
-from wikiwoowoo.llm.presets import SUPPORTED_PROVIDERS
+from wikiwoowoo.llm.errors import PromptTooLargeError
+from wikiwoowoo.llm.presets import parse_model_spec
 from wikiwoowoo.llm.pricing import estimate_input_tokens
 
 HAIKU_5_5_TOKEN_HARD_LIMIT = 95_000
 _REASONING_EFFORT_PREFIXES: tuple[str, ...] = ("gpt-6.2-sol", "o1", "o3", "o4", "gpt-5")
-_GEMINI_SAFETY_FINISH_REASONS: frozenset[str] = frozenset(
-    {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY"}
-)
-
-
-def parse_model_spec(model_spec: str) -> tuple[str, str]:
-    """Split ``provider:model``; raise if the provider is not supported."""
-    raw = model_spec.strip()
-    if ":" not in raw:
-        raise ValueError(f"Model spec must be 'provider:model', got {model_spec!r}")
-    provider, model_name = raw.split(":", 1)
-    prov = provider.strip().lower()
-    name = model_name.strip()
-    if prov not in SUPPORTED_PROVIDERS:
-        raise ValueError(
-            f"Unsupported provider {provider!r}; expected one of {sorted(SUPPORTED_PROVIDERS)}"
-        )
-    if not name:
-        raise ValueError(f"Empty model name in {model_spec!r}")
-    return prov, name
 
 
 def is_reasoning_mandatory_model(model_name: str) -> bool:
@@ -190,47 +166,6 @@ def prepare_messages_for_provider(
             return _attach_anthropic_cache_control(messages)
         return [_clone_without_cache_control(m) for m in messages]
     return [_clone_without_cache_control(m) for m in messages]
-
-
-def check_response_safety_and_refusal(provider: str, raw_message: Any) -> None:
-    """Raise if the answer is a safety block or a refusal; the SDKs return those as normal."""
-    if raw_message is None:
-        return
-    prov = provider.strip().lower()
-    resp_meta = getattr(raw_message, "response_metadata", None)
-    meta = resp_meta if isinstance(resp_meta, dict) else {}
-
-    if prov == "google_genai":
-        prompt_fb = meta.get("prompt_feedback")
-        if isinstance(prompt_fb, dict) and prompt_fb.get("block_reason"):
-            raise ProviderSafetyBlockError(
-                f"Gemini prompt blocked: {prompt_fb.get('block_reason')}"
-            )
-        finish_reason = str(meta.get("finish_reason") or "").upper()
-        if finish_reason in _GEMINI_SAFETY_FINISH_REASONS:
-            raise ProviderSafetyBlockError(
-                f"Gemini response blocked with finish_reason={finish_reason}"
-            )
-        return
-
-    if prov == "anthropic":
-        stop_reason = str(meta.get("stop_reason") or "").lower()
-        if stop_reason == "refusal":
-            raise ModelRefusalError("Anthropic model returned stop_reason='refusal'")
-        return
-
-    if prov == "openai":
-        refusal = meta.get("refusal")
-        if refusal:
-            raise ModelRefusalError("OpenAI model refused the request")
-        additional = getattr(raw_message, "additional_kwargs", None)
-        if isinstance(additional, dict) and additional.get("refusal"):
-            raise ModelRefusalError("OpenAI model refused the request")
-        content = getattr(raw_message, "content", None)
-        if isinstance(content, list):
-            for block in content:
-                if isinstance(block, dict) and block.get("type") == "refusal":
-                    raise ModelRefusalError("OpenAI model emitted a refusal content block")
 
 
 def build_chat_model(

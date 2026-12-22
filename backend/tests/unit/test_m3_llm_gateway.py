@@ -25,7 +25,6 @@ from wikiwoowoo.llm.errors import (
 )
 from wikiwoowoo.llm.factory import (
     build_provider_kwargs,
-    check_response_safety_and_refusal,
     prepare_messages_for_provider,
 )
 from wikiwoowoo.llm.gateway import ModelGateway
@@ -35,6 +34,7 @@ from wikiwoowoo.llm.presets import (
     validate_presets_startup,
 )
 from wikiwoowoo.llm.pricing import load_pricing_config
+from wikiwoowoo.llm.responses import check_response_safety_and_refusal
 from wikiwoowoo.llm.schemas import StrictLLMOutput, validate_structured_schema
 from wikiwoowoo.llm.tracing import LangfuseTracer, redact_trace_data
 from wikiwoowoo.llm.usage import TokenUsage, normalize_usage_metadata
