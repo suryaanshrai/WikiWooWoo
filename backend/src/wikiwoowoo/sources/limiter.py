@@ -44,63 +44,43 @@ class PermitHandle:
     waited_seconds: float
 
 
-async def try_acquire_permit_and_token(
-    conn: AsyncConnection[Any],
-    *,
-    holder: str,
-    run_id: UUID | None = None,
-    lease_seconds: int = PERMIT_LEASE_SECONDS,
-    rate_per_min: int | None = None,
-    capacity: int | None = None,
-) -> tuple[int | None, float]:
-    """Take a free slot and one token, or nothing at all.
+async def _lock_limiter(conn: AsyncConnection[Any]) -> tuple[dict[str, Any] | None, float]:
+    """Lock the shared limit until the caller commits.
 
-    Returns ``(slot, wait_seconds)``; without a slot, ``wait_seconds`` says when to try again.
-    The caller commits.
+    Returns ``(row, wait_seconds)``; the row is None while Wikimedia wants us to pause.
     """
     cur = await conn.execute(
         """
-        SELECT tokens, capacity, refill_per_sec, updated_at, blocked_until,
+        SELECT capacity, refill_per_sec,
                GREATEST(0, EXTRACT(EPOCH FROM (blocked_until - now()))) AS blocked_rem
         FROM wiki_limiter
         WHERE id = 1
         FOR UPDATE
         """
     )
-    row = await cur.fetchone()
+    row: dict[str, Any] | None = await cur.fetchone()
     if row is None:
         return None, 0.5
-
     blocked_rem = float(row["blocked_rem"] or 0.0)
     if blocked_rem > 0.0:
         wk_wiki_blocked.set(1)
         return None, min(blocked_rem, 1.0)
     wk_wiki_blocked.set(0)
+    return row, 0.0
 
-    # A slot whose lease ran out belonged to a worker that died.
-    pcur = await conn.execute(
-        """
-        SELECT slot
-        FROM wiki_permits
-        WHERE holder IS NULL OR lease_expires_at < now()
-        ORDER BY slot
-        LIMIT 1
-        FOR UPDATE SKIP LOCKED
-        """
-    )
-    prow = await pcur.fetchone()
-    if prow is None:
-        return None, 0.25
 
-    slot = int(prow["slot"])
-
+async def _take_token(
+    conn: AsyncConnection[Any],
+    limiter: dict[str, Any],
+    *,
+    rate_per_min: int | None,
+    capacity: int | None,
+) -> tuple[bool, float]:
+    """Returns ``(taken, wait_seconds)`` for a limiter row that this transaction has locked."""
+    refill = float(limiter["refill_per_sec"]) if rate_per_min is None else rate_per_min / 60.0
+    cap = float(limiter["capacity"]) if capacity is None else float(capacity)
     # The refill since the last request is added in the same statement, by the database clock.
-    refill_expr = (
-        float(rate_per_min) / 60.0 if rate_per_min is not None else float(row["refill_per_sec"])
-    )
-    cap_expr = float(capacity) if capacity is not None else float(row["capacity"])
-
-    tcur = await conn.execute(
+    cur = await conn.execute(
         """
         WITH calc AS (
             SELECT
@@ -120,12 +100,51 @@ async def try_acquire_permit_and_token(
           AND (wl.blocked_until IS NULL OR wl.blocked_until <= now())
         RETURNING wl.tokens
         """,
-        (cap_expr, refill_expr, cap_expr, refill_expr),
+        (cap, refill, cap, refill),
     )
-    trow = await tcur.fetchone()
-    if trow is None:
-        wait_hint = 1.0 / refill_expr if refill_expr > 0 else 0.5
-        return None, min(wait_hint, 1.0)
+    if await cur.fetchone() is None:
+        return False, min(1.0 / refill if refill > 0 else 0.5, 1.0)
+    return True, 0.0
+
+
+async def try_acquire_permit_and_token(
+    conn: AsyncConnection[Any],
+    *,
+    holder: str,
+    run_id: UUID | None = None,
+    lease_seconds: int = PERMIT_LEASE_SECONDS,
+    rate_per_min: int | None = None,
+    capacity: int | None = None,
+) -> tuple[int | None, float]:
+    """Take a free slot and one token, or nothing at all.
+
+    Returns ``(slot, wait_seconds)``; without a slot, ``wait_seconds`` says when to try again.
+    The caller commits.
+    """
+    limiter, wait = await _lock_limiter(conn)
+    if limiter is None:
+        return None, wait
+
+    # A slot whose lease ran out belonged to a worker that died.
+    pcur = await conn.execute(
+        """
+        SELECT slot
+        FROM wiki_permits
+        WHERE holder IS NULL OR lease_expires_at < now()
+        ORDER BY slot
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+        """
+    )
+    prow = await pcur.fetchone()
+    if prow is None:
+        return None, 0.25
+
+    slot = int(prow["slot"])
+
+    taken, wait = await _take_token(conn, limiter, rate_per_min=rate_per_min, capacity=capacity)
+    if not taken:
+        return None, wait
 
     await conn.execute(
         """
@@ -203,54 +222,10 @@ async def consume_token_only(
     capacity: int | None = None,
 ) -> tuple[bool, float]:
     """Take a token for a retry, which already holds a slot."""
-    cur = await conn.execute(
-        """
-        SELECT capacity, refill_per_sec,
-               GREATEST(0, EXTRACT(EPOCH FROM (blocked_until - now()))) AS blocked_rem
-        FROM wiki_limiter
-        WHERE id = 1
-        FOR UPDATE
-        """
-    )
-    row = await cur.fetchone()
-    if row is None:
-        return False, 0.5
-    blocked_rem = float(row["blocked_rem"] or 0.0)
-    if blocked_rem > 0.0:
-        wk_wiki_blocked.set(1)
-        return False, min(blocked_rem, 1.0)
-    wk_wiki_blocked.set(0)
-
-    refill_expr = (
-        float(rate_per_min) / 60.0 if rate_per_min is not None else float(row["refill_per_sec"])
-    )
-    cap_expr = float(capacity) if capacity is not None else float(row["capacity"])
-
-    tcur = await conn.execute(
-        """
-        WITH calc AS (
-            SELECT
-                LEAST(%s::numeric, tokens + GREATEST(0, EXTRACT(EPOCH FROM (now() - updated_at)))
-                      * %s::numeric) AS avail
-            FROM wiki_limiter
-            WHERE id = 1
-        )
-        UPDATE wiki_limiter wl
-        SET tokens = calc.avail - 1,
-            capacity = %s::numeric,
-            refill_per_sec = %s::numeric,
-            updated_at = now()
-        FROM calc
-        WHERE wl.id = 1
-          AND calc.avail >= 1
-          AND (wl.blocked_until IS NULL OR wl.blocked_until <= now())
-        RETURNING wl.tokens
-        """,
-        (cap_expr, refill_expr, cap_expr, refill_expr),
-    )
-    if await tcur.fetchone() is None:
-        return False, min(1.0 / refill_expr if refill_expr > 0 else 0.5, 1.0)
-    return True, 0.0
+    limiter, wait = await _lock_limiter(conn)
+    if limiter is None:
+        return False, wait
+    return await _take_token(conn, limiter, rate_per_min=rate_per_min, capacity=capacity)
 
 
 class WikiLimiter:

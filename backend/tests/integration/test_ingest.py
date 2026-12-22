@@ -28,7 +28,12 @@ from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.retrieval.snapshots import load_run_evidence, snapshot_evidence
 from wikiwoowoo.retrieval.strategies import build_retriever
 from wikiwoowoo.sources.extractor import extract_parsoid_html
-from wikiwoowoo.sources.limiter import WikiLimiter, release_permit, try_acquire_permit_and_token
+from wikiwoowoo.sources.limiter import (
+    LimiterWaitTimeoutError,
+    WikiLimiter,
+    release_permit,
+    try_acquire_permit_and_token,
+)
 from wikiwoowoo.sources.wiki_http import WikimediaError
 from wikiwoowoo.sources.wikimedia import (
     ACTION_API_URL,
@@ -90,6 +95,35 @@ async def test_wikipedia_permits_are_shared_and_a_long_wait_is_shown(
             assert blocked_slot is None
             assert hint > 0.0
             await conn.commit()
+    finally:
+        await pool.close()
+
+
+async def test_retries_and_first_requests_share_one_rate_limit(
+    test_db_url: str,
+    db_conn: psycopg.Connection[dict[str, object]],
+) -> None:
+    clean_collection(db_conn)
+    db_conn.execute(
+        "UPDATE wiki_limiter SET tokens = 1, blocked_until = NULL, updated_at = now() WHERE id = 1"
+    )
+    pool = create_app_pool(test_db_url, max_size=2)
+    await pool.open(wait=True)
+    try:
+        limiter = WikiLimiter(pool, rate_per_min=60)
+        await limiter.wait_for_token(op="search")  # takes the only token
+        async with pool.connection() as conn:
+            slot, hint = await try_acquire_permit_and_token(conn, holder="first", rate_per_min=60)
+            assert slot is None and hint == 1.0
+        with pytest.raises(LimiterWaitTimeoutError):
+            await limiter.wait_for_token(op="search", max_wait_seconds=0.1)
+
+        await limiter.wait_for_token(op="search", max_wait_seconds=3.0)  # one token per second
+
+        db_conn.execute("UPDATE wiki_limiter SET tokens = 10 WHERE id = 1")
+        await limiter.record_backoff(30.0)
+        with pytest.raises(LimiterWaitTimeoutError):
+            await limiter.wait_for_token(op="search", max_wait_seconds=0.1)
     finally:
         await pool.close()
 
