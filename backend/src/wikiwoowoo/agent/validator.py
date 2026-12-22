@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from wikiwoowoo.agent.schemas import AnswerDraft, GapItem
+from wikiwoowoo.agent.schemas import AnswerDraft, ClaimDraft, GapItem
 from wikiwoowoo.retrieval.snapshots import EvidenceItem
 
 MAX_KEY_CLAIMS = 5
@@ -211,153 +211,120 @@ def validate_citations(
     With ``enforce_rejection=False`` (used by one evaluation arm) uncited facts are kept, but
     unknown labels are still dropped.
     """
-    working = draft.model_copy(deep=True)
+    checked = draft.model_copy(deep=True)
     violations: list[dict[str, Any]] = []
     drift_warnings: list[dict[str, Any]] = []
     material_total = 0
     material_failed = 0
     dropped_claims = 0
-    used_labels_ordered: list[str] = []
-    used_labels_seen: set[str] = set()
 
-    for section in working.sections:
-        surviving = []
+    for section in checked.sections:
+        kept_claims = []
         for claim in section.claims:
-            valid_labels: list[str] = []
-            unknown: list[str] = []
-            seen_in_claim: set[str] = set()
-            for lbl in claim.evidence_labels:
-                if lbl in evidence_by_label:
-                    if lbl not in seen_in_claim:
-                        seen_in_claim.add(lbl)
-                        valid_labels.append(lbl)
-                else:
-                    unknown.append(lbl)
-
+            unknown = [label for label in claim.evidence_labels if label not in evidence_by_label]
             if unknown:
                 violations.append(
                     {"rule": "unknown_label", "claim": claim.text, "unknown": unknown}
                 )
-
-            # The model's own "material" flag must not excuse an uncited fact.
-            if claim.material or (
-                not valid_labels and extract_numbers_years_and_proper_nouns(claim.text)
-            ):
-                material_total += 1
-                if not valid_labels:
-                    material_failed += 1
-                    violations.append({"rule": "uncited_material_claim", "claim": claim.text})
-                    if enforce_rejection:
-                        dropped_claims += 1
-                        working.gaps.append(
-                            GapItem(
-                                sub_question_id=claim.sub_question_id,
-                                kind="unverified_claim",
-                                detail=(
-                                    f"Could not verify from retrieved sources: {claim.text[:160]}"
-                                ),
-                            )
-                        )
-                        continue
-                else:
-                    cited_text = " ".join(evidence_by_label[lbl].text for lbl in valid_labels)
-                    missing = extract_numbers_years_and_proper_nouns(claim.text) - _extract_tokens(
-                        cited_text
+            claim.evidence_labels = [
+                label
+                for label in dict.fromkeys(claim.evidence_labels)
+                if label in evidence_by_label
+            ]
+            facts = extract_numbers_years_and_proper_nouns(claim.text)
+            if claim.evidence_labels:
+                if claim.material:
+                    material_total += 1
+                    cited_text = " ".join(
+                        evidence_by_label[label].text for label in claim.evidence_labels
                     )
+                    missing = facts - _extract_tokens(cited_text)
                     if missing:
                         drift_warnings.append({"claim": claim.text, "missing": sorted(missing)})
+            # The model's own "material" flag must not excuse an uncited fact.
+            elif claim.material or facts:
+                material_total += 1
+                material_failed += 1
+                violations.append({"rule": "uncited_material_claim", "claim": claim.text})
+                if enforce_rejection:
+                    dropped_claims += 1
+                    checked.gaps.append(_unverified_claim_gap(claim))
+                    continue
+            kept_claims.append(claim)
+        section.claims = kept_claims
 
-            claim.evidence_labels = valid_labels
-            for lbl in valid_labels:
-                if lbl not in used_labels_seen:
-                    used_labels_seen.add(lbl)
-                    used_labels_ordered.append(lbl)
-            surviving.append(claim)
-        section.claims = surviving
-
-    failure_rate = (material_failed / material_total) if material_total > 0 else 0.0
+    failure_rate = material_failed / material_total if material_total else 0.0
+    cited_claims = [c for section in checked.sections for c in section.claims if c.evidence_labels]
+    used_labels = list(dict.fromkeys(label for c in cited_claims for label in c.evidence_labels))
 
     bad_summary: list[dict[str, Any]] = []
     if enforce_rejection:
-        cited = [c for section in working.sections for c in section.claims if c.evidence_labels]
-        known = {"wikipedia", "english"} | _extract_tokens(
-            " ".join(
-                [
-                    question,
-                    *(claim.text for claim in cited),
-                    *(g.detail for g in working.gaps if g.kind != "unverified_claim"),
-                    *(
-                        f"{evidence_by_label[label].title} {evidence_by_label[label].text}"
-                        for label in used_labels_ordered
-                    ),
-                ]
-            )
-        )
-        bad_summary = _unsupported_summary_sentences(working.summary, known)
+        used_evidence = [evidence_by_label[label] for label in used_labels]
+        backed_text = [
+            question,
+            *(claim.text for claim in cited_claims),
+            *(gap.detail for gap in checked.gaps if gap.kind != "unverified_claim"),
+            *(f"{evidence.title} {evidence.text}" for evidence in used_evidence),
+        ]
+        known = {"wikipedia", "english"} | _extract_tokens(" ".join(backed_text))
+        bad_summary = _unsupported_summary_sentences(checked.summary, known)
         violations.extend(bad_summary)
 
-    if (
-        enforce_rejection
-        and (failure_rate > RETRY_FAILURE_RATE_THRESHOLD or bad_summary)
-        and retry_count == 0
-        and has_retry_budget
-    ):
-        return ValidationResult(
-            action="retry_writer",
-            validated_draft=working,
-            violations=violations,
-            drift_warnings=drift_warnings,
-            material_total=material_total,
-            material_failed=material_failed,
-            dropped_claims=dropped_claims,
-            failure_rate=failure_rate,
-        )
-
-    if bad_summary:
-        dropped = {problem["claim"] for problem in bad_summary}
-        kept = [s for s in _SENTENCE_END_RE.split(working.summary) if s not in dropped]
-        working.summary = " ".join(kept) or (
-            cited[0].text if cited else "The sources did not give a verified answer."
-        )
-
-    # At most five key claims; citations are numbered in reading order.
-    key_count = 0
-    for section in working.sections:
-        for claim in section.claims:
-            if claim.is_key:
-                if key_count < MAX_KEY_CLAIMS:
-                    key_count += 1
-                else:
-                    claim.is_key = False
-
-    label_to_no = {lbl: idx + 1 for idx, lbl in enumerate(used_labels_ordered)}
-    citations = [
-        CitationSnapshot(
-            citation_no=label_to_no[lbl],
-            page_id=ev.page_id,
-            rev_id=ev.rev_id,
-            title=ev.title,
-            url=ev.url,
-            permalink=build_permalink(ev.rev_id),
-            section_path=ev.section_path,
-            passage_text=ev.text,
-            evidence_label=lbl,
-        )
-        for lbl in used_labels_ordered
-        for ev in (evidence_by_label[lbl],)
-    ]
-
-    return ValidationResult(
+    result = ValidationResult(
         action="proceed",
-        validated_draft=working,
-        citations=citations,
+        validated_draft=checked,
         violations=violations,
         drift_warnings=drift_warnings,
         material_total=material_total,
         material_failed=material_failed,
         dropped_claims=dropped_claims,
         failure_rate=failure_rate,
-        label_to_no=label_to_no,
+    )
+    too_many_failed = enforce_rejection and failure_rate > RETRY_FAILURE_RATE_THRESHOLD
+    if (too_many_failed or bad_summary) and retry_count == 0 and has_retry_budget:
+        result.action = "retry_writer"
+        return result
+
+    if bad_summary:
+        dropped = {problem["claim"] for problem in bad_summary}
+        kept = [s for s in _SENTENCE_END_RE.split(checked.summary) if s not in dropped]
+        checked.summary = " ".join(kept) or (
+            cited_claims[0].text if cited_claims else "The sources did not give a verified answer."
+        )
+    _limit_key_claims(checked)
+    # Citations are numbered in reading order.
+    result.label_to_no = {label: number for number, label in enumerate(used_labels, 1)}
+    result.citations = [
+        _cite(evidence_by_label[label], number) for label, number in result.label_to_no.items()
+    ]
+    return result
+
+
+def _unverified_claim_gap(claim: ClaimDraft) -> GapItem:
+    return GapItem(
+        sub_question_id=claim.sub_question_id,
+        kind="unverified_claim",
+        detail=f"Could not verify from retrieved sources: {claim.text[:160]}",
+    )
+
+
+def _limit_key_claims(draft: AnswerDraft) -> None:
+    key_claims = [c for section in draft.sections for c in section.claims if c.is_key]
+    for claim in key_claims[MAX_KEY_CLAIMS:]:
+        claim.is_key = False
+
+
+def _cite(evidence: EvidenceItem, number: int) -> CitationSnapshot:
+    return CitationSnapshot(
+        citation_no=number,
+        page_id=evidence.page_id,
+        rev_id=evidence.rev_id,
+        title=evidence.title,
+        url=evidence.url,
+        permalink=build_permalink(evidence.rev_id),
+        section_path=evidence.section_path,
+        passage_text=evidence.text,
+        evidence_label=evidence.label,
     )
 
 

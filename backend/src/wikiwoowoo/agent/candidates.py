@@ -8,6 +8,7 @@ from typing import Any
 from langgraph.types import Send
 
 from wikiwoowoo.agent.state import ResearchState
+from wikiwoowoo.db.repos.tool_budget import MAX_FETCHES_PER_RUN
 
 
 def addressable(candidates: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -41,9 +42,9 @@ def fetch_action(ids: Sequence[int], readable: Sequence[Mapping[str, Any]]) -> d
 
 def fetch_sends(state: ResearchState) -> list[Send]:
     """One parallel ``fetch_article`` branch per article in ``next_action``."""
-    nxt = state.get("next_action") or {}
-    targets = [(pid, None) for pid in nxt.get("page_ids") or []]
-    targets += [(None, title) for title in nxt.get("titles") or []]
+    action = state.get("next_action") or {}
+    targets = [(page_id, None) for page_id in action.get("page_ids") or []]
+    targets += [(None, title) for title in action.get("titles") or []]
     return [
         Send(
             "fetch_article",
@@ -54,7 +55,7 @@ def fetch_sends(state: ResearchState) -> list[Send]:
                 "candidates": list(state.get("candidates") or []),
             },
         )
-        for page_id, title in targets[:3]
+        for page_id, title in targets[:MAX_FETCHES_PER_RUN]
     ]
 
 
@@ -62,25 +63,21 @@ def new_candidates(
     existing: Sequence[Mapping[str, Any]],
     new_items: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    seen_ids: set[int] = set()
-    seen_titles: set[str] = set()
-    for c in existing:
-        if c.get("page_id") is not None:
-            seen_ids.add(int(c["page_id"]))
-        t = str(c.get("title") or "").strip().lower()
-        if t:
-            seen_titles.add(t)
+    """The found articles that the run does not know yet."""
+    known_ids = {c["page_id"] for c in existing if c.get("page_id") is not None}
+    known_titles = {_title_key(c) for c in existing}
     added: list[dict[str, Any]] = []
-    for c in new_items:
-        pid = c.get("page_id")
-        title = str(c.get("title") or "").strip().lower()
-        if pid is not None and int(pid) in seen_ids:
+    for candidate in new_items:
+        page_id, title = candidate.get("page_id"), _title_key(candidate)
+        # Backup search hits have no page id, so only their title can tell.
+        if page_id in known_ids or (page_id is None and title in known_titles):
             continue
-        if pid is None and title and title in seen_titles:
-            continue
-        if pid is not None:
-            seen_ids.add(int(pid))
-        if title:
-            seen_titles.add(title)
-        added.append(dict(c))
+        if page_id is not None:
+            known_ids.add(page_id)
+        known_titles.add(title)
+        added.append(dict(candidate))
     return added
+
+
+def _title_key(candidate: Mapping[str, Any]) -> str:
+    return str(candidate["title"]).strip().lower()

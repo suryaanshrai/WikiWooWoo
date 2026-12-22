@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from email.message import EmailMessage
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 import aiosmtplib
@@ -16,7 +16,7 @@ import httpx
 import structlog
 from psycopg import AsyncConnection
 
-from wikiwoowoo.core.config import Settings
+from wikiwoowoo.core.config import Settings, reveal
 from wikiwoowoo.core.metrics import (
     wk_email_outbox_backlog,
     wk_notification_delivery_seconds,
@@ -95,23 +95,15 @@ async def default_send_smtp(
         body_text=body_text,
         body_html=body_html,
     )
-    use_tls = settings.SMTP_TLS_MODE == "smtps"
-    start_tls = settings.SMTP_TLS_MODE == "starttls"
-    username = settings.SMTP_USERNAME or None
-    password = (
-        settings.secrets.smtp_password.get_secret_value()
-        if settings.secrets.smtp_password is not None
-        else None
-    )
     async with asyncio.timeout(SMTP_OPERATION_TIMEOUT_SECONDS):
         await aiosmtplib.send(
             msg,
             hostname=settings.SMTP_HOST,
             port=settings.SMTP_PORT,
-            username=username,
-            password=password,
-            use_tls=use_tls,
-            start_tls=start_tls,
+            username=settings.SMTP_USERNAME or None,
+            password=reveal(settings.secrets.smtp_password) or None,
+            use_tls=settings.SMTP_TLS_MODE == "smtps",
+            start_tls=settings.SMTP_TLS_MODE == "starttls",
             timeout=SMTP_CONNECT_TIMEOUT_SECONDS,
         )
 
@@ -216,142 +208,129 @@ async def dispatch_email_batch(
     One at a time: a lease is 60 s and one send may take 30 s, so a claimed batch could run out
     of its leases and be sent again by another worker.
     """
-    sender = send_fn or default_send_smtp
-    reclaimed = await reclaim_stale_email_leases(conn)
-    stats = {"reclaimed": reclaimed, "sent": 0, "retry_wait": 0, "failed": 0}
+    stats = {"reclaimed": await reclaim_stale_email_leases(conn)}
+    stats |= {"sent": 0, "retry_wait": 0, "failed": 0}
     for _ in range(batch_size):
         claimed = await claim_due_emails(conn, worker_id=worker_id, batch_size=1)
         await conn.commit()
         if not claimed:
             break
-        row = claimed[0]
-        email_id: uuid.UUID = row["id"]
-        kind = str(row["kind"])
-        attempts = int(row["attempts"])
-        start = time.monotonic()
-
-        try:
-            await sender(
-                settings,
-                email_id=email_id,
-                to_address=str(row["to_address"]),
-                subject=str(row["subject"]),
-                body_text=str(row["body_text"]),
-                body_html=row.get("body_html"),
-            )
-        except Exception as exc:
-            err_text = _safe_error_text(exc)
-            permanent = _is_permanent_smtp_error(exc) or attempts >= MAX_EMAIL_ATTEMPTS
-            smtp_code = int(exc.code) if isinstance(exc, aiosmtplib.SMTPResponseException) else None
-            logger.warning(
-                "email_send_failed",
-                email_id=str(email_id),
-                kind=kind,
-                attempt=attempts,
-                smtp_code=smtp_code,
-                permanent=permanent,
-                latency_ms=round((time.monotonic() - start) * 1000, 1),
-            )
-            if permanent:
-                await conn.execute(
-                    """
-                    UPDATE outbound_emails
-                    SET status = 'failed',
-                        last_error = %s,
-                        lease_owner = NULL,
-                        lease_expires_at = NULL
-                    WHERE id = %s
-                    """,
-                    (err_text, email_id),
-                )
-                if kind == "run_finished":
-                    await conn.execute(
-                        """
-                        UPDATE notifications
-                        SET status = 'failed', attempts = %s, last_error = %s
-                        WHERE email_id = %s
-                          AND status IN ('pending_email', 'sending', 'pending_retry')
-                        """,
-                        (attempts, err_text, email_id),
-                    )
-                    wk_notifications_total.labels(outcome="failed").inc()
-                stats["failed"] += 1
-            else:
-                backoff = compute_retry_delay(attempts)
-                await conn.execute(
-                    """
-                    UPDATE outbound_emails
-                    SET status = 'retry_wait',
-                        next_attempt_at = now() + make_interval(secs => %s),
-                        last_error = %s,
-                        lease_owner = NULL,
-                        lease_expires_at = NULL
-                    WHERE id = %s
-                    """,
-                    (backoff.total_seconds(), err_text, email_id),
-                )
-                if kind == "run_finished":
-                    await conn.execute(
-                        """
-                        UPDATE notifications
-                        SET status = 'pending_retry', attempts = %s, last_error = %s
-                        WHERE email_id = %s
-                          AND status IN ('pending_email', 'sending', 'pending_retry')
-                        """,
-                        (attempts, err_text, email_id),
-                    )
-                stats["retry_wait"] += 1
-            await conn.commit()
-            continue
-
-        # Mails with a verify or reset link must not stay readable in the database.
-        scrubbed_body = (
-            "[scrubbed]" if kind in ("verify_email", "password_reset") else str(row["body_text"])
-        )
-        scrubbed_html = None if kind in ("verify_email", "password_reset") else row.get("body_html")
-        await conn.execute(
-            """
-            UPDATE outbound_emails
-            SET status = 'sent',
-                sent_at = now(),
-                body_text = %s,
-                body_html = %s,
-                lease_owner = NULL,
-                lease_expires_at = NULL
-            WHERE id = %s
-            """,
-            (scrubbed_body, scrubbed_html, email_id),
-        )
-        if kind == "run_finished":
-            await conn.execute(
-                """
-                UPDATE notifications
-                SET status = CASE
-                        WHEN status IN ('pending_email', 'sending', 'pending_retry')
-                        THEN 'delivered_email'
-                        ELSE status
-                    END,
-                    delivered_at = COALESCE(delivered_at, now()),
-                    attempts = %s
-                WHERE email_id = %s
-                """,
-                (attempts, email_id),
-            )
-            wk_notifications_total.labels(outcome="delivered_email").inc()
-            wk_notification_delivery_seconds.labels(channel="email").observe(
-                time.monotonic() - start
-            )
+        outcome = await _send_claimed(conn, settings, claimed[0], send_fn or default_send_smtp)
         await conn.commit()
-        logger.info(
-            "email_sent",
-            email_id=str(email_id),
-            kind=kind,
-            attempt=attempts,
-            latency_ms=round((time.monotonic() - start) * 1000, 1),
-        )
-        stats["sent"] += 1
-
+        stats[outcome] += 1
     return stats
+
+
+async def _send_claimed(
+    conn: AsyncConnection[Any], settings: Settings, mail: dict[str, Any], send: SendEmailFn
+) -> Literal["sent", "retry_wait", "failed"]:
+    started = time.monotonic()
+    try:
+        await send(
+            settings,
+            email_id=mail["id"],
+            to_address=mail["to_address"],
+            subject=mail["subject"],
+            body_text=mail["body_text"],
+            body_html=mail["body_html"],
+        )
+    except Exception as exc:
+        permanent = _is_permanent_smtp_error(exc) or mail["attempts"] >= MAX_EMAIL_ATTEMPTS
+        logger.warning(
+            "email_send_failed",
+            email_id=str(mail["id"]),
+            kind=mail["kind"],
+            attempt=mail["attempts"],
+            smtp_code=exc.code if isinstance(exc, aiosmtplib.SMTPResponseException) else None,
+            permanent=permanent,
+            latency_ms=round((time.monotonic() - started) * 1000, 1),
+        )
+        await _record_failure(conn, mail, _safe_error_text(exc), permanent=permanent)
+        return "failed" if permanent else "retry_wait"
+
+    seconds = time.monotonic() - started
+    await _record_sent(conn, mail, seconds)
+    logger.info(
+        "email_sent",
+        email_id=str(mail["id"]),
+        kind=mail["kind"],
+        attempt=mail["attempts"],
+        latency_ms=round(seconds * 1000, 1),
+    )
+    return "sent"
+
+
+async def _record_failure(
+    conn: AsyncConnection[Any], mail: dict[str, Any], error: str, *, permanent: bool
+) -> None:
+    wait_seconds = None if permanent else compute_retry_delay(mail["attempts"]).total_seconds()
+    await conn.execute(
+        """
+        UPDATE outbound_emails
+        SET status = %s,
+            next_attempt_at = COALESCE(
+                now() + make_interval(secs => %s::double precision), next_attempt_at
+            ),
+            last_error = %s,
+            lease_owner = NULL,
+            lease_expires_at = NULL
+        WHERE id = %s
+        """,
+        ("failed" if permanent else "retry_wait", wait_seconds, error, mail["id"]),
+    )
+    if mail["kind"] != "run_finished":
+        return
+    await conn.execute(
+        """
+        UPDATE notifications
+        SET status = %s, attempts = %s, last_error = %s
+        WHERE email_id = %s
+          AND status IN ('pending_email', 'sending', 'pending_retry')
+        """,
+        ("failed" if permanent else "pending_retry", mail["attempts"], error, mail["id"]),
+    )
+    if permanent:
+        wk_notifications_total.labels(outcome="failed").inc()
+
+
+async def _record_sent(conn: AsyncConnection[Any], mail: dict[str, Any], seconds: float) -> None:
+    # Mails with a verify or reset link must not stay readable in the database.
+    holds_link = mail["kind"] in ("verify_email", "password_reset")
+    await conn.execute(
+        """
+        UPDATE outbound_emails
+        SET status = 'sent',
+            sent_at = now(),
+            body_text = %s,
+            body_html = %s,
+            lease_owner = NULL,
+            lease_expires_at = NULL
+        WHERE id = %s
+        """,
+        (
+            "[scrubbed]" if holds_link else mail["body_text"],
+            None if holds_link else mail["body_html"],
+            mail["id"],
+        ),
+    )
+    if mail["kind"] != "run_finished":
+        return
+    await conn.execute(
+        """
+        UPDATE notifications
+        SET status = CASE
+                WHEN status IN ('pending_email', 'sending', 'pending_retry')
+                THEN 'delivered_email'
+                ELSE status
+            END,
+            delivered_at = COALESCE(delivered_at, now()),
+            attempts = %s
+        WHERE email_id = %s
+        """,
+        (mail["attempts"], mail["id"]),
+    )
+    wk_notifications_total.labels(outcome="delivered_email").inc()
+    wk_notification_delivery_seconds.labels(channel="email").observe(seconds)
 
 
 async def update_outbox_backlog_metrics(conn: AsyncConnection[Any]) -> dict[str, int]:

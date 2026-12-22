@@ -16,7 +16,7 @@ from wikiwoowoo.agent.deps import AgentDeps
 from wikiwoowoo.agent.detailed_graph import build_detailed_graph
 from wikiwoowoo.agent.fast_graph import build_fast_graph
 from wikiwoowoo.agent.state import FLOW_VERSION
-from wikiwoowoo.core.config import Settings
+from wikiwoowoo.core.config import Settings, reveal
 from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.db.repos import run_clarifications, run_endings
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
@@ -335,11 +335,7 @@ def build_default_agent_runner(
     presets = load_presets_config(settings.MODEL_PRESETS_PATH)
     pricing = load_pricing_config(settings.PRICING_CONFIG_PATH)
 
-    tavily_key = (
-        settings.secrets.tavily_api_key.get_secret_value()
-        if settings.secrets.tavily_api_key is not None
-        else None
-    )
+    tavily_key = reveal(settings.secrets.tavily_api_key)
     tavily_client: TavilySearchClient | None = None
     tavily_credit_check = None
     if settings.TAVILY_FALLBACK_ENABLED and tavily_key:
@@ -372,19 +368,16 @@ def build_default_agent_runner(
         tavily_fallback_wait_seconds=float(settings.TAVILY_FALLBACK_WAIT_SECONDS),
     )
 
-    emb_provider = (
-        settings.EMBEDDING_MODEL.split(":", 1)[0] if ":" in settings.EMBEDDING_MODEL else "openai"
-    )
-    emb_key_secret = (
+    embedding_provider = settings.EMBEDDING_MODEL.partition(":")[0]
+    embedding_key = (
         settings.secrets.gemini_api_key
-        if emb_provider in ("google", "google_genai", "gemini")
+        if embedding_provider in ("google", "google_genai", "gemini")
         else settings.secrets.openai_api_key
     )
-    emb_key = emb_key_secret.get_secret_value() if emb_key_secret is not None else ""
     embeddings = EmbeddingClient(
         model_id=settings.EMBEDDING_MODEL,
         dimensions=settings.EMBEDDING_DIMENSIONS,
-        api_key=emb_key,
+        api_key=reveal(embedding_key),
         usage_recorder=make_embedding_usage_recorder(
             db_pool=app_pool,
             pricing=pricing,
@@ -414,21 +407,11 @@ def build_default_agent_runner(
         global_daily_cap_usd=Decimal(str(settings.GLOBAL_DAILY_SPEND_CAP_USD)),
     )
 
-    lf_pub = (
-        settings.secrets.langfuse_public_key.get_secret_value()
-        if settings.secrets.langfuse_public_key is not None
-        else None
-    )
-    lf_sec = (
-        settings.secrets.langfuse_secret_key.get_secret_value()
-        if settings.secrets.langfuse_secret_key is not None
-        else None
-    )
     tracer = LangfuseTracer(
         enabled=settings.LANGFUSE_ENABLED,
         host=settings.LANGFUSE_HOST,
-        public_key=lf_pub,
-        secret_key=lf_sec,
+        public_key=reveal(settings.secrets.langfuse_public_key) or None,
+        secret_key=reveal(settings.secrets.langfuse_secret_key) or None,
     )
 
     checkpointer = AsyncPostgresSaver(cp_pool)

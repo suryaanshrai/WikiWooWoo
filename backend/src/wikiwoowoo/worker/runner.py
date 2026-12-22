@@ -121,13 +121,16 @@ class RunWorker:
         self._active_tasks[run_id] = task
         return run_id
 
+    def _cancel_task(self, run_id: uuid.UUID) -> None:
+        task = self._active_tasks.get(run_id)
+        if task is not None:
+            task.cancel()
+
     async def request_local_cancel(self, run_id: uuid.UUID) -> None:
         ev = self._cancel_events.get(run_id)
         if ev is not None:
             ev.set()
-        task = self._active_tasks.get(run_id)
-        if task is not None and not task.done():
-            task.cancel()
+        self._cancel_task(run_id)
 
     async def drain(self, timeout_seconds: float) -> int:
         """Stop taking runs, wait for the open ones, and put the rest back in the queue."""
@@ -169,9 +172,7 @@ class RunWorker:
         requeued = 0
         pending_ids = [rid for rid, t in running if t in pending]
         for rid in pending_ids:
-            t = self._active_tasks.get(rid)
-            if t is not None and not t.done():
-                t.cancel()
+            self._cancel_task(rid)
         await asyncio.gather(*pending, return_exceptions=True)
 
         async with self._pool.connection() as conn:
@@ -276,14 +277,10 @@ class RunWorker:
                 lease_until = asked_at + self._settings.RUN_LEASE_SECONDS
                 if cancel_requested:
                     cancel_event.set()
-                    task = self._active_tasks.get(run_id)
-                    if task is not None and not task.done():
-                        task.cancel()
+                    self._cancel_task(run_id)
                     return
                 if not still_owned:
-                    task = self._active_tasks.get(run_id)
-                    if task is not None and not task.done():
-                        task.cancel()
+                    self._cancel_task(run_id)
                     return
             except asyncio.CancelledError:
                 raise
@@ -291,9 +288,7 @@ class RunWorker:
                 logger.warning("run_lease_heartbeat_error", run_id=str(run_id), error=str(exc))
                 if clock() >= lease_until:
                     # The lease is over: another worker may start this run any moment now.
-                    task = self._active_tasks.get(run_id)
-                    if task is not None and not task.done():
-                        task.cancel()
+                    self._cancel_task(run_id)
                     return
 
     async def _admission_loop(self) -> None:
