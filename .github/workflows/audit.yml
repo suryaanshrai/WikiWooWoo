@@ -1,0 +1,32 @@
+name: Audit
+
+# Weekly too: a new advisory can concern a package that nobody changed.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths: [backend/uv.lock, frontend/package-lock.json, .github/workflows/audit.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Python packages
+        working-directory: backend
+        run: |
+          uv export --locked --no-emit-project -q -o requirements.txt
+          uvx pip-audit -r requirements.txt --require-hashes --disable-pip
+      - name: npm packages
+        if: always()
+        working-directory: frontend
+        run: npm audit
