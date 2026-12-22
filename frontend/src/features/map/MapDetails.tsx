@@ -35,7 +35,7 @@ export function Insights({ map, ...actions }: { map: ResearchMap } & MapActions)
       <h2 id="map-insights">Your research in numbers</h2>
       <ul className="map-numbers">
         {insights(map).map((n) => (
-          <li key={n.id}><button type="button" {...pointAt(actions, n.id)}><b>{n.value}</b><span>{n.label}</span></button></li>
+          <li key={n.id}><button type="button" {...pointAt(actions, n.id)}><b>{n.value}</b>{' '}<span>{n.label}</span></button></li>
         ))}
       </ul>
     </section>

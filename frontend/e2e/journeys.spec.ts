@@ -139,9 +139,9 @@ test('research map: open it from the prompt bar, explore the graph, read an over
   await expect(details.getByRole('list').getByRole('button')).toHaveCount(2)
   await details.getByRole('button', { name: 'Close details' }).click()
 
-  await page.getByRole('searchbox', { name: 'Find in the map' }).fill('alan turing')
+  await page.getByRole('searchbox', { name: 'Find in the map' }).fill('enigma machine')
   await page.keyboard.press('Enter')
-  await expect(details.getByRole('link', { name: 'Open on Wikipedia' })).toHaveAttribute('href', 'https://en.wikipedia.org/wiki/Alan_Turing')
+  await expect(details.getByRole('link', { name: 'Open on Wikipedia' })).toHaveAttribute('href', 'https://en.wikipedia.org/wiki/Enigma_machine')
   await axe(page)
 
   // The keyboard moves to the question and selects it.

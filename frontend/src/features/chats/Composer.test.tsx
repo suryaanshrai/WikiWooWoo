@@ -9,8 +9,8 @@ import { server } from '../../test/server'
 import { useDraft } from '../runs/draftStore'
 import { Composer } from './Composer'
 
-const open = (chatId?: string) =>
-  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><Composer chatId={chatId} /></MemoryRouter></QueryClientProvider>)
+const open = (chatId?: string, hasMap = false) =>
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><Composer chatId={chatId} hasMap={hasMap} /></MemoryRouter></QueryClientProvider>)
 const pressed = () => screen.getByRole('group', { name: 'Research mode' }).querySelector('[aria-pressed="true"]')!.textContent
 
 beforeEach(() => {
@@ -54,4 +54,11 @@ it('repeats a question in its own mode without changing the choice', async () =>
   expect(pressed()).toBe('Detailed')
   await userEvent.click(screen.getByRole('button', { name: 'Ask' }))
   await vi.waitFor(() => expect(pressed()).toBe('Fast'))
+})
+
+it('leads to the map of a chat that has an answer', () => {
+  open('c1').unmount()
+  expect(screen.queryByRole('link')).toBeNull()
+  open('c1', true)
+  expect(screen.getByRole('link', { name: 'Research map of this chat' })).toHaveAttribute('href', '/chats/c1/map')
 })

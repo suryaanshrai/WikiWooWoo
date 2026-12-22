@@ -1,12 +1,17 @@
 import { useLayoutEffect, useRef } from 'react'
 import type { ResearchMap } from '../../lib/types'
 import { shorten } from '../runs/Question'
-import { questionId } from './graph'
+import { articleId, groupId, questionId, topicId } from './graph'
 import { linkedIds } from './insights'
 
 const LISTED = 3
 const GAP = 10
 const KIND: Record<string, string> = { a: 'Wikipedia article, cited by', t: 'Topic of', g: 'Group of' }
+
+const nameOf = (map: ResearchMap, id: string) =>
+  map.articles.find((a) => articleId(a.page_id) === id)?.title ??
+  map.topics.find((t) => topicId(t.id) === id)?.label ??
+  map.groups.find((g) => groupId(g) === id)?.label
 
 interface Props {
   map: ResearchMap
@@ -55,6 +60,7 @@ export function MapPreview({ map, id, movers }: Props) {
       ) : (
         <>
           <p className="muted">{KIND[id[0]]} {questions.length === 1 ? '1 question' : `${questions.length} questions`}</p>
+          <strong>{nameOf(map, id)}</strong>
           <ul>{questions.slice(0, LISTED).map((q) => <li key={q.run_id}>{shorten(q.question, 90)}</li>)}</ul>
           {questions.length > LISTED && <p className="muted">and {questions.length - LISTED} more</p>}
         </>

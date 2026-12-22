@@ -103,8 +103,8 @@ export function buildGraph(map: ResearchMap): MapGraph {
   // First untangle the threads, then make room for the labels.
   forceSimulation(nodes)
     .force('link', forceLink<MapNode, MapEdge>(edges).distance((e) => (e.kind === 'related' ? 160 : 70)))
-    .force('charge', forceManyBody().strength(-700))
-    .force('x', forceX().strength(0.05))
+    .force('charge', forceManyBody().strength(-450))
+    .force('x', forceX().strength(0.06))
     .force('y', forceY().strength(0.09))
     .stop()
     .tick(TICKS)

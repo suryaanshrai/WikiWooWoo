@@ -82,7 +82,7 @@ export function MapPage() {
             <MapSearch query={query} onQuery={setQuery} found={found} onPick={actions.onSelect} />
             {data.relations.length > 0 && (
               <button type="button" className="btn map-toggle" aria-pressed={showRelations} onClick={() => setParam({ related: showRelations ? 'off' : null })}>
-                <i className="dashes" />Related in content
+                <i className="dashes" /><span>Related{' '}<span className="wide">in content</span></span>
               </button>
             )}
           </div>

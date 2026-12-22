@@ -13,8 +13,10 @@ import { useSprings } from './motion'
 const MIN_ZOOM = 0.2
 const MAX_ZOOM = 2
 const READABLE_ZOOM = 0.75
-/** Below this zoom only markers, groups and lit nodes keep their labels. */
-const FAR_ZOOM = 0.55
+/** Below this zoom only groups keep their labels; the others would be too small to read. */
+const FAR_ZOOM = 0.62
+/** The search field above and the zoom buttons below cover this much of the view. */
+const TOOLS_HEIGHT = 112
 const DRAG_FROM_PX = 4
 const DIRECTIONS: Record<string, Point> = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] }
 
@@ -66,18 +68,17 @@ export function GraphView({ map, selected, hovered, showRelations, found, onSele
     el.scrollLeft = middleX * next - el.clientWidth / 2
     el.scrollTop = middleY * next - el.clientHeight / 2
   }
-  const fitZoom = () => Math.min(1, view.current!.clientWidth / graph.width, view.current!.clientHeight / graph.height)
+  const fitZoom = () => Math.min(1, view.current!.clientWidth / graph.width, (view.current!.clientHeight - TOOLS_HEIGHT) / graph.height)
 
-  // Open with the whole map in view if its labels stay readable, else with its middle.
+  // Open with the whole map in view.
   useLayoutEffect(() => {
     const el = view.current!
     const fit = fitZoom()
-    const start = fit < FAR_ZOOM ? fit : Math.max(READABLE_ZOOM, fit)
-    setZoom(start)
+    setZoom(fit)
     requestAnimationFrame(() => {
       if (selected) return
-      el.scrollLeft = (graph.width * start - el.clientWidth) / 2
-      el.scrollTop = (graph.height * start - el.clientHeight) / 2
+      el.scrollLeft = (graph.width * fit - el.clientWidth) / 2
+      el.scrollTop = (graph.height * fit + TOOLS_HEIGHT - el.clientHeight) / 2
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -136,7 +137,7 @@ export function GraphView({ map, selected, hovered, showRelations, found, onSele
   }
   const show = (id: string | null) => {
     onHover(id)
-    setPreview(id === selected ? null : id)
+    setPreview(id)
   }
   const onPointerDown = (e: PointerEvent) => {
     const node = nodeOf(e)
@@ -189,7 +190,7 @@ export function GraphView({ map, selected, hovered, showRelations, found, onSele
   const claimsOf = (n: Node) => claims.flatMap((c, i) => (c.page_ids.some((p) => articleId(p) === n.id) ? [i + 1] : [])).join(' ')
   const tabStop = [focused, selected].find((id) => graph.nodes.some((n) => n.id === id)) ?? graph.nodes[0].id
   const threads = graph.edges.filter((e) => e.kind !== 'group' && (showRelations || e.kind !== 'related'))
-  const className = ['map-stage', lit && 'has-lit', hovered && 'hovering', zoom < FAR_ZOOM && 'far'].filter(Boolean).join(' ')
+  const className = ['map-stage', lit && 'has-lit', hovered && hovered !== selected && 'hovering', zoom < FAR_ZOOM && 'far'].filter(Boolean).join(' ')
 
   return (
     <div className="map-graph">
@@ -239,7 +240,7 @@ export function GraphView({ map, selected, hovered, showRelations, found, onSele
           ))}
         </div>
       </div>
-      {preview && <MapPreview map={map} id={preview} movers={springs.movers} />}
+      {preview && preview !== selected && <MapPreview map={map} id={preview} movers={springs.movers} />}
       <div className="map-zoom" role="group" aria-label="Zoom">
         <button type="button" className="btn" aria-label="Zoom out" onClick={() => zoomTo(zoom / 1.25)}>−</button>
         <button type="button" className="btn" aria-label="Zoom in" onClick={() => zoomTo(zoom * 1.25)}>+</button>

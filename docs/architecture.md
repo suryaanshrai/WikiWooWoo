@@ -91,6 +91,9 @@ When a run finishes, open tabs of the user get a message and confirm it. Without
 
 `GET /v1/map` returns the newest 50 answered questions of a user (or of one chat) with the articles they cite, their topics and their key claims. All of it is saved when a run finishes, so the map needs no model and no Wikipedia call. The browser places the nodes with `d3-force` and offers the same data as a list.
 
+- **Related questions.** When a run finishes, the average vector of its cited passages is saved with the answer. Two questions are related when the cosine similarity of these vectors is at least 0.6; Postgres compares them. Questions that are all close to each other form a group, named after their most common topic.
+- **Overview.** `POST /v1/map/overview` puts a request in `map_overviews`; the worker writes it from the saved answers with the `overview` model stage. Code drops every statement that names no known question. The cost is reserved and counted in `daily_spend` and saved with the overview. It uses no research slot.
+
 ## When something fails
 
 | Failure | What happens |
