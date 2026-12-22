@@ -177,6 +177,8 @@ class Settings(BaseSettings):
     DB_WORKER_APP_POOL_MAX: int = Field(default=15, ge=1)
     DB_WORKER_CP_POOL_MAX: int = Field(default=15, ge=1)
 
+    # Empty: log to stdout only.
+    LOG_DIR: str = ""
     METRICS_PORT: int = Field(default=9090, ge=1, le=65535)
     SMTP_USERNAME: str = ""
     SMTP_TLS_MODE: Literal["starttls", "smtps", "none"] = "starttls"

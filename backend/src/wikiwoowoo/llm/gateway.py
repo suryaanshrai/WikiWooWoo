@@ -214,6 +214,15 @@ class ModelGateway:
 
             assert response.parsed is not None
             self._record_success(request, model_spec, response)
+            _log_call(
+                stage,
+                model_spec,
+                response.tokens,
+                response.cost_usd,
+                response.latency_ms,
+                attempts=attempts,
+                fallback_from=fallback_from,
+            )
             return GatewayResult(
                 parsed=response.parsed,
                 model_spec=model_spec,
@@ -253,7 +262,9 @@ class ModelGateway:
             stage=request.stage,
             model=model_spec,
             stop_reason=metadata.get("stop_reason") or metadata.get("finish_reason"),
-            error=f"{type(first.parse_error).__name__}: {str(first.parse_error)[:400]}",
+            # The message of the error quotes the answer.
+            error_type=type(first.parse_error).__name__,
+            cost_usd=float(first.cost_usd),
         )
         _count_call(request.stage, model_spec, "parse_error")
 
@@ -468,6 +479,25 @@ def _wrong_form_hint(response: _Response[Any], max_output_tokens: int) -> HumanM
     )
 
 
+def _log_call(
+    stage: str,
+    model_spec: str,
+    tokens: TokenUsage,
+    cost_usd: Decimal,
+    latency_ms: int,
+    **details: Any,
+) -> None:
+    logger.info(
+        "llm_call",
+        stage=stage,
+        model=model_spec,
+        tokens=tokens.as_metrics_dict(),
+        cost_usd=float(cost_usd),
+        latency_ms=latency_ms,
+        **details,
+    )
+
+
 def _count_call(stage: str, model_spec: str, outcome: str) -> None:
     provider, model_name = parse_model_spec(model_spec)
     wk_llm_calls_total.labels(
@@ -529,5 +559,6 @@ def make_embedding_usage_recorder(
                     latency_ms=latency_ms,
                     global_daily_cap_usd=global_daily_cap_usd,
                 )
+        _log_call(stage, model_spec, tokens, actual_usd, latency_ms)
 
     return _record

@@ -68,7 +68,6 @@ async def fetch_article(
             "fetch_article_branch_caught_error",
             run_id=str(run_id),
             page_id=page_id,
-            title=title,
             error_type=type(exc).__name__,
         )
         return await _not_read(deps, run_id, "failed", page_id, title, reason="upstream_error")

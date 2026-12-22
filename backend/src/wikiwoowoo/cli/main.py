@@ -24,6 +24,7 @@ from wikiwoowoo.cli.admin import (
 )
 from wikiwoowoo.cli.collection import article_app, collection_app, db_app
 from wikiwoowoo.cli.common import get_migrate_db_url
+from wikiwoowoo.cli.runs import runs_app
 from wikiwoowoo.core.config import Settings, load_settings
 from wikiwoowoo.core.errors import ConfigError
 from wikiwoowoo.core.logging import configure_logging
@@ -39,6 +40,7 @@ app = typer.Typer(
 app.add_typer(collection_app, name="collection")
 app.add_typer(article_app, name="article")
 app.add_typer(db_app, name="db")
+app.add_typer(runs_app, name="runs")
 app.add_typer(users_app, name="users")
 app.add_typer(spend_cap_app, name="spend-cap")
 app.add_typer(report_app, name="report")
@@ -60,6 +62,7 @@ def _load_valid_settings(role: Literal["api", "worker"]) -> Settings:
     """Load the settings, or exit with one readable line if the app cannot run with them."""
     try:
         settings = load_settings()
+        configure_logging(service=role, log_dir=settings.LOG_DIR)
         settings.validate_for_role(role)
     except ConfigError as exc:
         typer.echo(f"Cannot start {role}: {exc.message}", err=True)
@@ -75,7 +78,6 @@ def run_api(
 ) -> None:
     """Start the API server."""
     configure_windows_event_loop()
-    configure_logging()
     settings = _load_valid_settings("api")
     uvicorn.run(
         "wikiwoowoo.api.app:create_app",
@@ -85,6 +87,9 @@ def run_api(
         reload=reload,
         # uvicorn's "auto" loop picks ProactorEventLoop on Windows, which psycopg async rejects.
         loop="none" if sys.platform == "win32" else "auto",
+        # Our own logger prints one line per request; uvicorn's other lines go through it too.
+        access_log=False,
+        log_config=None,
         proxy_headers=True,
         forwarded_allow_ips=settings.FORWARDED_ALLOW_IPS,
         # Open event streams never end on their own, so uvicorn would wait until it is killed.
@@ -95,7 +100,6 @@ def run_api(
 @app.command("worker")
 def run_worker() -> None:
     """Start the background worker."""
-    configure_logging(service="worker")
     settings = _load_valid_settings("worker")
     from wikiwoowoo.worker.main import main
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 
 import structlog
@@ -29,6 +31,8 @@ CSP_POLICY = (
     "upgrade-insecure-requests"
 )
 
+REQUEST_ID_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
+
 
 class SecurityAndObservabilityMiddleware(BaseHTTPMiddleware):
     async def dispatch(
@@ -38,9 +42,20 @@ class SecurityAndObservabilityMiddleware(BaseHTTPMiddleware):
     ) -> Response:
         start = time.monotonic()
         path = request.url.path
-        method = request.method
 
-        response = await call_next(request)
+        given_id = request.headers.get("X-Request-ID", "")
+        request_id = given_id if REQUEST_ID_RE.fullmatch(given_id) else uuid.uuid4().hex
+        request.state.request_id = request_id
+        # Never unbound: the server handles each request in a task of its own.
+        structlog.contextvars.bind_contextvars(request_id=request_id)
+
+        try:
+            response = await call_next(request)
+        except Exception:
+            # The handler for unexpected errors runs after this and answers with 500.
+            _record(request, 500, start)
+            raise
+        response.headers["X-Request-ID"] = request_id
 
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
         response.headers.setdefault("Content-Security-Policy", CSP_POLICY)
@@ -63,24 +78,28 @@ class SecurityAndObservabilityMiddleware(BaseHTTPMiddleware):
             for key, val in rl_headers.items():
                 response.headers.setdefault(key, val)
 
-        duration = time.monotonic() - start
-        route_obj = request.scope.get("route")
-        route_label = getattr(route_obj, "path", path)
-        status_class = f"{response.status_code // 100}xx"
-        wk_http_requests_total.labels(
-            route=route_label, method=method, status_class=status_class
-        ).inc()
-        wk_http_request_duration_seconds.labels(route=route_label, method=method).observe(duration)
-
-        if path not in ("/healthz",):
-            user_id = getattr(request.state, "user_id", None)
-            logger.info(
-                "http_request",
-                method=method,
-                route=route_label,
-                status=response.status_code,
-                latency_ms=round(duration * 1000, 2),
-                user_id=str(user_id) if user_id is not None else None,
-            )
-
+        _record(request, response.status_code, start)
         return response
+
+
+def _record(request: Request, status: int, start: float) -> None:
+    """Count the request and write its log line."""
+    duration = time.monotonic() - start
+    method = request.method
+    route = getattr(request.scope.get("route"), "path", request.url.path)
+    wk_http_requests_total.labels(
+        route=route, method=method, status_class=f"{status // 100}xx"
+    ).inc()
+    wk_http_request_duration_seconds.labels(route=route, method=method).observe(duration)
+
+    if request.url.path != "/healthz":
+        user_id = getattr(request.state, "user_id", None)
+        logger.info(
+            "http_request",
+            method=method,
+            route=route,
+            status=status,
+            latency_ms=round(duration * 1000, 2),
+            user_id=str(user_id) if user_id is not None else None,
+            error_id=getattr(request.state, "error_id", None),
+        )

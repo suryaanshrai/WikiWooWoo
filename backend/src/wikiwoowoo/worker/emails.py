@@ -367,7 +367,10 @@ async def send_direct_operator_alert(
                 resp.raise_for_status()
             webhook_ok = True
         except Exception as exc:
-            logger.warning("operator_alert_webhook_failed", alert=alert_name, error=str(exc))
+            # The message of the error contains the address of the webhook, which is a secret.
+            logger.warning(
+                "operator_alert_webhook_failed", alert=alert_name, error=type(exc).__name__
+            )
 
     if settings.OPS_ALERT_EMAIL:
         sender = send_fn or default_send_smtp
@@ -445,7 +448,7 @@ class EmailDispatcher:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logger.warning("email_dispatcher_loop_error", error=str(exc))
+                logger.warning("email_dispatcher_loop_error", error=type(exc).__name__)
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=self._poll_interval)
             except TimeoutError:

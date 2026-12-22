@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import socket
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
@@ -191,6 +192,11 @@ class RunWorker:
         run_row: dict[str, Any],
         cancel_event: asyncio.Event,
     ) -> None:
+        # This task belongs to one run, so the id reaches its log lines and no others.
+        structlog.contextvars.bind_contextvars(run_id=str(run_id))
+        attempt = int(run_row["attempts"])
+        logger.info("run_started", mode=run_row["mode"], attempt=attempt)
+        started = time.monotonic()
         hb_task = asyncio.create_task(
             self._run_lease_heartbeat(run_id, cancel_event),
             name=f"wk-lease-{run_id}",
@@ -250,6 +256,7 @@ class RunWorker:
             hb_task.cancel()
             with suppress(asyncio.CancelledError):
                 await hb_task
+            logger.info("run_ended", attempt=attempt, seconds=round(time.monotonic() - started, 1))
             self._active_tasks.pop(run_id, None)
             self._cancel_events.pop(run_id, None)
             if not self._draining:

@@ -11,8 +11,12 @@ from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
 from wikiwoowoo.core.errors import NotFoundError
+from wikiwoowoo.core.logging import get_logger
+
+logger = get_logger(__name__)
 
 MAX_EVENT_PAYLOAD_BYTES = 16 * 1024
+_LOGGED_CODES = ("status", "end_reason", "reason", "queued_reason", "mode", "verdict")
 EventVisibility = Literal["headline", "detail"]
 
 _TERMINAL_END_REASONS_PLAIN: dict[str, str] = {
@@ -227,6 +231,18 @@ async def append_event(
         (next_seq, run_id),
     )
     event = _serialize_event_row(dict(inserted))
+    logger.info(
+        "run_step",
+        run_id=str(run_id),
+        step=event_type,
+        key=event_key,
+        # Only numbers and codes: other values can quote the question, the answer or an article.
+        details={
+            name: value
+            for name, value in payload.items()
+            if isinstance(value, int | float) or name in _LOGGED_CODES
+        },
+    )
 
     hint = json.dumps(
         {"run_id": str(run_id), "seq": next_seq, "type": event_type}, separators=(",", ":")

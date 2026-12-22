@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any
 
+import structlog
 from fastapi import APIRouter, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from psycopg import AsyncConnection
@@ -34,6 +35,8 @@ from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.db.repos import users as users_repo
 from wikiwoowoo.db.repos.service_flags import get_service_flags
 from wikiwoowoo.llm.presets import drop_models_without_key, load_presets_config
+
+logger = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/v1/runs", tags=["runs"])
 
@@ -126,6 +129,8 @@ async def submit_run(
         interactive=str(interactive).lower(),
         outcome="created" if is_created else "duplicate",
     ).inc()
+
+    logger.info("run_submitted", run_id=str(result["run_id"]), mode=mode, created=is_created)
 
     payload = SubmitRunResponse(**result)
     if is_created:

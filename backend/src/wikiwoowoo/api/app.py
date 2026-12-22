@@ -68,7 +68,7 @@ def _mount_spa(app: FastAPI) -> None:
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build and configure the FastAPI application."""
     cfg = settings if settings is not None else load_settings()
-    configure_logging()
+    configure_logging(log_dir=cfg.LOG_DIR)
 
     jwt_key = reveal(cfg.secrets.jwt_signing_key) or "dev-insecure-placeholder-key-override-in-prod"
     db_url = reveal(cfg.secrets.db_app_url)

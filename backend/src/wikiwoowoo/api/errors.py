@@ -26,6 +26,14 @@ def invalid_fields_error(errors: Sequence[Any]) -> ValidationAppError:
     return ValidationAppError("Request validation failed.", details={"fields": fields})
 
 
+def _respond(
+    request: Request, err: AppError, headers: dict[str, str] | None = None
+) -> JSONResponse:
+    # Read by the request log, so that an error_id from a user leads to the request.
+    request.state.error_id = err.error_id
+    return JSONResponse(status_code=err.http_status, content=err.to_envelope(), headers=headers)
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def handle_app_error(request: Request, exc: AppError) -> JSONResponse:
@@ -40,18 +48,13 @@ def register_exception_handlers(app: FastAPI) -> None:
         headers: dict[str, str] = dict(getattr(request.state, "rate_limit_headers", {}))
         if exc.retry_after_seconds is not None and exc.http_status in (429, 503):
             headers["Retry-After"] = str(max(1, exc.retry_after_seconds))
-        return JSONResponse(
-            status_code=exc.http_status,
-            content=exc.to_envelope(),
-            headers=headers,
-        )
+        return _respond(request, exc, headers)
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
-        err = invalid_fields_error(exc.errors())
-        return JSONResponse(status_code=err.http_status, content=err.to_envelope())
+        return _respond(request, invalid_fields_error(exc.errors()))
 
     @app.exception_handler(StarletteHTTPException)
     async def handle_http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
@@ -61,7 +64,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             code=code,
             http_status=exc.status_code,
         )
-        return JSONResponse(status_code=err.http_status, content=err.to_envelope())
+        return _respond(request, err)
 
     @app.exception_handler(Exception)
     async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
@@ -78,4 +81,5 @@ def register_exception_handlers(app: FastAPI) -> None:
             http_status=500,
             error_id=error_id,
         )
-        return JSONResponse(status_code=500, content=err.to_envelope())
+        # This answer does not pass the middleware that sets the header on all others.
+        return _respond(request, err, {"X-Request-ID": request.state.request_id})

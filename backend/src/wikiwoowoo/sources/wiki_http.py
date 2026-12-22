@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 import httpx
+from structlog.contextvars import bound_contextvars
 
 from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.core.metrics import wk_wiki_requests_total
@@ -106,8 +107,10 @@ class WikimediaHttp:
                 op=op,
                 run_id=run_id,
                 on_waiting=on_waiting,
-            ):
-                return await timed()
+            ) as permit:
+                # Bound, so that the log line of each request below has it.
+                with bound_contextvars(waited_ms=int(permit.waited_seconds * 1000)):
+                    return await timed()
         except TimeoutError as exc:  # the wait for the permit, or the operation itself
             raise WikimediaError("timeout", str(exc) or f"Operation timed out: {op}") from exc
 
