@@ -218,6 +218,26 @@ async def _get_answer(conn: AsyncConnection[Any], run_id: uuid.UUID) -> dict[str
     }
 
 
+async def list_earlier_answers(
+    conn: AsyncConnection[Any], run_id: uuid.UUID, *, limit: int
+) -> list[dict[str, Any]]:
+    """The answered questions before this run in the same chat, newest first."""
+    cur = await conn.execute(
+        """
+        SELECT r.question, a.summary, a.body
+        FROM runs this
+        JOIN runs r ON r.chat_id = this.chat_id AND r.user_id = this.user_id
+                   AND r.chat_ordinal < this.chat_ordinal
+        JOIN answers a ON a.run_id = r.id
+        WHERE this.id = %s
+        ORDER BY r.chat_ordinal DESC
+        LIMIT %s
+        """,
+        (run_id, limit),
+    )
+    return await cur.fetchall()
+
+
 async def list_active_runs_for_user(
     conn: AsyncConnection[Any],
     user_id: uuid.UUID,

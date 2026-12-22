@@ -16,6 +16,7 @@ The choices that shape the code, and why. The longer design history is in git (b
 | Two modes | Fast and Detailed. Fast at first, then the one the user picked last | Most questions need one or two articles; some need a longer search and a review |
 | Lookups in stored articles | Code does one per sub-question after every read; the model only chooses search, read or finish | They are cheap, and a model that chose them itself repeated the whole question and used up its turns |
 | Up to six sub-questions | More than the three searches of a run | One article often answers several parts, and lookups are not searches |
+| Follow-up questions | The first step sees the last 10 answered questions of the chat (the newest two with their answer, older ones with their summary) and rewrites the question so it stands alone | One place knows the chat; every fact still needs a passage from this run, and no extra model call is needed |
 | Question length | Up to 4,000 characters, in the API and in the form | Pasted texts are common; the form says when a text is too long and never cuts it |
 | Pictures | Only the article's own free lead image, loaded from one Wikimedia host | It helps to recognise a source; no extra request, and nothing is generated or searched for |
 | Extra round in Fast | One more search and article if the draft misses something | The problem statement asks the assistant to look further when evidence is thin |

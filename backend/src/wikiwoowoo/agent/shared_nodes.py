@@ -45,6 +45,7 @@ from wikiwoowoo.agent.validator import (
     validate_citations,
 )
 from wikiwoowoo.core.logging import get_logger
+from wikiwoowoo.core.text import one_line
 from wikiwoowoo.db.repos import run_endings, run_metadata
 from wikiwoowoo.db.repos.collection import link_run_article
 from wikiwoowoo.db.repos.tool_budget import MAX_FETCHES_PER_RUN, MAX_SEARCHES_PER_RUN
@@ -217,8 +218,11 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
     async def analyze(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
         await set_run_phase(deps, run_id, "analyzing")
+        is_long = len(state["question"]) > MAX_LOOKUP_CHARS
         # Detailed mode has its own step for this.
-        split = mode == "fast" and len(state["question"]) > MAX_LOOKUP_CHARS
+        split = mode == "fast" and is_long
+        # A long pasted question explains itself, and a rewrite could lose parts of it.
+        history = [] if is_long else state.get("history") or []
         try:
             init_res = await call_model(
                 deps,
@@ -230,6 +234,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
                     interactive=state["interactive"],
                     mode=mode,
                     split=split,
+                    history=history,
                 ),
                 call_key="analyze:init",
             )
@@ -247,7 +252,21 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
             return {"cost_cap_hit": True, "first_query": state["question"][:100]}
 
         parsed = init_res.parsed
+        rewritten = one_line(parsed.standalone_question) if history else ""
+        if rewritten and rewritten != state["question"]:
+            state = {**state, "question": rewritten}
+            await emit_run_event(
+                deps,
+                run_id,
+                event_key="analyze:rewritten",
+                event_type="question.rewritten",
+                visibility="headline",
+                phase="analyzing",
+                headline=f"Understood as: {rewritten}",
+                payload={"question": rewritten},
+            )
         updates: dict[str, Any] = {
+            "question": state["question"],
             "out_of_scope": parsed.out_of_scope,
             "out_of_scope_reason": parsed.out_of_scope_reason or None,
             "subject_term": parsed.subject_term or state["question"][:60],

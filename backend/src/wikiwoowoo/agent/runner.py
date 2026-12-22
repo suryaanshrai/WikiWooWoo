@@ -19,6 +19,7 @@ from wikiwoowoo.agent.state import FLOW_VERSION
 from wikiwoowoo.core.config import Settings, reveal
 from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.db.repos import run_clarifications, run_endings
+from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.llm.errors import InvalidModelOutputError, ProviderUnavailableError
@@ -34,10 +35,15 @@ logger = get_logger(__name__)
 
 RECURSION_LIMIT = 60
 
+# Earlier questions of the chat: the newest with their answer, older ones with its summary only.
+HISTORY_QUESTIONS = 10
+HISTORY_FULL_ANSWERS = 2
+
 
 def _build_initial_state(
     run_row: dict[str, Any],
     *,
+    history: list[dict[str, str]],
     clarification_answer: dict[str, Any] | None = None,
     interpretation: str | None = None,
 ) -> dict[str, Any]:
@@ -48,6 +54,7 @@ def _build_initial_state(
         "mode": str(run_row["mode"]),
         "flow_version": FLOW_VERSION,
         "question": str(run_row["question"]),
+        "history": history,
         "interactive": bool(run_row["interactive"]),
         "preset_id": str(run_row["preset_id"]),
         "models": dict(run_row["models"]) if isinstance(run_row.get("models"), dict) else {},
@@ -148,6 +155,20 @@ class AgentRunner:
             )
             row = await cur.fetchone()
         return dict(row) if row is not None else None
+
+    async def _load_history(self, run_id: uuid.UUID) -> list[dict[str, str]]:
+        """What was asked and answered earlier in the chat, oldest first and cut to fit a prompt."""
+        async with self._deps.pool.connection() as conn:
+            rows = await runs_repo.list_earlier_answers(conn, run_id, limit=HISTORY_QUESTIONS)
+        history = []
+        for i, row in enumerate(rows):
+            answer = ""
+            if i < HISTORY_FULL_ANSWERS:
+                sections = row["body"].get("sections", [])
+                answer = " ".join(claim["text"] for sec in sections for claim in sec["claims"])
+            answer = answer[:1500] or row["summary"][:400]
+            history.append({"question": row["question"][:300], "answer": answer})
+        return history[::-1]
 
     async def _load_resumable_snapshot(
         self, graph: Any, config: dict[str, Any], run_id: uuid.UUID
@@ -258,7 +279,10 @@ class AgentRunner:
             if snap is None:
                 # A new thread has nothing to resume, so it needs a state and not a Command.
                 graph_input = _build_initial_state(
-                    ctx.run_row, clarification_answer=reply, interpretation=interp
+                    ctx.run_row,
+                    history=await self._load_history(ctx.run_id),
+                    clarification_answer=reply,
+                    interpretation=interp,
                 )
             await self._stream_graph(graph, graph_input, config, ctx)
         except ProviderUnavailableError:

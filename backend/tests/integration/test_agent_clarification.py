@@ -92,6 +92,7 @@ async def test_clarification_pauses_the_run_and_survives_a_lost_checkpoint(
                 "candidate_titles": ["Mercury (planet)", "Mercury (element)"],
                 "first_query": "Mercury",
                 "parts": [],
+                "standalone_question": "",
                 "out_of_scope": False,
                 "out_of_scope_reason": "",
             }
@@ -298,6 +299,7 @@ async def test_non_interactive_run_covers_both_meanings_and_survives_a_failed_fe
                 "candidate_titles": ["Mercury (planet)", "Mercury (element)"],
                 "first_query": "Mercury",
                 "parts": [],
+                "standalone_question": "",
                 "out_of_scope": False,
                 "out_of_scope_reason": "",
             }

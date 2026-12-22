@@ -78,6 +78,7 @@ async def test_resumed_run_does_not_search_again(agent_env: dict[str, Any]) -> N
                 "candidate_titles": [],
                 "first_query": "Go",
                 "parts": [],
+                "standalone_question": "",
                 "out_of_scope": False,
                 "out_of_scope_reason": "",
             }
