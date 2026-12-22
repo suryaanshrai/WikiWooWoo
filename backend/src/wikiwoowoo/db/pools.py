@@ -6,10 +6,10 @@ import asyncio
 import sys
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from pgvector.psycopg import register_vector_async
 from psycopg import AsyncConnection
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
@@ -42,20 +42,7 @@ def plain_postgres_url(url: str) -> str:
 
 def ensure_keepalives(conninfo: str) -> str:
     """Add TCP keepalive settings, so a dead connection is noticed."""
-    stripped = conninfo.strip()
-    if stripped.startswith(("postgres://", "postgresql://")):
-        parsed = urlparse(stripped)
-        query = dict(parse_qsl(parsed.query, keep_blank_values=True))
-        for k, v in _KEEPALIVE_DEFAULTS.items():
-            query.setdefault(k, v)
-        return urlunparse(parsed._replace(query=urlencode(query)))
-
-    parts = stripped.split()
-    existing = {p.split("=", 1)[0] for p in parts if "=" in p}
-    for k, v in _KEEPALIVE_DEFAULTS.items():
-        if k not in existing:
-            parts.append(f"{k}={v}")
-    return " ".join(parts)
+    return make_conninfo("", **{**_KEEPALIVE_DEFAULTS, **conninfo_to_dict(conninfo)})
 
 
 async def _configure_app_connection(conn: AsyncConnection[Any]) -> None:

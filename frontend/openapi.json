@@ -3506,13 +3506,11 @@
        "fast",
        "detailed"
       ],
-      "title": "Default Mode",
-      "default": "fast"
+      "title": "Default Mode"
      },
      "interactive_clarification": {
       "type": "boolean",
-      "title": "Interactive Clarification",
-      "default": true
+      "title": "Interactive Clarification"
      },
      "desktop_notifications": {
       "type": "string",
@@ -3521,8 +3519,7 @@
        "background_only",
        "always"
       ],
-      "title": "Desktop Notifications",
-      "default": "background_only"
+      "title": "Desktop Notifications"
      },
      "theme": {
       "type": "string",
@@ -3531,11 +3528,16 @@
        "light",
        "dark"
       ],
-      "title": "Theme",
-      "default": "system"
+      "title": "Theme"
      }
     },
     "type": "object",
+    "required": [
+     "default_mode",
+     "interactive_clarification",
+     "desktop_notifications",
+     "theme"
+    ],
     "title": "UserSettings"
    },
    "UserSettingsPatch": {

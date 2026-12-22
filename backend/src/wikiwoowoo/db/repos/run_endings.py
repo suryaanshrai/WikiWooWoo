@@ -359,6 +359,7 @@ async def _cancel_waiting(
     run: dict[str, Any],
     *,
     end_reason: Literal["user_cancelled", "operator_cancelled"],
+    browser_ack_seconds: int = 30,
 ) -> None:
     """Cancel a queued or paused run whose row the caller has locked."""
     run_id: uuid.UUID = run["id"]
@@ -389,6 +390,7 @@ async def _cancel_waiting(
         end_reason=end_reason,
         event_key="run:cancelled",
         event_type="run.cancelled",
+        browser_ack_seconds=browser_ack_seconds,
     )
 
 
@@ -444,7 +446,9 @@ async def cancel_run(
     return {"run_id": run_id, "status": "cancelling", "end_reason": None}, 202
 
 
-async def cancel_waiting_runs_of_disabled_users(conn: AsyncConnection[Any]) -> int:
+async def cancel_waiting_runs_of_disabled_users(
+    conn: AsyncConnection[Any], *, browser_ack_seconds: int = 30
+) -> int:
     cur = await conn.execute(
         """
         SELECT r.id, r.user_id, r.chat_id, r.question, r.status
@@ -456,7 +460,9 @@ async def cancel_waiting_runs_of_disabled_users(conn: AsyncConnection[Any]) -> i
     )
     rows = await cur.fetchall()
     for row in rows:
-        await _cancel_waiting(conn, row, end_reason="operator_cancelled")
+        await _cancel_waiting(
+            conn, row, end_reason="operator_cancelled", browser_ack_seconds=browser_ack_seconds
+        )
     return len(rows)
 
 

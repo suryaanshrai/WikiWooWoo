@@ -416,11 +416,17 @@ async def test_disabling_a_user_cancels_their_waiting_runs(env: Env) -> None:
     kept = await env.run(other, admit_as=None)
     await env.execute("UPDATE users SET status = 'disabled' WHERE id = %s", ctx.user_id)
     async with env.pool.connection() as conn:
-        await _leader(env).run_10s_jobs(conn)
+        await _leader(env, BROWSER_ACK_SECONDS=300).run_10s_jobs(conn)
         await conn.commit()
     for run in (paused, queued):
         row = await env.one("SELECT status, end_reason FROM runs WHERE id = %s", run)
         assert row == {"status": "cancelled", "end_reason": "operator_cancelled"}
+        ack = await env.one(
+            "SELECT browser_deadline_at > now() + interval '200 seconds' AS late"
+            " FROM notifications WHERE run_id = %s",
+            run,
+        )
+        assert ack["late"]
     clar = await env.one("SELECT status FROM clarifications WHERE run_id = %s", paused)
     assert clar["status"] == "cancelled"
     assert await env.status(kept) == "queued"

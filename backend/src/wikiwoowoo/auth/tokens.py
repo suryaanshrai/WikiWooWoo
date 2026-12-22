@@ -65,8 +65,6 @@ class AccessTokenClaims:
     user_id: uuid.UUID
     session_family_id: uuid.UUID
     scopes: frozenset[str]
-    jti: str
-    iat: int
     exp: int
     kid: str | None = None
 
@@ -135,8 +133,6 @@ class JWTManager:
                 user_id=uuid.UUID(str(payload["sub"])),
                 session_family_id=uuid.UUID(str(payload["sid"])),
                 scopes=frozenset(str(s) for s in payload["scp"]),
-                jti=str(payload["jti"]),
-                iat=int(payload["iat"]),
                 exp=int(payload["exp"]),
                 kid=kid if isinstance(kid, str) else None,
             )

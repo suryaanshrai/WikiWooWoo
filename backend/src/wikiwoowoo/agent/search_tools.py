@@ -62,7 +62,7 @@ async def search_wikipedia(
     except ValueError:
         return "invalid_query", [], await read_budget(deps, run_id)
 
-    async with deps.pool.connection() as conn, conn.transaction():
+    async with deps.pool.connection() as conn:
         unit = await tool_budget.reserve_search(conn, run_id=run_id, unit_key=unit_key)
     if not unit.allowed:
         return "budget_exhausted", [], await read_budget(deps, run_id)
@@ -149,7 +149,7 @@ async def _settle_search(
     result: dict[str, Any],
     failure: str | None = None,
 ) -> None:
-    async with deps.pool.connection() as conn, conn.transaction():
+    async with deps.pool.connection() as conn:
         await tool_budget.settle_unit(
             conn,
             kind="search",
@@ -170,7 +170,7 @@ async def lookup_titles(
     if not titles:
         return "empty", []
 
-    async with deps.pool.connection() as conn, conn.transaction():
+    async with deps.pool.connection() as conn:
         unit = await tool_budget.reserve_lookup(conn, run_id=run_id, titles=titles)
     if not unit.allowed:
         return "budget_exhausted", []
@@ -185,7 +185,7 @@ async def lookup_titles(
             entries.append({**fields, "overview": entry.overview[:MAX_OVERVIEW_CHARS]})
     except WikimediaError as exc:
         failure = exc.reason
-    async with deps.pool.connection() as conn, conn.transaction():
+    async with deps.pool.connection() as conn:
         await tool_budget.settle_unit(
             conn,
             kind="lookup",

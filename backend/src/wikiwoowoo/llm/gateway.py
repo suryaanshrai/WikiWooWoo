@@ -399,7 +399,7 @@ class ModelGateway:
         if self._db_pool is None or request.run_id is None:
             return call_key
         key = call_key
-        async with self._db_pool.connection() as conn, conn.transaction():
+        async with self._db_pool.connection() as conn:
             for repeat in itertools.count(1):
                 reservation = await reserve_llm_cost(
                     conn,
@@ -427,7 +427,7 @@ class ModelGateway:
     async def _settle(self, request: _Request, call_key: str, response: _Response[Any]) -> None:
         if self._db_pool is None or request.run_id is None:
             return
-        async with self._db_pool.connection() as conn, conn.transaction():
+        async with self._db_pool.connection() as conn:
             await settle_llm_cost(
                 conn,
                 run_id=request.run_id,
@@ -442,7 +442,7 @@ class ModelGateway:
     async def _abandon(self, run_id: UUID | None, call_key: str) -> None:
         if self._db_pool is None or run_id is None:
             return
-        async with self._db_pool.connection() as conn, conn.transaction():
+        async with self._db_pool.connection() as conn:
             await abandon_llm_cost(
                 conn,
                 run_id=run_id,
@@ -573,26 +573,25 @@ def make_embedding_usage_recorder(
         # Unique across worker restarts: a repeated key would silently record no spend.
         call_key = f"{stage}:{uuid4().hex}:{input_count}"
         async with db_pool.connection() as conn:
-            async with conn.transaction():
-                await reserve_llm_cost(
-                    conn,
-                    run_id=run_id,
-                    call_key=call_key,
-                    stage=stage,
-                    provider=norm_prov,
-                    model=model,
-                    reserved_usd=actual_usd,
-                )
-                await settle_llm_cost(
-                    conn,
-                    run_id=run_id,
-                    call_key=call_key,
-                    actual_usd=actual_usd,
-                    tokens=tokens,
-                    pricing_version=pricing_version,
-                    latency_ms=latency_ms,
-                    global_daily_cap_usd=global_daily_cap_usd,
-                )
+            await reserve_llm_cost(
+                conn,
+                run_id=run_id,
+                call_key=call_key,
+                stage=stage,
+                provider=norm_prov,
+                model=model,
+                reserved_usd=actual_usd,
+            )
+            await settle_llm_cost(
+                conn,
+                run_id=run_id,
+                call_key=call_key,
+                actual_usd=actual_usd,
+                tokens=tokens,
+                pricing_version=pricing_version,
+                latency_ms=latency_ms,
+                global_daily_cap_usd=global_daily_cap_usd,
+            )
         record_usage(model, tokens, actual_usd)
         _log_call(stage, model_spec, tokens, actual_usd, latency_ms)
 

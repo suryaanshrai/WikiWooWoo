@@ -10,7 +10,7 @@ from typing import Annotated, Any
 
 import typer
 
-from wikiwoowoo.cli.common import connect_sync, get_migrate_db_url, record_audit
+from wikiwoowoo.cli.common import DbUrlOption, connect, record_audit
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.repos.service_flags import SET_FLAG_SQL
 
@@ -51,7 +51,7 @@ def collection_reset(
     yes: Annotated[
         bool, typer.Option("--yes", help="Confirm destructive truncation of collection tables.")
     ] = False,
-    db_url: Annotated[str | None, typer.Option("--db-url", help="Override db_migrate_url.")] = None,
+    db_url: DbUrlOption = None,
 ) -> None:
     """Pause admission, truncate shared collection tables, and resume admission."""
     if not yes:
@@ -61,8 +61,7 @@ def collection_reset(
             abort=True,
         )
 
-    url = get_migrate_db_url(db_url)
-    with connect_sync(url) as conn:
+    with connect(db_url) as conn:
         # 1. Record audit intent
         with conn.transaction():
             record_audit(
@@ -187,49 +186,47 @@ def _fetch_collection_counts(conn: Any) -> dict[str, int]:
 def article_purge(
     page_id: Annotated[int, typer.Argument(help="Wikipedia page_id to purge.")],
     yes: Annotated[bool, typer.Option("--yes", help="Confirm purging this article.")] = False,
-    db_url: Annotated[str | None, typer.Option("--db-url", help="Override db_migrate_url.")] = None,
+    db_url: DbUrlOption = None,
 ) -> None:
     """Purge a single article from the shared collection while keeping a slim tombstone."""
     if not yes:
         typer.confirm(f"Purge article page_id={page_id} from collection?", abort=True)
 
-    url = get_migrate_db_url(db_url)
-    with connect_sync(url) as conn:
-        with conn.transaction():
-            # Same lock a run takes to reuse the article, so its link is visible below.
-            conn.execute("SELECT 1 FROM articles WHERE page_id = %s FOR UPDATE", (page_id,))
-            active = conn.execute(
+    with connect(db_url) as conn:
+        # Same lock a run takes to reuse the article, so its link is visible below.
+        conn.execute("SELECT 1 FROM articles WHERE page_id = %s FOR UPDATE", (page_id,))
+        active = conn.execute(
+            """
+            SELECT r.id
+            FROM run_articles ra
+            JOIN runs r ON r.id = ra.run_id
+            WHERE ra.page_id = %s
+              AND r.status IN ('queued', 'running', 'awaiting_clarification')
+            LIMIT 1
+            """,
+            (page_id,),
+        ).fetchone()
+        updated = None
+        if active is not None:
+            result = {"status": "refused_active_run", "run_id": str(active["id"])}
+        else:
+            conn.execute("DELETE FROM chunks WHERE page_id = %s", (page_id,))
+            conn.execute("DELETE FROM sections WHERE page_id = %s", (page_id,))
+            conn.execute("DELETE FROM article_sources WHERE page_id = %s", (page_id,))
+            updated = conn.execute(
                 """
-                SELECT r.id
-                FROM run_articles ra
-                JOIN runs r ON r.id = ra.run_id
-                WHERE ra.page_id = %s
-                  AND r.status IN ('queued', 'running', 'awaiting_clarification')
-                LIMIT 1
+                UPDATE articles
+                SET status = 'purged',
+                    purged_at = now(),
+                    chunk_count = 0,
+                    expires_at = NULL
+                WHERE page_id = %s
+                RETURNING page_id
                 """,
                 (page_id,),
             ).fetchone()
-            updated = None
-            if active is not None:
-                result = {"status": "refused_active_run", "run_id": str(active["id"])}
-            else:
-                conn.execute("DELETE FROM chunks WHERE page_id = %s", (page_id,))
-                conn.execute("DELETE FROM sections WHERE page_id = %s", (page_id,))
-                conn.execute("DELETE FROM article_sources WHERE page_id = %s", (page_id,))
-                updated = conn.execute(
-                    """
-                    UPDATE articles
-                    SET status = 'purged',
-                        purged_at = now(),
-                        chunk_count = 0,
-                        expires_at = NULL
-                    WHERE page_id = %s
-                    RETURNING page_id
-                    """,
-                    (page_id,),
-                ).fetchone()
-                result = {"status": "purged" if updated else "not_found"}
-            record_audit(conn, command="article purge", args={"page_id": page_id}, result=result)
+            result = {"status": "purged" if updated else "not_found"}
+        record_audit(conn, command="article purge", args={"page_id": page_id}, result=result)
     if active is not None:
         typer.echo(
             f"Refused: article {page_id} is referenced by active run {active['id']}.", err=True
@@ -242,12 +239,9 @@ def article_purge(
 
 
 @db_app.command("stats")
-def db_stats(
-    db_url: Annotated[str | None, typer.Option("--db-url", help="Override db_migrate_url.")] = None,
-) -> None:
+def db_stats(db_url: DbUrlOption = None) -> None:
     """Print table sizes, live/expired chunk counts, HNSW bytes/chunk, and connections."""
-    url = get_migrate_db_url(db_url)
-    with connect_sync(url) as conn:
+    with connect(db_url) as conn:
         chunk_row = conn.execute(
             """
             SELECT

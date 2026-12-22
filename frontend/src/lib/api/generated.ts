@@ -1279,24 +1279,18 @@ export interface components {
         UserSettings: {
             /**
              * Default Mode
-             * @default fast
              * @enum {string}
              */
             default_mode: "fast" | "detailed";
-            /**
-             * Interactive Clarification
-             * @default true
-             */
+            /** Interactive Clarification */
             interactive_clarification: boolean;
             /**
              * Desktop Notifications
-             * @default background_only
              * @enum {string}
              */
             desktop_notifications: "off" | "background_only" | "always";
             /**
              * Theme
-             * @default system
              * @enum {string}
              */
             theme: "system" | "light" | "dark";

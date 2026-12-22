@@ -558,7 +558,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
 
         val_report = state.get("validation_report") or checked.to_report()
 
-        async with deps.pool.connection() as conn, conn.transaction():
+        async with deps.pool.connection() as conn:
             completed = await run_endings.complete_run(
                 conn,
                 run_id=run_id,
