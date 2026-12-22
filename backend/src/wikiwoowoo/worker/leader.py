@@ -89,11 +89,9 @@ class MaintenanceLeader:
             require_verified_email=self._settings.EMAIL_VERIFICATION_ENABLED,
             include_answer_summary=self._settings.EMAIL_INCLUDE_ANSWER_SUMMARY,
         )
-        flags = await get_service_flags(conn)
         positions = await run_queue.list_queue_positions(
             conn,
             per_user_max_active_runs=self._settings.PER_USER_MAX_ACTIVE_RUNS,
-            spend_capped=flags.spend_capped,
         )
         pushed = 0
         current_ids: set[uuid.UUID] = set()
