@@ -61,7 +61,7 @@ wk_runs_awaiting_clarification = Gauge(
     "Runs currently awaiting user clarification",
 )
 
-# Models, embeddings, Wikipedia and Tavily
+# Models, embeddings and Wikipedia
 wk_llm_calls_total = Counter(
     "wk_llm_calls_total",
     "LLM calls by provider, model, stage, outcome",
@@ -118,11 +118,6 @@ wk_wiki_permits_in_use = Gauge(
 wk_wiki_blocked = Gauge(
     "wk_wiki_blocked",
     "1 when Wikimedia global backoff is active",
-)
-wk_tavily_fallback_total = Counter(
-    "wk_tavily_fallback_total",
-    "Tavily fallback search invocations",
-    ["outcome"],
 )
 wk_article_reuse_total = Counter(
     "wk_article_reuse_total",

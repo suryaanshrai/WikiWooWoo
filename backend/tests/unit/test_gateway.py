@@ -1,11 +1,10 @@
-"""The model gateway: retries, fallbacks, breaker, message rules and tracing."""
+"""The model gateway: retries, fallbacks, breaker and message rules."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
-from uuid import uuid4
 
 import anthropic
 import httpx
@@ -38,7 +37,6 @@ from wikiwoowoo.llm.presets import compute_answer_reserve_usd, load_presets_conf
 from wikiwoowoo.llm.pricing import load_pricing_config
 from wikiwoowoo.llm.responses import check_response_safety_and_refusal
 from wikiwoowoo.llm.schemas import validate_structured_schema
-from wikiwoowoo.llm.tracing import LangfuseTracer, redact_trace_data
 
 pytestmark = pytest.mark.unit
 
@@ -322,43 +320,7 @@ async def test_a_run_with_a_renamed_preset_uses_the_active_one() -> None:
     assert await _ask(gateway, preset_id="fast-of-last-week") == "anthropic"
 
 
-def test_traces_hold_no_secrets_and_never_break_a_call() -> None:
-    user_uuid = str(uuid4())
-    payload = {
-        "user_id": user_uuid,
-        "email": "alice@example.com",
-        "authorization": "Bearer eyJhbGciOiJIUzI1NiJ9.abc.def",
-        "nested": {
-            "note": "Contact bob@example.org from 203.0.113.10 using wwt_12345678_secretkey",
-            "db": "postgresql://wk:supersecret@db:5432/wk",
-            "api_key": "sk-ant-1234567890abcdefghijklmnop",
-            "turnstile_token": "cf-turnstile-tok",
-            "input_tokens": 120,
-        },
-        "total_tokens": 300,
-    }
-    redacted = redact_trace_data(payload)
-    assert redacted["user_id"] == user_uuid
-    assert redacted["email"] == "[REDACTED]"
-    assert redacted["authorization"] == "[REDACTED]"
-    assert redacted["nested"]["api_key"] == "[REDACTED]"
-    assert redacted["nested"]["turnstile_token"] == "[REDACTED]"
-    assert redacted["nested"]["input_tokens"] == 120
-    assert redacted["total_tokens"] == 300
-    assert "bob@example.org" not in redacted["nested"]["note"]
-    assert "203.0.113.10" not in redacted["nested"]["note"]
-    assert "wwt_" not in redacted["nested"]["note"]
-    assert "supersecret" not in redacted["nested"]["db"]
-
-    class _BrokenClient:
-        public_key = "pk-test"
-
-        def flush(self) -> None:
-            raise RuntimeError("langfuse cloud unreachable")
-
-    tracer = LangfuseTracer(enabled=True, client=_BrokenClient())
-    assert tracer.flush_safely() is False
-
+def test_the_answer_reserve_of_the_detailed_preset_is_not_zero() -> None:
     presets = load_presets_config(PRESETS_PATH)
     pricing = load_pricing_config(PRICING_PATH)
     assert compute_answer_reserve_usd(presets.presets["detailed-p6-v1"], pricing) > Decimal("0")

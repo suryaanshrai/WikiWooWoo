@@ -18,7 +18,7 @@ from wikiwoowoo.db.migrate import run_migrations
 from wikiwoowoo.db.pools import DatabasePools, create_app_pool, create_checkpointer_pool
 
 VERSIONS_DIR = Path(__file__).resolve().parents[2] / "migrations" / "versions"
-HEAD_REVISION = "0005_research_map"
+HEAD_REVISION = "0006_remove_optional_services"
 EXPECTED_V1_TABLES: frozenset[str] = frozenset(
     {
         "users",
@@ -124,7 +124,7 @@ def test_schema_has_all_tables_vector_indexes_and_seed_rows(
     assert flag_map["admission_paused"] is False
     assert flag_map["spend_capped"] is False
     assert flag_map["registration_mode"] == "open"
-    assert flag_map["captcha_enabled"] is True
+    assert "captcha_enabled" not in flag_map
 
 
 @pytest.mark.integration

@@ -15,12 +15,11 @@ logger = structlog.get_logger(__name__)
 
 CSP_POLICY = (
     "default-src 'self'; "
-    "script-src 'self' https://challenges.cloudflare.com; "
+    "script-src 'self'; "
     "style-src 'self'; "
     "img-src 'self' data: https://upload.wikimedia.org; "
     "font-src 'self'; "
-    "connect-src 'self' https://challenges.cloudflare.com; "
-    "frame-src https://challenges.cloudflare.com; "
+    "connect-src 'self'; "
     "worker-src 'self'; "
     "manifest-src 'self'; "
     "object-src 'none'; "

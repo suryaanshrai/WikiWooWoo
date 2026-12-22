@@ -88,7 +88,6 @@ class WikimediaHttp:
         op: str,
         run_id: UUID | None,
         on_waiting: Callable[[float], Awaitable[None]] | None,
-        fallback_wait_seconds: float | None = None,
     ) -> T:
         """Run ``operation(deadline)`` under a shared permit; its time starts with the permit."""
 
@@ -107,7 +106,6 @@ class WikimediaHttp:
                 op=op,
                 run_id=run_id,
                 on_waiting=on_waiting,
-                fallback_wait_seconds=fallback_wait_seconds,
             ):
                 return await timed()
         except TimeoutError as exc:  # the wait for the permit, or the operation itself

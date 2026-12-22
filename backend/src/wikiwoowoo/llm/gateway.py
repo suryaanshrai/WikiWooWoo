@@ -94,7 +94,6 @@ class _Request:
     mode: str
     run_id: UUID | None
     cost_cap_usd: Decimal | None
-    trace_id: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,7 +153,6 @@ class ModelGateway:
         preset_id: str | None = None,
         is_pre_write: bool = False,
         cost_cap_usd: Decimal | None = None,
-        trace_id: str | None = None,
     ) -> GatewayResult[T]:
         """Ask the models of a stage in order until one gives an answer that fits ``schema``.
 
@@ -171,7 +169,7 @@ class ModelGateway:
         if is_pre_write and cost_cap_usd is not None:
             answer_reserve = compute_answer_reserve_usd(preset, self._pricing)
             cost_cap_usd = max(Decimal("0"), cost_cap_usd - answer_reserve)
-        request = _Request(stage, config, mode, run_id, cost_cap_usd, trace_id)
+        request = _Request(stage, config, mode, run_id, cost_cap_usd)
 
         models = self._breaker.select_chain(config.chain)
         failed_model: str | None = None
@@ -393,7 +391,6 @@ class ModelGateway:
                 tokens=response.tokens,
                 pricing_version=response.pricing_version,
                 latency_ms=response.latency_ms,
-                trace_id=request.trace_id,
                 global_daily_cap_usd=self._global_daily_cap_usd,
             )
 

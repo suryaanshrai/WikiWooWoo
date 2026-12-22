@@ -21,7 +21,6 @@ class ServiceFlags:
     spend_capped: bool = False
     admission_paused: bool = False
     registration_mode: str = "open"
-    captcha_enabled: bool = True
 
 
 async def get_service_flags(conn: AsyncConnection[Any]) -> ServiceFlags:
@@ -29,7 +28,7 @@ async def get_service_flags(conn: AsyncConnection[Any]) -> ServiceFlags:
         """
         SELECT key, value
         FROM service_flags
-        WHERE key IN ('spend_capped', 'admission_paused', 'registration_mode', 'captcha_enabled')
+        WHERE key IN ('spend_capped', 'admission_paused', 'registration_mode')
         """
     )
     flags = {row["key"]: row["value"] for row in await cur.fetchall()}
@@ -37,7 +36,6 @@ async def get_service_flags(conn: AsyncConnection[Any]) -> ServiceFlags:
         spend_capped=bool(flags.get("spend_capped", False)),
         admission_paused=bool(flags.get("admission_paused", False)),
         registration_mode=str(flags.get("registration_mode", "open")),
-        captcha_enabled=bool(flags.get("captcha_enabled", True)),
     )
 
 

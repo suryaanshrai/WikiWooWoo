@@ -132,7 +132,6 @@ async def settle_llm_cost(
     tokens: TokenUsage,
     pricing_version: str,
     latency_ms: int,
-    trace_id: str | None = None,
     global_daily_cap_usd: Decimal | None = None,
     day: date | None = None,
 ) -> CostSettlement:
@@ -157,8 +156,7 @@ async def settle_llm_cost(
             output_tokens = COALESCE(output_tokens, 0) + %s,
             reasoning_tokens = COALESCE(reasoning_tokens, 0) + %s,
             pricing_version = %s,
-            latency_ms = %s,
-            trace_id = %s
+            latency_ms = %s
         WHERE run_id = %s AND call_key = %s
         """,
         (
@@ -170,7 +168,6 @@ async def settle_llm_cost(
             tokens.reasoning_tokens,
             pricing_version,
             max(0, latency_ms),
-            trace_id,
             run_id,
             call_key,
         ),

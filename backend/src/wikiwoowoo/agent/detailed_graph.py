@@ -9,11 +9,10 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
 from wikiwoowoo.agent.candidates import (
-    addressable,
-    fetch_action,
     fetch_sends,
     new_candidates,
     read_something,
+    readable,
     unread,
 )
 from wikiwoowoo.agent.deps import AgentDeps
@@ -131,7 +130,6 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         run_id = uuid.UUID(state["run_id"])
         budget = await read_budget(deps, run_id)
         turns = int(state.get("research_turns") or 0)
-        candidates = addressable(state.get("candidates") or [])
         outcomes = state.get("article_outcomes") or []
         unread_ids = [c["page_id"] for c in unread(state.get("candidates") or [], outcomes)]
         nothing_left = not budget.can_fetch or not (budget.can_search or unread_ids)
@@ -162,7 +160,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                     fetches_left=budget.fetches_left,
                     fetch_failures_left=budget.fetch_failures_left,
                     turns_left=MAX_RESEARCH_TURNS - turns,
-                    candidates=candidates,
+                    candidates=readable(state.get("candidates") or []),
                     article_outcomes=outcomes,
                     evidence=await load_evidence(deps, run_id, state["evidence_labels"]),
                     search_log=state.get("search_log") or [],
@@ -191,7 +189,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                 # Numbered here: a repeated id would replay the result of an earlier search.
                 "unit_id": f"s{budget.searches_used + 1}",
                 "query": query,
-                **fetch_action(wanted[: budget.fetches_left], candidates),
+                "page_ids": wanted[: budget.fetches_left],
                 "reason": decision.reason,
             },
             "research_turns": turns + 1,

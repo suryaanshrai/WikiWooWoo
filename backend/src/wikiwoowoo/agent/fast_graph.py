@@ -9,7 +9,6 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
 from wikiwoowoo.agent.candidates import (
-    fetch_action,
     fetch_sends,
     new_candidates,
     read_something,
@@ -121,7 +120,7 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         picked = [pid for pid in state.get("pinned_page_ids") or [] if pid in by_id][:fetches_left]
         max_picks = fetches_left if extra_round else max(FIRST_ROUND_READS, len(picked))
         if len(eligible) <= max_picks:
-            return {"next_action": fetch_action(list(by_id), eligible)}
+            return {"next_action": {"page_ids": list(by_id)}}
         if len(picked) < max_picks:
             try:
                 res = await call_model(
@@ -140,13 +139,13 @@ def build_fast_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                 )
                 picked += [pid for pid in res.parsed.page_ids if pid in by_id]
             except CostReserveReachedError:
-                return {"cost_cap_hit": True, "next_action": fetch_action([], eligible)}
+                return {"cost_cap_hit": True, "next_action": {"page_ids": []}}
             except InvalidModelOutputError:
                 logger.warning("pick_articles_failed_using_top_results", run_id=state["run_id"])
         if not picked and not extra_round:
             picked = list(by_id)
         picked = list(dict.fromkeys(picked))[:max_picks]
-        return {"next_action": fetch_action(picked, eligible)}
+        return {"next_action": {"page_ids": picked}}
 
     async def retrieve(state: ResearchState) -> dict[str, Any]:
         labels = list(state["evidence_labels"])

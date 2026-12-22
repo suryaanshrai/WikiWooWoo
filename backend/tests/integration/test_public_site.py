@@ -21,10 +21,7 @@ async def test_web_app_and_public_config_are_served(
     (tmp_path / "assets" / "a.js").write_text("console.log(1)")
     (tmp_path.parent / "secret.txt").write_text("nope")
     monkeypatch.setenv("WK_STATIC_DIR", str(tmp_path))
-    settings = make_settings(
-        test_db_url, CAPTCHA_ENABLED=True, TURNSTILE_SITE_KEY="site-key-1", REGISTRATION_MODE="open"
-    )
-    app = create_app(settings)
+    app = create_app(make_settings(test_db_url, REGISTRATION_MODE="open"))
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://t"
@@ -35,8 +32,4 @@ async def test_web_app_and_public_config_are_served(
             assert (await c.get("/v1/nope")).status_code == 404
             assert "spa" in (await c.get("/%2e%2e/secret.txt")).text  # no traversal
             cfg = (await c.get("/v1/config")).json()
-            assert cfg == {
-                "turnstile_site_key": "site-key-1",
-                "registration_mode": "open",
-                "email_verification": True,
-            }
+            assert cfg == {"registration_mode": "open", "email_verification": True}

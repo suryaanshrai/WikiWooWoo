@@ -19,7 +19,6 @@ class RegisterRequest(StrictRequest):
     email: str
     password: str
     display_name: str | None = None
-    turnstile_token: str | None = None
 
 
 class VerifyEmailRequest(StrictRequest):
@@ -41,7 +40,6 @@ class LogoutRequest(StrictRequest):
 
 class PasswordResetRequest(StrictRequest):
     email: str
-    turnstile_token: str | None = None
 
 
 class PasswordResetConfirmRequest(StrictRequest):

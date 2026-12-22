@@ -1,1 +1,1 @@
-"""Passwords, tokens, captcha and client addresses."""
+"""Passwords, tokens and client addresses."""

@@ -19,7 +19,6 @@ from wikiwoowoo.auth.tokens import (
     parse_personal_token,
     verify_personal_secret,
 )
-from wikiwoowoo.auth.turnstile import TurnstileVerifier
 from wikiwoowoo.core.config import Settings, reveal
 from wikiwoowoo.core.errors import ForbiddenError, UnauthorizedError
 from wikiwoowoo.db.context import UserContext
@@ -36,7 +35,6 @@ class AppState:
     pools: DatabasePools
     jwt_manager: JWTManager
     revocation_cache: RevocationCache
-    turnstile: TurnstileVerifier
     read_limiter: TokenBucketLimiter
     event_hub: EventHub
     expected_alembic_head: str | None

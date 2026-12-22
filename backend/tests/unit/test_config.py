@@ -95,19 +95,35 @@ def test_validate_for_role_requires_conditional_secrets(
     _base_env(monkeypatch, tmp_path)
     for name in ("db_app_url", "jwt_signing_key", "token_pepper", "selftest_key"):
         (tmp_path / name).write_text("placeholder", encoding="utf-8")
-    monkeypatch.setenv("TAVILY_FALLBACK_ENABLED", "true")
-    monkeypatch.setenv("LANGFUSE_ENABLED", "false")
-    monkeypatch.setenv("CAPTCHA_ENABLED", "false")
-
+    monkeypatch.setenv("SMTP_USERNAME", "mailer")
     settings = load_settings(secrets_dir=tmp_path, enforce_secret_permissions=False)
-    with pytest.raises(ConfigError, match="tavily_api_key"):
+    with pytest.raises(ConfigError, match="smtp_password"):
         settings.validate_for_role("api")
 
-    (tmp_path / "tavily_api_key").write_text("tvly-placeholder", encoding="utf-8")
+    (tmp_path / "smtp_password").write_text("placeholder", encoding="utf-8")
     monkeypatch.setenv("MODEL_PRESETS_PATH", str(tmp_path / "gone.yaml"))
     settings = load_settings(secrets_dir=tmp_path, enforce_secret_permissions=False)
     with pytest.raises(ConfigError, match="gone.yaml"):
         settings.validate_for_role("api")
+
+
+@pytest.mark.unit
+def test_settings_and_secrets_of_removed_services_are_ignored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _base_env(monkeypatch, tmp_path)
+    for name in ("CAPTCHA_ENABLED", "TAVILY_FALLBACK_ENABLED", "LANGFUSE_ENABLED"):
+        monkeypatch.setenv(name, "true")
+    for name in ("db_app_url", "jwt_signing_key", "token_pepper", "selftest_key", "openai_api_key"):
+        (tmp_path / name).write_text("placeholder", encoding="utf-8")
+    (tmp_path / "tavily_api_key").write_text("placeholder", encoding="utf-8")
+    config = Path(__file__).resolve().parents[3] / "config"
+    monkeypatch.setenv("MODEL_PRESETS_PATH", str(config / "model-presets.yaml"))
+    monkeypatch.setenv("PRICING_CONFIG_PATH", str(config / "pricing.yaml"))
+
+    settings = load_settings(secrets_dir=tmp_path, enforce_secret_permissions=False)
+    settings.validate_for_role("api")
+    settings.validate_for_role("worker")
 
 
 @pytest.mark.unit

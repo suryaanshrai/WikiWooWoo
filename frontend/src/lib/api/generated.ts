@@ -482,7 +482,7 @@ export interface paths {
         };
         /**
          * Public Config
-         * @description Turnstile site key (empty = captcha off), registration mode, verification flag.
+         * @description What the sign-up page needs to know.
          */
         get: operations["public_config_v1_config_get"];
         put?: never;
@@ -883,8 +883,6 @@ export interface components {
         PasswordResetRequest: {
             /** Email */
             email: string;
-            /** Turnstile Token */
-            turnstile_token?: string | null;
         };
         /** PersonalTokenCreated */
         PersonalTokenCreated: {
@@ -939,8 +937,6 @@ export interface components {
         };
         /** PublicConfig */
         PublicConfig: {
-            /** Turnstile Site Key */
-            turnstile_site_key: string;
             /** Registration Mode */
             registration_mode: string;
             /** Email Verification */
@@ -991,8 +987,6 @@ export interface components {
             password: string;
             /** Display Name */
             display_name?: string | null;
-            /** Turnstile Token */
-            turnstile_token?: string | null;
         };
         /**
          * ResearchMapResponse
