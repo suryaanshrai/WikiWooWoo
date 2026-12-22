@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from langchain_core.messages import BaseMessage, HumanMessage
@@ -188,3 +188,12 @@ def build_chat_model(
         api_key=api_key,
     )
     return init_chat_model(model_spec, **kwargs)
+
+
+def load_provider_libraries(model_specs: Iterable[str]) -> None:
+    """Import the client library of each provider, which takes seconds the first time."""
+    one_per_provider = {parse_model_spec(spec)[0]: spec for spec in model_specs}
+    for spec in one_per_provider.values():
+        build_chat_model(
+            spec, max_output_tokens=1, timeout_seconds=1, max_retries=0, api_key="unused"
+        )

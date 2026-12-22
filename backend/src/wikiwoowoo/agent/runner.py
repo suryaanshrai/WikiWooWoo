@@ -24,6 +24,7 @@ from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.llm import tracing
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.llm.errors import InvalidModelOutputError, ProviderUnavailableError
+from wikiwoowoo.llm.factory import load_provider_libraries
 from wikiwoowoo.llm.gateway import ModelGateway, make_embedding_usage_recorder
 from wikiwoowoo.llm.presets import drop_models_without_key, load_presets_config
 from wikiwoowoo.llm.pricing import load_pricing_config
@@ -323,6 +324,13 @@ def build_default_agent_runner(
 ) -> tuple[AgentRunner, WikimediaClient]:
     presets = drop_models_without_key(
         load_presets_config(settings.MODEL_PRESETS_PATH), settings.secrets
+    )
+    # Now, because later it would delay the first question and block every other task.
+    load_provider_libraries(
+        spec
+        for preset in presets.presets.values()
+        for stage in preset.stages.values()
+        for spec in stage.chain
     )
     pricing = load_pricing_config(settings.PRICING_CONFIG_PATH)
 

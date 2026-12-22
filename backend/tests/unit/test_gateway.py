@@ -32,7 +32,11 @@ from wikiwoowoo.llm.errors import (
     ProviderUnavailableError,
     TransientProviderError,
 )
-from wikiwoowoo.llm.factory import build_provider_kwargs, prepare_messages_for_provider
+from wikiwoowoo.llm.factory import (
+    build_provider_kwargs,
+    load_provider_libraries,
+    prepare_messages_for_provider,
+)
 from wikiwoowoo.llm.gateway import ModelGateway
 from wikiwoowoo.llm.presets import compute_answer_reserve_usd, load_presets_config
 from wikiwoowoo.llm.pricing import load_pricing_config
@@ -438,3 +442,13 @@ def test_breaker_reopens_after_one_failed_probe() -> None:
     assert breaker.allow_attempt("openai:b") is False
     now[0] = 161.0
     assert breaker.allow_attempt("openai:b") is True
+
+
+@pytest.mark.unit
+def test_worker_start_loads_each_provider_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[str] = []
+    monkeypatch.setattr(
+        "wikiwoowoo.llm.factory.build_chat_model", lambda spec, **_kw: built.append(spec)
+    )
+    load_provider_libraries(["anthropic:a", "openai:b", "anthropic:c"])
+    assert sorted(spec.partition(":")[0] for spec in built) == ["anthropic", "openai"]
