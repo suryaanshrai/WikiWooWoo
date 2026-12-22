@@ -236,7 +236,8 @@ async def test_account_from_registration_to_logout(
     a2 = ref1.json()["access_token"]
     assert r2 != r1
 
-    # An old cookie used again means theft: the whole session ends.
+    # An old cookie used again much later means theft: the whole session ends.
+    db_conn.execute("UPDATE auth_sessions SET rotated_at = rotated_at - interval '31 seconds'")
     reuse = await client.post("/v1/auth/refresh", headers=CSRF_HEADERS, cookies={"wk_refresh": r1})
     assert reuse.status_code == 401
     assert reuse.json()["error"]["code"] == "session_reuse_detected"
@@ -619,6 +620,29 @@ async def test_refresh_needs_csrf_header_and_a_live_session(
     expired = await client.post("/v1/auth/refresh", headers=CSRF_HEADERS, cookies=cookies)
     assert expired.status_code == 401
     assert expired.json()["error"]["code"] == "token_expired"
+
+
+@pytest.mark.integration
+async def test_a_sign_in_survives_a_lost_reply_and_another_name_of_the_server(
+    api_env: tuple[Any, httpx.AsyncClient, Settings],
+) -> None:
+    app, client, settings = api_env
+    _, cookie = await _register_and_verify(app, client, settings, "reload@example.com")
+
+    async def refresh(origin: str, host: str) -> int:
+        client.cookies.clear()
+        r = await client.post(
+            "/v1/auth/refresh",
+            headers={"X-WK-CSRF": "1", "Origin": origin, "Host": host},
+            cookies={"wk_refresh": cookie},
+        )
+        return r.status_code
+
+    assert await refresh("http://localhost:8000", "localhost:8000") == 200
+    # The reply was lost, so the browser sends the same cookie again.
+    assert await refresh("http://localhost:8000", "localhost:8000") == 200
+    assert await refresh("https://evil.example", "localhost:8000") == 403
+    assert await refresh("null", "localhost:8000") == 403
 
 
 @pytest.mark.integration

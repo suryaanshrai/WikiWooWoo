@@ -99,7 +99,7 @@ Page: [`/architecture/live`](http://localhost:8080/architecture/live). Code: [`a
 
 ## Security
 
-- Passwords are hashed with argon2id. Access tokens live 10 minutes; the refresh token is an HttpOnly cookie that changes on every use.
+- Passwords are hashed with argon2id. Access tokens live 10 minutes; the refresh token is an HttpOnly cookie that changes on every use. The old one works for 30 more seconds, in case a reload lost the reply; used later, it ends the session as stolen.
 - Every query for private data filters by the signed-in user. Other users' runs answer with 404.
 - Article text is untrusted. It is passed to models as marked data, the set of actions is fixed, and limits are enforced in code, so text in an article cannot make the app do anything else.
 - Secrets are read from files, never from the repository, and are removed from logs.

@@ -14,6 +14,9 @@ from wikiwoowoo.core.errors import AppError, ForbiddenError, UnauthorizedError
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.repos import users as users_repo
 
+# A reload or a restart can lose the reply with the new token, so the old one works a bit longer.
+ROTATION_GRACE = timedelta(seconds=30)
+
 
 async def create_auth_session(
     conn: AsyncConnection[Any],
@@ -77,7 +80,7 @@ async def rotate_auth_session(
     user_agent: str | None = None,
     ip_hash: bytes | None = None,
 ) -> RotationResult:
-    """Swap a refresh token for a new one; a token used twice ends the whole session family."""
+    """Swap a refresh token for a new one; an old token used again ends the session family."""
     cur = await conn.execute(
         """
         SELECT id, user_id, family_id, idle_expires_at, expires_at, rotated_at, revoked_at
@@ -92,7 +95,8 @@ async def rotate_auth_session(
         return _refused("Invalid refresh token.", "token_expired")
 
     family_id: uuid.UUID = row["family_id"]
-    if row["rotated_at"] is not None:
+    now = datetime.now(UTC)
+    if row["rotated_at"] is not None and now - row["rotated_at"] > ROTATION_GRACE:
         await _revoke_family(conn, family_id, reason="reuse_detected")
         return RotationResult(
             reused_family_id=family_id,
@@ -101,7 +105,6 @@ async def rotate_auth_session(
             ),
         )
 
-    now = datetime.now(UTC)
     # Any revoked row ends the family: a revoke cannot see a row that a refresh running at the
     # same moment has not committed yet.
     revoked_cur = await conn.execute(
@@ -124,7 +127,7 @@ async def rotate_auth_session(
     await conn.execute(
         """
         UPDATE auth_sessions
-        SET rotated_at = now(), last_used_at = now()
+        SET rotated_at = COALESCE(rotated_at, now()), last_used_at = now()
         WHERE id = %s
         """,
         (row["id"],),

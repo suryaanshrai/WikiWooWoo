@@ -59,9 +59,11 @@ def require_csrf(request: Request, state: Annotated[AppState, Depends(get_app_st
     if request.headers.get("x-wk-csrf") != "1":
         raise ForbiddenError("Missing or invalid CSRF header.", code="csrf_check_failed")
 
-    origin = request.headers.get("origin")
+    origin = request.headers.get("origin", "")
+    # A page may be open under another name of this server, such as localhost for 127.0.0.1.
+    same_host = urlparse(origin).netloc.lower() == request.headers.get("host", "").lower()
     expected_origin = _origin_from_url(state.settings.PUBLIC_BASE_URL)
-    if not origin or _origin_from_url(origin) != expected_origin:
+    if not origin or not (same_host or _origin_from_url(origin) == expected_origin):
         raise ForbiddenError("Cross-origin request rejected.", code="csrf_check_failed")
 
 

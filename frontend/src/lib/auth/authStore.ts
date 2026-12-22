@@ -80,10 +80,13 @@ export function ensureFreshToken(force = false): Promise<void> {
 }
 
 export async function boot() {
-  try {
-    await ensureFreshToken(true)
-  } catch {
-    if (useAuth.getState().status === 'booting') clearSession(false)
+  // Only the server can say that a session is over. While it does not answer, keep asking.
+  for (let wait = 500; useAuth.getState().status === 'booting'; wait = Math.min(wait * 2, 4000)) {
+    try {
+      await ensureFreshToken(true)
+    } catch {
+      if (useAuth.getState().status === 'booting') await new Promise((resolve) => setTimeout(resolve, wait))
+    }
   }
 }
 
