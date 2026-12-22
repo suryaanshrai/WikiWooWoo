@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from wikiwoowoo.db.repos.users import merge_user_settings
+
 
 class StrictRequest(BaseModel):
     """Request body that refuses unknown fields."""
@@ -53,10 +55,10 @@ class ChangePasswordRequest(StrictRequest):
 
 
 class UserSettings(BaseModel):
-    default_mode: Literal["fast", "detailed"] = "fast"
-    interactive_clarification: bool = True
-    desktop_notifications: Literal["off", "background_only", "always"] = "background_only"
-    theme: Literal["system", "light", "dark"] = "system"
+    default_mode: Literal["fast", "detailed"]
+    interactive_clarification: bool
+    desktop_notifications: Literal["off", "background_only", "always"]
+    theme: Literal["system", "light", "dark"]
 
 
 class UserSettingsPatch(StrictRequest):
@@ -274,14 +276,11 @@ class ReadyResponse(BaseModel):
 
 
 def serialize_user(row: dict[str, Any]) -> UserResponse:
-    from wikiwoowoo.db.repos.users import merge_user_settings
-
-    settings_dict = merge_user_settings(row.get("settings"))
     return UserResponse(
         id=row["id"],
         email=str(row["email"]),
         status=row["status"],
         email_verified=row.get("email_verified_at") is not None,
         display_name=row.get("display_name"),
-        settings=UserSettings(**settings_dict),
+        settings=UserSettings(**merge_user_settings(row.get("settings"))),
     )

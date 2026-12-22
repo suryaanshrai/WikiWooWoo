@@ -22,6 +22,12 @@ from wikiwoowoo.db.repos import chats as chats_repo
 router = APIRouter(prefix="/v1/chats", tags=["chats"])
 
 
+def _clean_title(title: str | None) -> str | None:
+    if title is None:
+        return None
+    return validate_clean_name(title, field_name="title", max_len=120)
+
+
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=ChatSummary)
 async def create_chat(
     body: CreateChatRequest,
@@ -29,11 +35,7 @@ async def create_chat(
     state: StateDep,
 ) -> ChatSummary:
     ctx.require_scope("runs:write")
-    title = (
-        validate_clean_name(body.title, field_name="title", max_len=120)
-        if body.title is not None
-        else "New research"
-    )
+    title = _clean_title(body.title) or "New research"
     async with state.pools.app_pool.connection() as conn:
         row = await chats_repo.create_chat(conn, ctx, title=title)
     return ChatSummary(**row)
@@ -84,11 +86,7 @@ async def patch_chat(
     state: StateDep,
 ) -> ChatSummary:
     ctx.require_scope("runs:write")
-    title = (
-        validate_clean_name(body.title, field_name="title", max_len=120)
-        if body.title is not None
-        else None
-    )
+    title = _clean_title(body.title)
     async with state.pools.app_pool.connection() as conn:
         row = await chats_repo.update_chat(conn, ctx, chat_id, title=title, status=body.status)
     return ChatSummary(**row)
