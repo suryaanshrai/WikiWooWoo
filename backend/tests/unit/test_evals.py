@@ -38,10 +38,7 @@ from evals.plan import build_plan
 from evals.report import (
     aggregate_judge_replies,
     bootstrap_ci,
-    cohens_kappa,
-    compute_agreement,
     compute_composite_q,
-    compute_value_score,
     generate_report,
     paired_bootstrap_diff,
 )
@@ -72,11 +69,6 @@ def test_cases_and_rubric_are_complete() -> None:
     assert "evals/judge_batches.py" in eval_skill
     assert "at most 2 judge subagents" in eval_skill
     assert "evals/rubric.md" in eval_skill
-
-    label_skill = (REPO_ROOT / ".claude" / "skills" / "eval-label" / "SKILL.md").read_text("utf-8")
-    assert "status: draft" in label_skill
-    assert "status: reviewed" in label_skill
-    assert "Cohen's kappa" in label_skill
 
 
 def test_plan_filters_cases_and_stops_at_the_cost_limit(tmp_path: Path) -> None:
@@ -482,7 +474,7 @@ def test_eval_db_guard_and_model_overrides(tmp_path: Path) -> None:
         check_live_models(fake_settings(), [{"preset": "fast-typo"}])
 
 
-def test_judge_batches_report_sections_stats_and_agreement(tmp_path: Path) -> None:
+def test_judge_batches_report_sections_and_stats(tmp_path: Path) -> None:
     runs = [(f"case-{i:03d}", "fast", "fast-p6-v1") for i in range(6)]
     plan_path, _ = _write_report_inputs(tmp_path, runs)
     report_dir = tmp_path / "rep"
@@ -516,7 +508,6 @@ def test_judge_batches_report_sections_stats_and_agreement(tmp_path: Path) -> No
         assert heading in md
 
     assert compute_composite_q(1.0, 1.0, 1.0, 1.0, 1.0) == pytest.approx(1.0)
-    assert compute_value_score(0.9, 0.01) is not None
     ci = bootstrap_ci([0.8, 0.9, 1.0, 0.9], resamples=500, seed=42)
     assert (
         ci["low"] is not None
@@ -531,21 +522,3 @@ def test_judge_batches_report_sections_stats_and_agreement(tmp_path: Path) -> No
         seed=42,
     )
     assert diff["significant"] is True
-
-    assert cohens_kappa(["supported"] * 10, ["supported"] * 10) == pytest.approx(1.0)
-    labels_dir = tmp_path / "labels"
-    labels_dir.mkdir()
-    (labels_dir / "case-000.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "bundle_key": make_bundle_key("case-000", "fast", "fast-p6-v1", 1),
-                "status": "reviewed",
-                "claims": {"c1": "supported", "c2": "supported"},
-                "correctness": 1,
-            }
-        ),
-        encoding="utf-8",
-    )
-    ag = compute_agreement(labels_dir, {r["bundle_key"]: r["judge"] for r in results["runs"]})
-    assert ag["claim_agreement"] == 1.0
-    assert ag["correctness_agreement"] == 1.0

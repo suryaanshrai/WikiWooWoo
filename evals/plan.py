@@ -60,7 +60,6 @@ def build_plan(argv: list[str] | None = None) -> dict[str, Any]:
     parser.add_argument(
         "--max-cost", type=float, default=5.00, help="Abort if estimate exceeds USD."
     )
-    parser.add_argument("--experiment", default=None, help="Experiment ID (E1..E7).")
     parser.add_argument("--no-judge", action="store_true", help="Deterministic metrics only.")
     parser.add_argument("--tag-baseline", action="store_true", help="Mark report as new baseline.")
     parser.add_argument("--label", default=None, help="Report label suffix.")
@@ -133,7 +132,7 @@ def build_plan(argv: list[str] | None = None) -> dict[str, Any]:
 
     est_cost = round(est_cost, 4)
     timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M")
-    label = args.label or ("smoke" if args.smoke else (args.experiment or "eval"))
+    label = args.label or ("smoke" if args.smoke else "eval")
     report_dir = (
         Path(args.report_dir) if args.report_dir else (REPORTS_DIR / f"{timestamp}-{label}")
     )
@@ -165,7 +164,6 @@ def build_plan(argv: list[str] | None = None) -> dict[str, Any]:
             "repeat": int(args.repeat),
             "judges": judges,
             "max_cost": float(args.max_cost),
-            "experiment": args.experiment,
             "no_judge": bool(args.no_judge),
             "tag_baseline": bool(args.tag_baseline),
         },

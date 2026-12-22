@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import math
 import random
 import statistics
 import sys
@@ -11,8 +10,6 @@ from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
-
-import yaml
 
 # Allow running directly as `python evals/report.py`
 if __package__ in {None, ""}:
@@ -83,13 +80,6 @@ def compute_composite_q(
         return None
     w_sum = sum(w for _, w in present)
     return sum(v * w for v, w in present) / w_sum
-
-
-def compute_value_score(q_score: float | None, mean_cost_usd: float) -> float | None:
-    if q_score is None:
-        return None
-    cost_cents = max(0.0, mean_cost_usd * 100.0)
-    return q_score / math.log2(1.0 + cost_cents + 1e-9)
 
 
 def bootstrap_ci(
@@ -311,72 +301,6 @@ def load_judge_replies_from_dir(
     return by_key, errors
 
 
-def cohens_kappa(labels_a: list[str], labels_b: list[str]) -> float:
-    if not labels_a or len(labels_a) != len(labels_b):
-        return 0.0
-    n = len(labels_a)
-    observed = sum(1 for a, b in zip(labels_a, labels_b, strict=True) if a == b) / n
-    ca = Counter(labels_a)
-    cb = Counter(labels_b)
-    cats = set(ca.keys()) | set(cb.keys())
-    expected = sum((ca[c] / n) * (cb[c] / n) for c in cats)
-    if expected >= 1.0:
-        return 1.0 if observed >= 1.0 else 0.0
-    return (observed - expected) / (1.0 - expected)
-
-
-def compute_agreement(
-    labels_dir: Path,
-    judged_by_key: dict[str, dict[str, Any]],
-) -> dict[str, Any]:
-    """Compare the judges with the labels that a human has reviewed."""
-    human_claims: list[str] = []
-    judge_claims: list[str] = []
-    corr_matches = 0
-    corr_total = 0
-
-    for yaml_path in sorted(labels_dir.glob("*.yaml")):
-        raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict) or raw.get("status") != "reviewed":
-            continue
-        judged = judged_by_key.get(str(raw.get("bundle_key") or yaml_path.stem))
-        if not judged:
-            continue
-        j_claims = judged.get("claims") or {}
-        for cid, h_label in (raw.get("claims") or {}).items():
-            if cid in j_claims and j_claims[cid] != "uncertain":
-                human_claims.append(str(h_label))
-                judge_claims.append(str(j_claims[cid]))
-        if "correctness" in raw and judged.get("m5_correctness") is not None:
-            corr_total += 1
-            if float(raw["correctness"]) == float(judged["m5_correctness"]):
-                corr_matches += 1
-
-    claim_agree = (
-        sum(1 for a, b in zip(human_claims, judge_claims, strict=True) if a == b)
-        / len(human_claims)
-        if human_claims
-        else None
-    )
-    kappa = cohens_kappa(human_claims, judge_claims) if human_claims else None
-    corr_agree = (corr_matches / corr_total) if corr_total > 0 else None
-    return {
-        "n_claims": len(human_claims),
-        "claim_agreement": claim_agree,
-        "cohens_kappa": kappa,
-        "n_correctness": corr_total,
-        "correctness_agreement": corr_agree,
-        "passes_calibration": bool(
-            claim_agree is not None
-            and claim_agree >= 0.85
-            and kappa is not None
-            and kappa >= 0.70
-            and corr_agree is not None
-            and corr_agree >= 0.80
-        ),
-    }
-
-
 def _evaluate_gates(
     mode: str,
     group_metrics: dict[str, Any],
@@ -562,13 +486,11 @@ def _summarize_group(
         "judged_share": judged_share,
         "q": q_ci["mean"],
         "q_ci": q_ci,
-        "value_score": compute_value_score(q_ci["mean"], mean_cost),
         "p50_s": latency["p50_s"],
         "p95_s": latency["p95_s"],
         "mean_cost_usd": mean_cost,
         "per_case_q": _per_case_means(rows, "q"),
         "per_case_q_regression": _per_case_means(regression, "q"),
-        "per_case_m12": _per_case_means(rows, "m12"),
     }
 
 
@@ -746,8 +668,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--baseline", default=None, help="Baseline report directory.")
     parser.add_argument("--tag-baseline", action="store_true", help="Mark as latest baseline.")
     parser.add_argument("--resamples", type=int, default=BOOTSTRAP_RESAMPLES)
-    parser.add_argument("--agreement", action="store_true", help="Compute calibration agreement.")
-    parser.add_argument("--labels-dir", default="evals/labels")
     args = parser.parse_args(argv)
 
     results, exit_code = generate_report(
@@ -756,14 +676,6 @@ def main(argv: list[str] | None = None) -> int:
         tag_baseline=bool(args.tag_baseline),
         resamples=int(args.resamples),
     )
-    if args.agreement:
-        judged_by_key = {
-            str(r["bundle_key"]): r["judge"]
-            for r in results.get("runs") or []
-            if r.get("judge") is not None
-        }
-        ag = compute_agreement(Path(args.labels_dir), judged_by_key)
-        print(f"Agreement: {ag}")
     return exit_code
 
 
