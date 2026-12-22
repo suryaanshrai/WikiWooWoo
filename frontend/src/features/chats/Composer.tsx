@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
+import { Icon } from '../../app/Icon'
 import { post, ApiError } from '../../lib/api/client'
 import type { Mode } from '../../lib/types'
 import { useDraft } from '../runs/draftStore'
@@ -11,7 +12,7 @@ const MAX_CHARS = 4000
 
 interface Submitted { run_id: string; chat_id: string }
 
-export function Composer({ chatId }: { chatId?: string }) {
+export function Composer({ chatId, hasMap }: { chatId?: string; hasMap?: boolean }) {
   const nav = useNavigate()
   const qc = useQueryClient()
   const [text, setText] = useState('')
@@ -83,6 +84,11 @@ export function Composer({ chatId }: { chatId?: string }) {
             <button type="button" aria-pressed={mode === 'detailed'} title="Deeper research with answer checking; takes longer" onClick={() => pickMode('detailed')}>Detailed</button>
           </div>
           {!chatId && <span className="mode-note">{mode === 'fast' ? 'Quick answer from a few articles' : 'Deeper research with answer checking'}</span>}
+          {hasMap && (
+            <Link to={`/chats/${chatId}/map`} className="btn map-link" title="Research map of this chat" aria-label="Research map of this chat">
+              <Icon name="map" /><span>Map</span>
+            </Link>
+          )}
           <button className="btn primary" disabled={!valid || busy}>{busy ? 'Asking…' : 'Ask'}</button>
         </div>
         <p id="question-limit" className={'limit' + (tooLong > 0 ? ' err' : '')} aria-live="polite">

@@ -20,15 +20,19 @@ const question = (n: number, pageIds: number[]): ResearchMap['questions'][number
   page_ids: pageIds,
   topic_ids: ['t1'],
   claims: [{ text: `Claim ${n}.`, page_ids: pageIds }],
+  gaps: [],
 })
 const map: ResearchMap = {
   chat_title: 'My chat',
-  questions: [question(1, [7]), question(2, [7, 8])],
+  chat_archived: false,
+  questions: [question(2, [7, 8]), question(1, [7])],
   articles: [
     { page_id: 7, title: 'Mars', url: 'https://en.wikipedia.org/wiki/Mars' },
     { page_id: 8, title: 'Orbit', url: 'https://en.wikipedia.org/wiki/Orbit' },
   ],
   topics: [{ id: 't1', label: 'Planets' }],
+  relations: [],
+  groups: [],
   total_questions: 2,
 }
 
@@ -59,14 +63,14 @@ it('shows the details of a selected node and jumps between nodes', async () => {
   const details = screen.getByRole('region', { name: 'Details' })
   expect(within(details).getByRole('link', { name: 'Open on Wikipedia' })).toHaveAttribute('href', 'https://en.wikipedia.org/wiki/Mars')
 
-  await user.click(within(details).getByRole('button', { name: 'Question 2?' }))
+  await user.click(within(details).getByRole('button', { name: /Question 2\?/ }))
   expect(within(details).getByText('Summary 2.')).toBeInTheDocument()
   expect(within(details).getByText('Claim 2.')).toBeInTheDocument()
-  expect(within(details).getByRole('link', { name: 'Open question' })).toHaveAttribute('href', '/chats/c1?run=r2')
+  expect(within(details).getByRole('link', { name: 'Open answer' })).toHaveAttribute('href', '/chats/c1?run=r2')
   expect(screen.getByRole('button', { name: 'question: Question 2?' })).toHaveFocus()
 
   await user.click(within(details).getByRole('button', { name: 'Close details' }))
-  expect(within(details).getByText('Select a node to see its details.')).toBeInTheDocument()
+  expect(within(details).getByRole('heading', { name: 'Your research in numbers' })).toBeInTheDocument()
 })
 
 it('has one tab stop and moves between nodes with the arrow keys', async () => {
@@ -85,13 +89,13 @@ it('offers the same data as a list and says when older questions are left out', 
   open({ ...map, chat_title: null, total_questions: 80 }, '/map')
   expect(await screen.findByText('Showing the latest 2 of 80 answered questions.')).toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'List' }))
-  expect(screen.getByRole('link', { name: 'Question 1?' })).toHaveAttribute('href', '/chats/c1?run=r1')
+  expect(screen.getAllByRole('link', { name: 'Question 1?' })[0]).toHaveAttribute('href', '/chats/c1?run=r1')
   expect(screen.getByRole('link', { name: 'Orbit' })).toBeInTheDocument()
   expect(screen.getByRole('heading', { name: 'Planets' })).toBeInTheDocument()
 })
 
 it('explains an empty map and a chat that does not exist', async () => {
-  open({ chat_title: 'My chat', questions: [], articles: [], topics: [], total_questions: 0 })
+  open({ ...map, questions: [], articles: [], topics: [], total_questions: 0 })
   expect(await screen.findByText(/no answered question yet/)).toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'Back to the chat' })).toHaveAttribute('href', '/chats/c1')
 })

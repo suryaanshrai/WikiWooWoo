@@ -12,19 +12,28 @@ import os
 import secrets
 import sys
 from decimal import Decimal
+from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 import psycopg
 import uvicorn
+from langchain_core.messages import AIMessage
+from pgvector import HalfVector
 from pydantic import SecretStr
 
+from wikiwoowoo.agent.overview import OverviewOutput
 from wikiwoowoo.api.app import create_app
 from wikiwoowoo.core.config import SecretsBundle, Settings
 from wikiwoowoo.db.migrate import run_migrations
 from wikiwoowoo.db.pools import DatabasePools, configure_windows_event_loop, create_app_pool
 from wikiwoowoo.db.repos import events as events_repo
 from wikiwoowoo.db.repos import run_endings, run_metadata
+from wikiwoowoo.llm.gateway import ModelGateway
+from wikiwoowoo.llm.presets import load_presets_config
+from wikiwoowoo.llm.pricing import load_pricing_config
 from wikiwoowoo.worker.emails import EmailDispatcher
+from wikiwoowoo.worker.overviews import OverviewWriter
 from wikiwoowoo.worker.runner import RunExecutionContext, RunWorker
 
 ADMIN = os.environ.get(
@@ -33,6 +42,7 @@ ADMIN = os.environ.get(
 DB = os.environ.get("WK_E2E_DB", "wikiwoowoo_e2e")
 DB_URL = urlunparse(urlparse(ADMIN)._replace(path=f"/{DB}"))
 PORT = int(os.environ.get("WK_E2E_API_PORT", "18080"))
+CONFIG_DIR = Path(__file__).resolve().parents[3] / "config"
 PUBLIC = os.environ.get("WK_E2E_PUBLIC_URL", "http://localhost:5173")
 
 
@@ -74,7 +84,7 @@ def reset_db() -> None:
 
 
 async def fake_executor(ctx: RunExecutionContext) -> None:
-    """Scripted run. Question keywords: 'slow' (paced), 'fail' (failed run)."""
+    """Scripted run. Question keywords: 'slow' (paced), 'fail' (failed run), 'Enigma' (article)."""
     q = str(ctx.run_row["question"])
     rid = ctx.run_id
     pace = 2.5 if "slow" in q.lower() else 0.25
@@ -124,9 +134,10 @@ async def fake_executor(ctx: RunExecutionContext) -> None:
          "support": None, "citation_nos": [1]}
         for c in answer["sections"][0]["claims"]
     ]
+    page_id, title = (2, "Enigma machine") if "Enigma" in q else (1, "Alan Turing")
     cits = [{
-        "citation_no": 1, "page_id": 1, "rev_id": 11, "title": "Alan Turing",
-        "url": "https://en.wikipedia.org/wiki/Alan_Turing#Early_life",
+        "citation_no": 1, "page_id": page_id, "rev_id": 11, "title": title,
+        "url": f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}#Early_life",
         "permalink": "https://en.wikipedia.org/w/index.php?title=Alan_Turing&oldid=11",
         "section_path": ["Early life"],
         "passage_text": "Turing was born in Maida Vale, London. He was an English mathematician.",
@@ -140,8 +151,34 @@ async def fake_executor(ctx: RunExecutionContext) -> None:
         await run_metadata.save_topics(
             conn, run_id=rid, user_id=ctx.run_row["user_id"], topics=answer["topics"]
         )
+        # All answers have the same content, so questions with different articles are related.
+        await conn.execute(
+            "UPDATE answers SET embedding = %s WHERE run_id = %s", (HalfVector([0.1] * 1536), rid)
+        )
         await conn.commit()
     assert ok
+
+
+class FakeOverviewModel:
+    """Answers every request for an overview with the same text about the first two questions."""
+
+    def with_structured_output(self, *_args: Any, **_kwargs: Any) -> FakeOverviewModel:
+        return self
+
+    async def ainvoke(self, _messages: Any) -> dict[str, Any]:
+        await asyncio.sleep(1)
+        def item(text: str, *questions: str) -> dict[str, Any]:
+            return {"text": text, "questions": list(questions)}
+
+        parsed = OverviewOutput.model_validate({
+            "findings": [item("Turing laid the ground for computer science.", "Q1")],
+            "connections": [item("His theory and his work on codes belong together.", "Q1", "Q2")],
+            "gaps": [item("His later life is not covered.", "Q1")],
+            "next_questions": [item("What is the Turing test?", "Q1")],
+        })
+        usage = {"input_tokens": 900, "output_tokens": 120, "total_tokens": 1020}
+        raw = AIMessage(content="{}", usage_metadata=usage)
+        return {"raw": raw, "parsed": parsed, "parsing_error": None}
 
 
 async def main() -> None:
@@ -154,12 +191,21 @@ async def main() -> None:
     worker = RunWorker(pool=pool, db_url=DB_URL, settings=cfg, executor=fake_executor,
                        heartbeat_file=None, poll_interval_seconds=0.5)
     emails = EmailDispatcher(pool=pool, settings=cfg, worker_id=worker.worker_id)
+    gateway = ModelGateway(
+        presets=load_presets_config(CONFIG_DIR / "model-presets.yaml"),
+        pricing=load_pricing_config(CONFIG_DIR / "pricing.yaml"),
+        model_builder=lambda *_args, **_kwargs: FakeOverviewModel(),
+    )
+    overviews = OverviewWriter(pool=pool, gateway=gateway, global_daily_cap_usd=Decimal("10"),
+                               poll_interval_seconds=0.5)
     worker.start()
     emails.start()
+    overviews.start()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning"))
     try:
         await server.serve()
     finally:
+        await overviews.stop()
         await emails.stop()
         await worker.drain(timeout_seconds=5.0)
         await pools.close()

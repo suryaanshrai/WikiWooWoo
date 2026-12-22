@@ -7,6 +7,7 @@ export type ChatSummary = S['ChatSummary']
 export type ChatDetail = S['ChatDetail']
 export type RunDetail = S['RunDetailResponse']
 export type ResearchMap = S['ResearchMapResponse']
+export type MapOverview = S['MapOverviewResponse']
 export type RunEvent = S['RunEventItem']
 export type PersonalTokenItem = S['PersonalTokenItem']
 export type Mode = 'fast' | 'detailed'
