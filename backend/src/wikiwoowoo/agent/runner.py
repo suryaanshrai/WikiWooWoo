@@ -12,10 +12,10 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
+from wikiwoowoo.agent.deps import AgentDeps
 from wikiwoowoo.agent.detailed_graph import build_detailed_graph
 from wikiwoowoo.agent.fast_graph import build_fast_graph
 from wikiwoowoo.agent.state import FLOW_VERSION
-from wikiwoowoo.agent.tools import AgentDeps
 from wikiwoowoo.core.config import Settings
 from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.db.repos import run_clarifications, run_endings

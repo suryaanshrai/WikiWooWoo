@@ -15,6 +15,14 @@ from wikiwoowoo.agent.candidates import (
     new_candidates,
     unread,
 )
+from wikiwoowoo.agent.deps import AgentDeps
+from wikiwoowoo.agent.evidence import (
+    MAX_RETRIEVE_CALLS_PER_RUN,
+    load_evidence,
+    load_evidence_by_label,
+    retrieve_passages,
+)
+from wikiwoowoo.agent.progress import RunBudget, emit_run_event, read_budget, set_run_phase
 from wikiwoowoo.agent.prompts import (
     build_decide_messages,
     build_decompose_messages,
@@ -28,26 +36,17 @@ from wikiwoowoo.agent.schemas import (
     GapItem,
     JudgeVerdict,
 )
+from wikiwoowoo.agent.search_tools import search_wikipedia
 from wikiwoowoo.agent.shared_nodes import (
     DETAILED_EVIDENCE_LIMIT,
     LLM_RETRY_POLICY,
     call_model,
     make_shared_nodes,
+    needs_clarification,
     retrieval_query,
     support_by_claim_text,
 )
 from wikiwoowoo.agent.state import ResearchState
-from wikiwoowoo.agent.tools import (
-    MAX_RETRIEVE_CALLS_PER_RUN,
-    AgentDeps,
-    emit_run_event,
-    exec_retrieve_passages,
-    exec_search_wikipedia,
-    get_run_budget_snapshot,
-    load_all_run_evidence_map,
-    load_evidence_for_write,
-    set_run_phase,
-)
 from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.llm.errors import (
     CostReserveReachedError,
@@ -57,6 +56,7 @@ from wikiwoowoo.llm.errors import (
 
 logger = get_logger(__name__)
 
+MAX_SUB_QUESTIONS = 3
 MAX_RESEARCH_TURNS = 10
 MIN_REMAINING_STEPS_TO_CONTINUE = 12
 MIN_REMAINING_STEPS_FOR_REVISION = 16
@@ -73,15 +73,40 @@ def _unsupported_texts(state: ResearchState) -> set[str]:
     }
 
 
+def _affordable_action(action: str, budget: RunBudget, retrieves_left: int) -> str:
+    """The model's choice, or the next best thing when there is no budget left for it."""
+    if action == "search" and budget.can_search:
+        return action
+    if action == "fetch" and budget.can_fetch:
+        return action
+    if action != "finish" and retrieves_left > 0:
+        return "retrieve"
+    return "finish"
+
+
+def _should_revise(state: ResearchState, verdict: JudgeVerdict, budget: RunBudget) -> bool:
+    """One more research round, if the judge misses something and the budget allows it."""
+    return (
+        verdict.verdict == "revise"
+        and not state.get("revision_round")
+        and any(c.status in ("missing", "partial") for c in verdict.sub_question_coverage)
+        and (budget.can_search or budget.can_fetch)
+        and not state.get("cost_cap_hit")
+        and int(state.get("remaining_steps") or 60) > MIN_REMAINING_STEPS_FOR_REVISION
+    )
+
+
 def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
-    """Compile the detailed-mode LangGraph pipeline."""
     shared = make_shared_nodes(deps, mode="detailed")
 
     async def decompose(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
         await set_run_phase(deps, run_id, "decomposing")
-        dual = bool(state.get("non_interactive_dual", False))
-        opts = list(state.get("ambiguity_options") or [])
+        both_meanings = (
+            (state.get("ambiguity_options") or [])[:2]
+            if state.get("non_interactive_dual")
+            else []
+        )
         try:
             res = await call_model(
                 deps,
@@ -91,76 +116,58 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                 messages=build_decompose_messages(
                     question=state["question"],
                     interpretation=state.get("interpretation"),
-                    non_interactive_dual=dual,
-                    dual_options=opts[:2] if dual else (),
+                    non_interactive_dual=bool(both_meanings),
+                    dual_options=both_meanings,
                 ),
                 call_key="decompose",
             )
-            # Ids are minted here: a repeated id would overwrite another sub-question.
-            sqs = [
-                {**sq.model_dump(), "sq_id": f"sq{i}"}
-                for i, sq in enumerate(res.parsed.sub_questions[:3], 1)
-            ]
-            if dual and len(sqs) < 2:
-                sqs = [
-                    {
-                        "sq_id": f"sq{i}",
-                        "text": f"{state['question']} (meaning: {o['label']})",
-                        "queries": [o["label"]],
-                    }
-                    for i, o in enumerate(opts[:2], 1)
-                ]
-            if not sqs:
-                sqs = [
-                    {
-                        "sq_id": "sq1",
-                        "text": state["question"],
-                        "queries": [state.get("first_query") or state["question"][:100]],
-                    }
-                ]
-            return {"sub_questions": sqs}
         except CostReserveReachedError:
             return {
                 "cost_cap_hit": True,
                 "sub_questions": [{"sq_id": "sq1", "text": state["question"], "queries": []}],
             }
+        parts = [
+            {"text": part.text, "queries": part.queries}
+            for part in res.parsed.sub_questions[:MAX_SUB_QUESTIONS]
+        ]
+        if both_meanings and len(parts) < 2:
+            parts = [
+                {
+                    "text": f"{state['question']} (meaning: {meaning['label']})",
+                    "queries": [meaning["label"]],
+                }
+                for meaning in both_meanings
+            ]
+        if not parts:
+            first_query = state.get("first_query") or state["question"][:100]
+            parts = [{"text": state["question"], "queries": [first_query]}]
+        # Numbered here: an id repeated by the model would overwrite another sub-question.
+        return {"sub_questions": [{"sq_id": f"sq{i}", **part} for i, part in enumerate(parts, 1)]}
 
     async def decide(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
-        snap = await get_run_budget_snapshot(deps, run_id)
-        searches_left = max(0, 3 - snap["searches_used"])
-        fetches_left = max(0, 3 - snap["fetches_used"])
-        fetch_failures_left = max(0, 3 - snap["fetch_failures"])
+        budget = await read_budget(deps, run_id)
         turns = int(state.get("research_turns") or 0)
         retrieves = int(state.get("retrieve_calls") or 0)
-        turns_left = max(0, MAX_RESEARCH_TURNS - turns)
         retrieves_left = max(0, MAX_RETRIEVE_CALLS_PER_RUN - retrieves)
-        rem_steps = int(state.get("remaining_steps") or 60)
+        budget_used_up = not budget.can_search and not budget.can_fetch
 
-        # Hard runtime guards.
         if (
             state.get("cost_cap_hit")
-            or rem_steps <= MIN_REMAINING_STEPS_TO_CONTINUE
+            or int(state.get("remaining_steps") or 60) <= MIN_REMAINING_STEPS_TO_CONTINUE
             or turns >= MAX_RESEARCH_TURNS
-            or (
-                searches_left == 0
-                and (fetches_left == 0 or fetch_failures_left == 0)
-                and retrieves >= 1
-            )
+            or (budget_used_up and retrieves >= 1)
         ):
-            budget_hit = searches_left == 0 and (fetches_left == 0 or fetch_failures_left == 0)
             return {
                 "next_action": {"action": "finish", "reason": "guard_stop"},
-                "searches_used": snap["searches_used"],
-                "fetches_used": snap["fetches_used"],
-                "fetch_failures": snap["fetch_failures"],
-                "lookups_used": snap["lookups_used"],
-                "budget_exhausted_flag": bool(state.get("budget_exhausted_flag") or budget_hit),
+                "budget_exhausted_flag": bool(
+                    state.get("budget_exhausted_flag") or budget_used_up
+                ),
+                **budget.counters(),
             }
 
         candidates = addressable(state.get("candidates") or [])
-        outcomes = list(state.get("article_outcomes") or [])
-        evidence = await load_evidence_for_write(deps, run_id=run_id, limit=DETAILED_EVIDENCE_LIMIT)
+        outcomes = state.get("article_outcomes") or []
         try:
             res = await call_model(
                 deps,
@@ -170,17 +177,19 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                 messages=build_decide_messages(
                     question=state["question"],
                     interpretation=state.get("interpretation"),
-                    sub_questions=list(state.get("sub_questions") or []),
-                    searches_left=searches_left,
-                    fetches_left=fetches_left,
-                    fetch_failures_left=fetch_failures_left,
-                    turns_left=turns_left,
+                    sub_questions=state.get("sub_questions") or [],
+                    searches_left=budget.searches_left,
+                    fetches_left=budget.fetches_left,
+                    fetch_failures_left=budget.fetch_failures_left,
+                    turns_left=MAX_RESEARCH_TURNS - turns,
                     retrieves_left=retrieves_left,
                     candidates=candidates,
                     article_outcomes=outcomes,
-                    evidence=evidence,
-                    search_log=list(state.get("search_log") or []),
-                    judge_notes=list(state.get("judge_notes") or []),
+                    evidence=await load_evidence(
+                        deps, run_id=run_id, limit=DETAILED_EVIDENCE_LIMIT
+                    ),
+                    search_log=state.get("search_log") or [],
+                    judge_notes=state.get("judge_notes") or [],
                 ),
                 call_key=f"decide:{turns}",
             )
@@ -188,109 +197,80 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
             return {
                 "cost_cap_hit": True,
                 "next_action": {"action": "finish", "reason": "cost_cap"},
-                "searches_used": snap["searches_used"],
-                "fetches_used": snap["fetches_used"],
-                "fetch_failures": snap["fetch_failures"],
+                **budget.counters(),
             }
 
-        act = res.parsed
-        chosen = act.action
-        # Enforce zero-budget downgrades in Python.
-        if chosen == "search" and searches_left == 0:
-            chosen = "retrieve" if retrieves_left > 0 else "finish"
-        elif chosen == "fetch" and (fetches_left == 0 or fetch_failures_left == 0):
-            chosen = "retrieve" if retrieves_left > 0 else "finish"
-        elif chosen == "retrieve" and retrieves_left == 0:
-            chosen = "finish"
-
+        decision = res.parsed
         wanted = [
             c["page_id"]
             for c in unread(state.get("candidates") or [], outcomes)
-            if c["page_id"] in act.page_ids
+            if c["page_id"] in decision.page_ids
         ]
-        next_action = {
-            "action": chosen,
-            # Minted here: a unit id repeated by the model would replay the earlier search.
-            "unit_id": f"s{snap['searches_used'] + 1}",
-            "query": act.query.strip(),
-            **fetch_action(wanted[:fetches_left], candidates),
-            "k": act.k or 8,
-            "reason": act.reason,
-        }
         return {
-            "next_action": next_action,
+            "next_action": {
+                "action": _affordable_action(decision.action, budget, retrieves_left),
+                # Numbered here: a repeated id would replay the result of an earlier search.
+                "unit_id": f"s{budget.searches_used + 1}",
+                "query": decision.query.strip(),
+                **fetch_action(wanted[: budget.fetches_left], candidates),
+                "k": decision.k or 8,
+                "reason": decision.reason,
+            },
             "research_turns": turns + 1,
-            "searches_used": snap["searches_used"],
-            "fetches_used": snap["fetches_used"],
-            "fetch_failures": snap["fetch_failures"],
-            "lookups_used": snap["lookups_used"],
+            **budget.counters(),
         }
 
     async def search_node(state: ResearchState) -> dict[str, Any]:
-        run_id = uuid.UUID(state["run_id"])
-        nxt = state.get("next_action") or {}
-        unit_key = str(nxt.get("unit_id") or f"s{int(state.get('searches_used') or 0) + 1}")
-        query = str(nxt.get("query") or state.get("first_query") or state["question"])[:300]
-        status, cands, snap = await exec_search_wikipedia(
-            deps, run_id=run_id, unit_key=unit_key, query=query
+        action = state.get("next_action") or {}
+        query = str(action.get("query") or state.get("first_query") or state["question"])[:300]
+        status, found, budget = await search_wikipedia(
+            deps, run_id=uuid.UUID(state["run_id"]), unit_key=action["unit_id"], query=query
         )
-        new_cands = new_candidates(state.get("candidates") or [], cands)
         updates: dict[str, Any] = {
-            "candidates": new_cands,
-            "search_log": [f"{query!r}: {status}, {len(cands)} results"],
-            "searches_used": snap["searches_used"],
+            "candidates": new_candidates(state.get("candidates") or [], found),
+            "search_log": [f"{query!r}: {status}, {len(found)} results"],
+            "searches_used": budget.searches_used,
         }
         if status == "budget_exhausted":
             updates["budget_exhausted_flag"] = True
         return updates
 
     async def retrieve_node(state: ResearchState) -> dict[str, Any]:
-        run_id = uuid.UUID(state["run_id"])
-        nxt = state.get("next_action") or {}
-        call_idx = int(state.get("retrieve_calls") or 0) + 1
-        query = str(nxt.get("query") or retrieval_query(state))
-        k = int(nxt.get("k") or 8)
-        items = await exec_retrieve_passages(
+        action = state.get("next_action") or {}
+        call_no = int(state.get("retrieve_calls") or 0) + 1
+        items = await retrieve_passages(
             deps,
-            run_id=run_id,
-            query=query,
+            run_id=uuid.UUID(state["run_id"]),
+            query=str(action.get("query") or retrieval_query(state)),
             mode="detailed",
-            k=k,
-            call_idx=call_idx,
+            k=int(action.get("k") or 8),
+            call_no=call_no,
         )
-        return {
-            "evidence_labels": [i.label for i in items],
-            "retrieve_calls": call_idx,
-        }
+        return {"evidence_labels": [i.label for i in items], "retrieve_calls": call_no}
 
     async def collect_evidence(state: ResearchState) -> dict[str, Any]:
-        run_id = uuid.UUID(state["run_id"])
-        sqs = list(state.get("sub_questions") or [])
-        call_idx = int(state.get("retrieve_calls") or 0)
+        """Search the read articles once more for each sub-question before writing."""
+        call_no = int(state.get("retrieve_calls") or 0)
         labels: list[str] = []
-        if call_idx < MAX_RETRIEVE_CALLS_PER_RUN:
-            for sq in sqs[:3]:
-                if call_idx >= MAX_RETRIEVE_CALLS_PER_RUN:
-                    break
-                queries = list(sq.get("queries") or [])
-                q = str(sq.get("text") or (queries[0] if queries else state["question"]))
-                call_idx += 1
-                items = await exec_retrieve_passages(
-                    deps,
-                    run_id=run_id,
-                    query=q,
-                    mode="detailed",
-                    k=8,
-                    call_idx=call_idx,
-                )
-                labels.extend(i.label for i in items)
-        return {"evidence_labels": labels, "retrieve_calls": call_idx}
+        for part in state.get("sub_questions") or []:
+            if call_no >= MAX_RETRIEVE_CALLS_PER_RUN:
+                break
+            call_no += 1
+            items = await retrieve_passages(
+                deps,
+                run_id=uuid.UUID(state["run_id"]),
+                query=part["text"] or next(iter(part["queries"]), state["question"]),
+                mode="detailed",
+                call_no=call_no,
+            )
+            labels.extend(item.label for item in items)
+        return {"evidence_labels": labels, "retrieve_calls": call_no}
 
     async def judge(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
         await set_run_phase(deps, run_id, "judging")
-        raw_draft = state.get("draft")
-        if not raw_draft:
+        draft = state.get("draft")
+        if not draft:
             return {
                 "judge_verdict": {
                     "verdict": "pass",
@@ -301,10 +281,8 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                     "summary": "",
                 }
             }
-        ev_map = await load_all_run_evidence_map(deps, run_id=run_id)
-        snap = await get_run_budget_snapshot(deps, run_id)
-        rev_round = int(state.get("revision_round") or 0)
-        val_report = state.get("validation_report") or {}
+        budget = await read_budget(deps, run_id)
+        revision_round = int(state.get("revision_round") or 0)
         try:
             res = await call_model(
                 deps,
@@ -313,55 +291,19 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                 schema=JudgeVerdict,
                 messages=build_judge_messages(
                     question=state["question"],
-                    sub_questions=list(state.get("sub_questions") or []),
-                    draft=raw_draft,
-                    evidence_by_label=ev_map,
-                    drift_warnings=list(val_report.get("drift_warnings") or []),
-                    searches_left=max(0, 3 - snap["searches_used"]),
-                    fetches_left=max(0, 3 - snap["fetches_used"]),
-                    revision_round=rev_round,
+                    sub_questions=state.get("sub_questions") or [],
+                    draft=draft,
+                    evidence_by_label=await load_evidence_by_label(deps, run_id),
+                    drift_warnings=(state.get("validation_report") or {}).get("drift_warnings")
+                    or [],
+                    searches_left=budget.searches_left,
+                    fetches_left=budget.fetches_left,
+                    revision_round=revision_round,
                     light=False,
                 ),
-                call_key=f"judge:{rev_round}",
+                call_key=f"judge:{revision_round}",
                 answering=True,
             )
-            verdict = res.parsed
-            updates: dict[str, Any] = {
-                "judge_verdict": verdict.model_dump(),
-                "claim_support": support_by_claim_text(raw_draft, verdict),
-                "searches_used": snap["searches_used"],
-                "fetches_used": snap["fetches_used"],
-                "fetch_failures": snap["fetch_failures"],
-                "revision_triggered": False,
-            }
-            if (
-                verdict.verdict == "revise"
-                and rev_round == 0
-                and any(c.status in ("missing", "partial") for c in verdict.sub_question_coverage)
-                and (
-                    snap["searches_used"] < 3
-                    or (snap["fetches_used"] < 3 and snap["fetch_failures"] < 3)
-                )
-                and not state.get("cost_cap_hit")
-                and int(state.get("remaining_steps") or 60) > MIN_REMAINING_STEPS_FOR_REVISION
-            ):
-                notes = list(verdict.missing_aspects) + [
-                    f"Suggested query: {q}" for q in verdict.suggested_queries
-                ]
-                updates["revision_round"] = 1
-                updates["revision_triggered"] = True
-                updates["judge_notes"] = notes
-            await emit_run_event(
-                deps,
-                run_id,
-                event_key=f"judge:{rev_round}",
-                event_type="judge.verdict",
-                visibility="detail",
-                phase="judging",
-                headline=None,
-                payload={"verdict": verdict.verdict, "revision_round": rev_round},
-            )
-            return updates
         except CostReserveReachedError:
             return {"cost_cap_hit": True, "revision_triggered": False}
         except (ProviderUnavailableError, InvalidModelOutputError):
@@ -369,10 +311,34 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
             logger.warning("judge_failed_answer_kept", run_id=state["run_id"])
             return {"revision_triggered": False}
 
+        verdict = res.parsed
+        await emit_run_event(
+            deps,
+            run_id,
+            event_key=f"judge:{revision_round}",
+            event_type="judge.verdict",
+            visibility="detail",
+            phase="judging",
+            headline=None,
+            payload={"verdict": verdict.verdict, "revision_round": revision_round},
+        )
+        updates: dict[str, Any] = {
+            "judge_verdict": verdict.model_dump(),
+            "claim_support": support_by_claim_text(draft, verdict),
+            "revision_triggered": False,
+            **budget.counters(),
+        }
+        if _should_revise(state, verdict, budget):
+            updates["revision_triggered"] = True
+            updates["revision_round"] = 1
+            updates["judge_notes"] = verdict.missing_aspects + [
+                f"Suggested query: {query}" for query in verdict.suggested_queries
+            ]
+        return updates
+
     async def rewrite(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
         await set_run_phase(deps, run_id, "revising")
-        ev_map = await load_all_run_evidence_map(deps, run_id=run_id)
         unsupported = _unsupported_texts(state)
         updates: dict[str, Any] = {
             "writer_retries": int(state.get("writer_retries") or 0) + 1,
@@ -390,7 +356,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                     question=state["question"],
                     draft=dict(state.get("draft") or {}),
                     judge_verdict=dict(state.get("judge_verdict") or {}),
-                    evidence_by_label=ev_map,
+                    evidence_by_label=await load_evidence_by_label(deps, run_id),
                 ),
                 call_key="rewrite:0",
                 answering=True,
@@ -423,11 +389,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
             return "write"
         if state.get("cost_cap_hit"):
             return "collect_evidence"
-        if (
-            state.get("interactive")
-            and state.get("ambiguity_options")
-            and not state.get("clarification_answer")
-        ):
+        if needs_clarification(state):
             return "clarify"
         return "decompose"
 

@@ -12,3 +12,8 @@ def strip_control_chars(text: str) -> str:
 
 def clean_user_text(text: str) -> str:
     return unicodedata.normalize("NFC", strip_control_chars(text)).strip()
+
+
+def one_line(text: str) -> str:
+    """Line breaks and tabs become spaces, so that words do not join."""
+    return strip_control_chars(" ".join(text.split())).strip()

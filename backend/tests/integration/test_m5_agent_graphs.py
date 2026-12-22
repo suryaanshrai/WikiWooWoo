@@ -16,6 +16,8 @@ from langchain_core.runnables import RunnableLambda
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from typer.testing import CliRunner
 
+from wikiwoowoo.agent.deps import AgentDeps
+from wikiwoowoo.agent.fetch_tool import fetch_article
 from wikiwoowoo.agent.runner import AgentRunner
 from wikiwoowoo.agent.schemas import (
     AmbiguityScoreOutput,
@@ -24,7 +26,6 @@ from wikiwoowoo.agent.schemas import (
     JudgeVerdict,
     PickArticlesOutput,
 )
-from wikiwoowoo.agent.tools import AgentDeps, exec_fetch_article
 from wikiwoowoo.cli.main import app
 from wikiwoowoo.core.config import Settings
 from wikiwoowoo.core.ids import new_uuid7
@@ -1299,11 +1300,11 @@ async def test_fetch_refuses_disambiguation_and_unlisted_articles(m5_env: dict[s
             "is_disambiguation": True,
         }
     ]
-    listed = await exec_fetch_article(
+    listed = await fetch_article(
         deps, run_id=run["id"], page_id=601, title=None, candidates=candidates
     )
     assert (listed["status"], listed["reason"]) == ("skipped", "disambiguation")
-    unlisted = await exec_fetch_article(
+    unlisted = await fetch_article(
         deps, run_id=run["id"], page_id=602, title=None, candidates=candidates
     )
     assert (unlisted["status"], unlisted["reason"]) == ("skipped", "not_in_candidates")
@@ -2228,7 +2229,7 @@ async def test_waiting_for_another_run_reading_the_article_is_shown(
 
     deps.ingestion = _BusyArticle()  # type: ignore[assignment]
     candidate = {"page_id": 501, "title": "Go", "latest_rev_id": 501, "url": "u"}
-    await exec_fetch_article(
+    await fetch_article(
         deps, run_id=row["id"], page_id=501, title=None, candidates=[candidate]
     )
     waiting = [e for e in await _events(m5_env, row["id"]) if e["event_type"] == "article.waiting"]

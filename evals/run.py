@@ -42,8 +42,8 @@ from evals.smoke_fixtures import (
     ScriptedSmokeWikimedia,
     build_smoke_fixtures,
 )
+from wikiwoowoo.agent.deps import AgentDeps
 from wikiwoowoo.agent.runner import AgentRunner, build_default_agent_runner
-from wikiwoowoo.agent.tools import AgentDeps
 from wikiwoowoo.core.config import Settings, load_settings
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.context import UserContext

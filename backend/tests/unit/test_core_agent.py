@@ -10,7 +10,7 @@ import pytest
 from wikiwoowoo.agent.ambiguity import evaluate_ambiguity
 from wikiwoowoo.agent.prompts import build_decide_messages, build_pick_articles_messages
 from wikiwoowoo.agent.schemas import AnswerDraft, ClaimDraft, GapItem, GapKind, SectionDraft
-from wikiwoowoo.agent.tools import validate_search_query
+from wikiwoowoo.agent.search_tools import validate_search_query
 from wikiwoowoo.agent.validator import (
     ValidationResult,
     append_systemic_gaps,

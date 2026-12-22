@@ -20,6 +20,10 @@ from wikiwoowoo.agent.ambiguity import (
     other_subjects,
     resolve_interpretation,
 )
+from wikiwoowoo.agent.deps import AgentDeps
+from wikiwoowoo.agent.evidence import load_evidence, load_evidence_by_label
+from wikiwoowoo.agent.fetch_tool import fetch_article
+from wikiwoowoo.agent.progress import emit_run_event, read_budget, set_run_phase
 from wikiwoowoo.agent.prompts import (
     build_analyze_messages,
     build_score_ambiguity_messages,
@@ -32,26 +36,17 @@ from wikiwoowoo.agent.schemas import (
     ClarificationReply,
     JudgeVerdict,
 )
+from wikiwoowoo.agent.search_tools import lookup_candidates, lookup_titles
 from wikiwoowoo.agent.state import FLOW_VERSION, ResearchState
-from wikiwoowoo.agent.tools import (
-    AgentDeps,
-    emit_run_event,
-    exec_fetch_article,
-    exec_lookup_titles,
-    get_run_budget_snapshot,
-    load_all_run_evidence_map,
-    load_evidence_for_write,
-    lookup_candidates,
-    persist_phase0_metadata,
-    set_run_phase,
-)
 from wikiwoowoo.agent.validator import (
     append_systemic_gaps,
     decide_terminal_status,
     validate_citations,
 )
 from wikiwoowoo.core.logging import get_logger
-from wikiwoowoo.db.repos import run_endings
+from wikiwoowoo.db.repos import run_endings, run_metadata
+from wikiwoowoo.db.repos.collection import link_run_article
+from wikiwoowoo.db.repos.tool_budget import MAX_FETCHES_PER_RUN, MAX_SEARCHES_PER_RUN
 from wikiwoowoo.llm.errors import (
     CostReserveReachedError,
     InvalidModelOutputError,
@@ -70,20 +65,8 @@ DETAILED_MAX_CLAIMS = 25
 
 
 def is_llm_node_retryable(exc: BaseException) -> bool:
-    """Retry only unexpected transient errors; never retry terminal/cost/interrupt signals."""
-    if isinstance(
-        exc,
-        (
-            CostReserveReachedError,
-            ProviderUnavailableError,
-            InvalidModelOutputError,
-            ValueError,
-            KeyError,
-            TypeError,
-        ),
-    ):
-        return False
-    return isinstance(exc, (TimeoutError, ConnectionError, OSError))
+    """Only a lost connection is worth another try: the gateway has already handled the rest."""
+    return isinstance(exc, OSError)
 
 
 LLM_RETRY_POLICY = RetryPolicy(max_attempts=2, retry_on=is_llm_node_retryable)
@@ -111,6 +94,14 @@ async def call_model[T: BaseModel](
         is_pre_write=not answering,
         cost_cap_usd=Decimal(str(deps.settings.RUN_COST_CAP_USD)),
         trace_id=state["run_id"],
+    )
+
+
+def needs_clarification(state: ResearchState) -> bool:
+    return bool(
+        state["interactive"]
+        and state.get("ambiguity_options")
+        and not state.get("clarification_answer")
     )
 
 
@@ -292,7 +283,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
         # Free title lookup before any search.
         entries: list[dict[str, Any]] = []
         if titles and (suspected or several_subjects):
-            lookup_status, found = await exec_lookup_titles(deps, run_id=run_id, titles=titles)
+            lookup_status, found = await lookup_titles(deps, run_id=run_id, titles=titles)
             entries = [e for e in found if not e.get("missing")]
             updates["candidates"] = await lookup_candidates(deps, entries)
             if several_subjects:
@@ -313,8 +304,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
             except CostReserveReachedError:
                 updates["cost_cap_hit"] = True
 
-        snap = await get_run_budget_snapshot(deps, run_id)
-        updates["lookups_used"] = snap["lookups_used"]
+        updates["lookups_used"] = (await read_budget(deps, run_id)).lookups_used
         await emit_run_event(
             deps,
             run_id,
@@ -356,23 +346,18 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
         return updates
 
     async def fetch_article_node(branch_input: dict[str, Any]) -> dict[str, Any]:
-        run_id = uuid.UUID(str(branch_input["run_id"]))
-        outcome = await exec_fetch_article(
+        run_id = uuid.UUID(branch_input["run_id"])
+        outcome = await fetch_article(
             deps,
             run_id=run_id,
-            page_id=branch_input.get("page_id"),
-            title=branch_input.get("title"),
-            candidates=list(branch_input.get("candidates") or []),
+            page_id=branch_input["page_id"],
+            title=branch_input["title"],
+            candidates=branch_input["candidates"],
         )
         return {"article_outcomes": [outcome]}
 
     async def collect(state: ResearchState) -> dict[str, Any]:
-        run_id = uuid.UUID(state["run_id"])
-        snap = await get_run_budget_snapshot(deps, run_id)
-        return {
-            "fetches_used": snap["fetches_used"],
-            "fetch_failures": snap["fetch_failures"],
-        }
+        return (await read_budget(deps, uuid.UUID(state["run_id"]))).counters()
 
     async def write(state: ResearchState) -> dict[str, Any]:
         run_id = uuid.UUID(state["run_id"])
@@ -380,7 +365,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
         limit = evidence_limit
         if mode == "fast" and state.get("revision_round"):
             limit += FAST_EXTRA_EVIDENCE
-        evidence = await load_evidence_for_write(deps, run_id=run_id, limit=limit)
+        evidence = await load_evidence(deps, run_id=run_id, limit=limit)
         retries = int(state.get("writer_retries") or 0)
         attempt = _attempt_key(state)
         prev_report = state.get("validation_report") or {}
@@ -443,14 +428,14 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
                 "validation_report": {"action": "proceed", "violations": [], "drift_warnings": []},
             }
         draft = AnswerDraft.model_validate(raw_draft)
-        ev_map = await load_all_run_evidence_map(deps, run_id=run_id)
+        evidence = await load_evidence_by_label(deps, run_id)
         retries = int(state.get("writer_retries") or 0)
         attempt = _attempt_key(state)
         enforce = True if mode == "detailed" else bool(deps.settings.FAST_VALIDATOR_ENABLED)
         has_budget = (not state.get("cost_cap_hit", False)) and state.get("remaining_steps", 20) > 6
         result = validate_citations(
             draft,
-            ev_map,
+            evidence,
             retry_count=retries,
             has_retry_budget=has_budget,
             enforce_rejection=enforce,
@@ -486,7 +471,7 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
         worker_id = (config.get("configurable") or {}).get("worker_id")
         await set_run_phase(deps, run_id, "finalizing")
 
-        ev_map = await load_all_run_evidence_map(deps, run_id=run_id)
+        evidence = await load_evidence_by_label(deps, run_id)
         raw_draft = state.get("draft")
         if raw_draft:
             draft = AnswerDraft.model_validate(raw_draft)
@@ -501,46 +486,40 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
                 topics=[],
             )
 
-        # Always resolve evidence labels to immutable citations snapshots.
-        existing_cits = list(state.get("citations") or [])
-        final_val = validate_citations(
+        checked = validate_citations(
             draft,
-            ev_map,
+            evidence,
             retry_count=1,
             has_retry_budget=False,
             enforce_rejection=False,
         )
-        draft = final_val.validated_draft
-        citations_dicts = [c.to_dict() for c in final_val.citations] if ev_map else existing_cits
-
-        cited_page_ids = {int(c["page_id"]) for c in citations_dicts}
-        all_gaps = append_systemic_gaps(
+        draft = checked.validated_draft
+        citations = [c.to_dict() for c in checked.citations]
+        draft.gaps = append_systemic_gaps(
             draft.gaps,
             article_outcomes=list(state.get("article_outcomes") or []),
-            cited_page_ids=cited_page_ids,
+            cited_page_ids={c["page_id"] for c in citations},
             cost_cap_hit=bool(state.get("cost_cap_hit", False)),
             budget_exhausted=bool(state.get("budget_exhausted_flag", False))
-            or int(state.get("searches_used") or 0) >= 3
-            or int(state.get("fetches_used") or 0) >= 3,
-            has_evidence=bool(ev_map),
+            or int(state.get("searches_used") or 0) >= MAX_SEARCHES_PER_RUN
+            or int(state.get("fetches_used") or 0) >= MAX_FETCHES_PER_RUN,
+            has_evidence=bool(evidence),
             out_of_scope=bool(state.get("out_of_scope", False)),
         )
-        draft.gaps = all_gaps
-
-        term_status, end_reason = decide_terminal_status(
-            all_gaps,
+        terminal_status, end_reason = decide_terminal_status(
+            draft.gaps,
             dropped_claims=int(state.get("dropped_claims_count") or 0),
             cost_cap_hit=bool(state.get("cost_cap_hit", False)),
             out_of_scope=bool(state.get("out_of_scope", False)),
-            has_citations=bool(citations_dicts),
+            has_citations=bool(citations),
             budget_exhausted=bool(state.get("budget_exhausted_flag", False)),
         )
 
-        verdict_dict = state.get("judge_verdict")
-        sq_coverage: dict[str, str] = {}
-        if isinstance(verdict_dict, dict):
-            for sqc in verdict_dict.get("sub_question_coverage") or []:
-                sq_coverage[str(sqc["sq_id"])] = str(sqc["status"])
+        verdict = state.get("judge_verdict")
+        coverage = {
+            item["sq_id"]: item["status"]
+            for item in (verdict or {}).get("sub_question_coverage") or []
+        }
 
         # The meaning, assumption and alternatives decided in code win over the writer's.
         answer_payload = {
@@ -554,44 +533,47 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
             "topics": draft.topics[:5],
         }
 
-        val_report = state.get("validation_report") or final_val.to_report()
+        val_report = state.get("validation_report") or checked.to_report()
 
-        async with deps.pool.connection() as conn:
-            async with conn.transaction():
-                completed = await run_endings.complete_run(
+        async with deps.pool.connection() as conn, conn.transaction():
+            completed = await run_endings.complete_run(
+                conn,
+                run_id=run_id,
+                end_reason=end_reason,
+                answer_payload=answer_payload,
+                validation_report=val_report,
+                judge_verdict=verdict,
+                claims=_claim_rows(
+                    draft, checked.label_to_no, state.get("claim_support") or {}
+                ),
+                citations=citations,
+                worker_id=str(worker_id) if worker_id else None,
+                browser_ack_seconds=deps.settings.BROWSER_ACK_SECONDS,
+            )
+            if completed:
+                await run_metadata.save_sub_questions(
                     conn,
                     run_id=run_id,
-                    end_reason=end_reason,
-                    answer_payload=answer_payload,
-                    validation_report=val_report,
-                    judge_verdict=verdict_dict if isinstance(verdict_dict, dict) else None,
-                    claims=_claim_rows(
-                        draft, final_val.label_to_no, state.get("claim_support") or {}
-                    ),
-                    citations=citations_dicts,
-                    worker_id=str(worker_id) if worker_id else None,
-                    browser_ack_seconds=deps.settings.BROWSER_ACK_SECONDS,
+                    sub_questions=state.get("sub_questions") or [],
+                    coverage=coverage,
                 )
-                if completed:
-                    await persist_phase0_metadata(
-                        conn,
-                        run_id=run_id,
-                        user_id=user_id,
-                        sub_questions=list(state.get("sub_questions") or []),
-                        sq_coverage=sq_coverage,
-                        cited_articles=_cited_articles(citations_dicts),
-                        topics=draft.topics,
+                for article in _cited_articles(citations):
+                    await link_run_article(
+                        conn, run_id=run_id, relation="cited", **article
                     )
+                await run_metadata.save_topics(
+                    conn, run_id=run_id, user_id=user_id, topics=draft.topics
+                )
 
-        # Prune intermediate checkpoints after terminal commit.
+        # The run is over: only the last checkpoint is still of use.
         if deps.checkpointer is not None and hasattr(deps.checkpointer, "aprune"):
             with suppress(Exception):
                 await deps.checkpointer.aprune([state["run_id"]], strategy="keep_latest")
 
         return {
-            "terminal_status": term_status,
+            "terminal_status": terminal_status,
             "terminal_end_reason": end_reason,
-            "citations": citations_dicts,
+            "citations": citations,
             "draft": draft.model_dump(),
         }
 

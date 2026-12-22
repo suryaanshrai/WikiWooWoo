@@ -8,6 +8,7 @@ import pytest
 
 from wikiwoowoo.agent.ambiguity import assume_meaning, evaluate_ambiguity, resolve_interpretation
 from wikiwoowoo.agent.candidates import new_candidates
+from wikiwoowoo.agent.fetch_tool import find_candidate
 from wikiwoowoo.agent.prompts import (
     UNTRUSTED_DATA_CLAUSE,
     build_analyze_messages,
@@ -34,14 +35,9 @@ from wikiwoowoo.agent.schemas import (
     PickArticlesOutput,
     SectionDraft,
 )
+from wikiwoowoo.agent.search_tools import validate_lookup_titles, validate_search_query
 from wikiwoowoo.agent.shared_nodes import is_llm_node_retryable
 from wikiwoowoo.agent.state import merge_unique_str
-from wikiwoowoo.agent.tools import (
-    is_candidate_allowed,
-    normalize_topic_label,
-    validate_lookup_titles,
-    validate_search_query,
-)
 from wikiwoowoo.agent.validator import (
     append_systemic_gaps,
     build_permalink,
@@ -49,6 +45,7 @@ from wikiwoowoo.agent.validator import (
     extract_numbers_years_and_proper_nouns,
     validate_citations,
 )
+from wikiwoowoo.db.repos.run_metadata import normalize_topic_label
 from wikiwoowoo.llm.errors import (
     CostReserveReachedError,
     InvalidModelOutputError,
@@ -450,14 +447,14 @@ def test_sec3_allowlist_and_input_validation() -> None:
         {"page_id": 42, "title": "Apple Inc."},
         {"page_id": None, "title": "Apple (fruit)"},
     ]
-    assert is_candidate_allowed(cands, page_id=42) is not None
-    assert is_candidate_allowed(cands, title="apple_inc.") is not None
-    assert is_candidate_allowed(cands, title="Apple (fruit)") is not None
+    assert find_candidate(cands, page_id=42) is not None
+    assert find_candidate(cands, title="apple_inc.") is not None
+    assert find_candidate(cands, title="Apple (fruit)") is not None
     # Unseen page_id / raw URL / unknown title rejected
-    assert is_candidate_allowed(cands, page_id=999) is None
-    assert is_candidate_allowed(cands, title="https://en.wikipedia.org/wiki/Apple_Inc.") is None
-    assert is_candidate_allowed(cands, title="//evil.example/x") is None
-    assert is_candidate_allowed(cands, title="Secret Page") is None
+    assert find_candidate(cands, page_id=999) is None
+    assert find_candidate(cands, title="https://en.wikipedia.org/wiki/Apple_Inc.") is None
+    assert find_candidate(cands, title="//evil.example/x") is None
+    assert find_candidate(cands, title="Secret Page") is None
 
     assert validate_search_query("  hello\x00world  ") == "helloworld"
     assert len(validate_search_query("a" * 500)) == 300
