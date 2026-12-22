@@ -20,7 +20,8 @@ from wikiwoowoo.core.metrics import wk_article_reuse_total
 from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.indexing.chunker import chunk_sections
 from wikiwoowoo.llm.embeddings import EmbeddingClient, EmbeddingError
-from wikiwoowoo.sources.wikimedia import WikimediaClient, WikimediaError
+from wikiwoowoo.sources.wiki_http import WikimediaError
+from wikiwoowoo.sources.wikimedia import WikimediaClient
 
 logger = get_logger(__name__)
 

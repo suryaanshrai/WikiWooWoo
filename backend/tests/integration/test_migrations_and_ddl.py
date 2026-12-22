@@ -204,10 +204,7 @@ def test_operator_commands_work_and_are_audited(
     assert "wki_" in inv.output
     assert runner.invoke(app, ["outbox", "stats", "--db-url", test_db_url]).exit_code == 0
     assert runner.invoke(app, ["spend-cap", "status", "--db-url", test_db_url]).exit_code == 0
-    assert (
-        runner.invoke(app, ["audit", "note", "checked", "--db-url", test_db_url]).exit_code
-        == 0
-    )
+    assert runner.invoke(app, ["audit", "note", "checked", "--db-url", test_db_url]).exit_code == 0
 
     audit_row = db_conn.execute(
         "SELECT count(*) AS c FROM operator_audit WHERE command = 'audit note'"

@@ -13,7 +13,7 @@ from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.db.repos import tool_budget
 from wikiwoowoo.indexing.pipeline import IngestOutcome
-from wikiwoowoo.sources.wikimedia import WikimediaError
+from wikiwoowoo.sources.wiki_http import WikimediaError
 
 logger = get_logger(__name__)
 

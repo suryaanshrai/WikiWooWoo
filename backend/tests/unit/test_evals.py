@@ -60,7 +60,7 @@ from evals.smoke_fixtures import (
 )
 
 from wikiwoowoo.agent.schemas import AnalyzeInitialOutput
-from wikiwoowoo.sources.wikimedia import WikimediaError
+from wikiwoowoo.sources.wiki_http import WikimediaError
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 pytestmark = pytest.mark.unit

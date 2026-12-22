@@ -19,7 +19,8 @@ from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.core.text import one_line
 from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.db.repos import tool_budget
-from wikiwoowoo.sources.wikimedia import SearchResult, WikimediaError
+from wikiwoowoo.sources.wiki_http import WikimediaError
+from wikiwoowoo.sources.wikimedia import SearchResult
 
 logger = get_logger(__name__)
 

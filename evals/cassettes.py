@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -14,13 +14,8 @@ from evals.common import read_json, stable_hash, write_json
 from wikiwoowoo.llm.gateway import GatewayResult
 from wikiwoowoo.llm.usage import TokenUsage
 from wikiwoowoo.sources.extractor import ExtractedArticle, ExtractedSection
-from wikiwoowoo.sources.wikimedia import (
-    FetchResult,
-    LookupEntry,
-    SearchCandidate,
-    SearchResult,
-    WikimediaError,
-)
+from wikiwoowoo.sources.wiki_http import WikimediaError
+from wikiwoowoo.sources.wikimedia import FetchResult, LookupEntry, SearchCandidate, SearchResult
 
 
 def _slug(text: str) -> str:
@@ -87,105 +82,15 @@ def _deserialize_article(data: dict[str, Any]) -> ExtractedArticle:
     )
 
 
-def _serialize_search_result(result: SearchResult) -> dict[str, Any]:
-    return {
-        "query": result.query,
-        "route": result.route,
-        "total_hits": result.total_hits,
-        "suggestion": result.suggestion,
-        "candidates": [
-            {
-                "rank": c.rank,
-                "page_id": c.page_id,
-                "title": c.title,
-                "description": c.description,
-                "overview": c.overview,
-                "is_disambiguation": c.is_disambiguation,
-                "latest_rev_id": c.latest_rev_id,
-                "length_bytes": c.length_bytes,
-                "url": c.url,
-                "source": c.source,
-            }
-            for c in result.candidates
-        ],
-    }
+def _from_recording[T](cls: type[T], data: dict[str, Any]) -> T:
+    """Older recordings also hold fields that the client no longer has."""
+    names = {field.name for field in fields(cls)}  # type: ignore[arg-type]
+    return cls(**{name: value for name, value in data.items() if name in names})
 
 
-def _deserialize_search_result(data: dict[str, Any]) -> SearchResult:
-    candidates = tuple(
-        SearchCandidate(
-            rank=int(c.get("rank", i + 1)),
-            page_id=int(c["page_id"]) if c.get("page_id") is not None else None,
-            title=str(c["title"]),
-            description=str(c.get("description", "")),
-            overview=str(c.get("overview", "")),
-            is_disambiguation=bool(c.get("is_disambiguation", False)),
-            latest_rev_id=(int(c["latest_rev_id"]) if c.get("latest_rev_id") is not None else None),
-            length_bytes=(int(c["length_bytes"]) if c.get("length_bytes") is not None else None),
-            url=str(c.get("url", "")),
-            source=(
-                "rest_fallback"
-                if c.get("source") == "rest_fallback"
-                else ("tavily_fallback" if c.get("source") == "tavily_fallback" else "action")
-            ),
-        )
-        for i, c in enumerate(data.get("candidates") or [])
-    )
-    raw_route = data.get("route", "action")
-    route: Any = (
-        "rest_fallback"
-        if raw_route == "rest_fallback"
-        else ("tavily_fallback" if raw_route == "tavily_fallback" else "action")
-    )
-    return SearchResult(
-        query=str(data["query"]),
-        route=route,
-        candidates=candidates,
-        total_hits=(
-            int(data["total_hits"]) if data.get("total_hits") is not None else len(candidates)
-        ),
-        suggestion=str(data["suggestion"]) if data.get("suggestion") is not None else None,
-    )
-
-
-def _serialize_lookup(entries: list[LookupEntry]) -> list[dict[str, Any]]:
-    return [
-        {
-            "requested_title": e.requested_title,
-            "page_id": e.page_id,
-            "title": e.title,
-            "canonical_url": e.canonical_url,
-            "latest_rev_id": e.latest_rev_id,
-            "length_bytes": e.length_bytes,
-            "description": e.description,
-            "overview": e.overview,
-            "is_disambiguation": e.is_disambiguation,
-            "missing": e.missing,
-            "redirected_from": e.redirected_from,
-        }
-        for e in entries
-    ]
-
-
-def _deserialize_lookup(items: list[dict[str, Any]]) -> list[LookupEntry]:
-    return [
-        LookupEntry(
-            requested_title=str(e["requested_title"]),
-            page_id=int(e["page_id"]) if e.get("page_id") is not None else None,
-            title=str(e["title"]) if e.get("title") is not None else None,
-            canonical_url=(str(e["canonical_url"]) if e.get("canonical_url") is not None else None),
-            latest_rev_id=(int(e["latest_rev_id"]) if e.get("latest_rev_id") is not None else None),
-            length_bytes=(int(e["length_bytes"]) if e.get("length_bytes") is not None else None),
-            description=str(e.get("description", "")),
-            overview=str(e.get("overview", "")),
-            is_disambiguation=bool(e.get("is_disambiguation", False)),
-            missing=bool(e.get("missing", False)),
-            redirected_from=(
-                str(e["redirected_from"]) if e.get("redirected_from") is not None else None
-            ),
-        )
-        for e in items
-    ]
+def _search_result_from_recording(data: dict[str, Any]) -> SearchResult:
+    candidates = tuple(_from_recording(SearchCandidate, c) for c in data["candidates"])
+    return SearchResult(query=data["query"], route=data["route"], candidates=candidates)
 
 
 class CassetteMissError(RuntimeError):
@@ -276,14 +181,12 @@ class CassetteWikimediaClient:
         key = f"search_{stable_hash(query.strip().lower())}"
         if self._store.mode == "replay":
             entry = self._store.get_or_raise("wiki", key)
-            return _deserialize_search_result(entry["result"])
+            return _search_result_from_recording(entry["result"])
         if self._inner is None:
             msg = "Cannot record wiki search without an inner Wikimedia client"
             raise RuntimeError(msg)
         res: SearchResult = await self._inner.search(query, **kwargs)
-        self._store.save(
-            "wiki", key, {"kind": "search", "query": query, "result": _serialize_search_result(res)}
-        )
+        self._store.save("wiki", key, {"kind": "search", "query": query, "result": asdict(res)})
         return res
 
     async def lookup_titles(self, titles: list[str], **kwargs: Any) -> list[LookupEntry]:
@@ -292,13 +195,15 @@ class CassetteWikimediaClient:
         key = f"lookup_{stable_hash(norm)}"
         if self._store.mode == "replay":
             entry = self._store.get_or_raise("wiki", key)
-            return _deserialize_lookup(entry["entries"])
+            return [_from_recording(LookupEntry, e) for e in entry["entries"]]
         if self._inner is None:
             msg = "Cannot record wiki lookup without an inner Wikimedia client"
             raise RuntimeError(msg)
         entries: list[LookupEntry] = await self._inner.lookup_titles(titles, **kwargs)
         self._store.save(
-            "wiki", key, {"kind": "lookup", "titles": titles, "entries": _serialize_lookup(entries)}
+            "wiki",
+            key,
+            {"kind": "lookup", "titles": titles, "entries": [asdict(entry) for entry in entries]},
         )
         return entries
 
@@ -321,7 +226,7 @@ class CassetteWikimediaClient:
                 )
             art = _deserialize_article(entry["article"])
             raw_html = entry.get("raw_html", "<html></html>").encode("utf-8")
-            return FetchResult(article=art, raw_html=raw_html, raw_bytes=len(raw_html))
+            return FetchResult(article=art, raw_html=raw_html)
 
         if self._inner is None:
             msg = "Cannot record wiki fetch without an inner Wikimedia client"
