@@ -199,7 +199,10 @@ test('research map: open it from the prompt bar, explore the graph, read an over
 
   await page.getByRole('link', { name: 'Research map' }).click()
   await page.getByRole('button', { name: 'All your chats' }).click()
-  await page.getByRole('checkbox', { name: 'Who was Alan Turing? (2)' }).check()
+  const turing = page.getByRole('checkbox', { name: 'Who was Alan Turing? (2)' })
+  // The box follows the address of the page, so its state changes a moment after the click.
+  await turing.click()
+  await expect(turing).toBeChecked()
   await axe(page)
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog', { name: 'Filter the map' })).toBeHidden()
