@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from psycopg import AsyncConnection
 
+from wikiwoowoo.core.email_templates import render_email
 from wikiwoowoo.core.ids import new_uuid7
 
 EmailKind = Literal["verify_email", "password_reset", "run_finished", "operator_alert"]
@@ -18,11 +19,12 @@ async def enqueue_email(
     kind: EmailKind,
     to_address: str,
     subject: str,
-    body_text: str,
+    template: str,
+    context: dict[str, Any],
     user_id: uuid.UUID | None = None,
-    body_html: str | None = None,
 ) -> uuid.UUID:
     """Queue an email in the caller's transaction, so it is sent only if that commits."""
+    body_text, body_html = render_email(template, **context)
     email_id = new_uuid7()
     await conn.execute(
         """

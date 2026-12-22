@@ -1,0 +1,8 @@
+{% extends "base.html.j2" %}
+{% set button_label = "Verify email address" %}
+{% block preview %}One click and you can start asking. The link works for 24 hours.{% endblock %}
+{% block headline %}{{ "Welcome to WikiWooWoo" if new_account else "Verify your email address" }}{% endblock %}
+{% block content %}
+<p style="margin: 0;">Please verify your email address to use WikiWooWoo. The link works for 24 hours.</p>
+{% endblock %}
+{% block footer %}If you did not ask for this, ignore this email. The address will not be verified.{% endblock %}

@@ -1,14 +1,31 @@
 {{ headline }}
 
-Question: {{ question_preview }}
-{% if summary_text %}
+You asked: {{ question }}
+{% if explanation %}
 
-Summary:
-{{ summary_text }}
+{{ explanation }}
+{% endif %}
+{% if summary %}
+
+In short:
+{{ summary }}
+{% endif %}
+{% if sources %}
+
+Sources on Wikipedia:
+{% for source in sources %}
+- {{ source.title }}{{ ": " ~ source.url if source.url }}
+{% endfor %}
+{% endif %}
+{% if gaps %}
+
+What is missing:
+{% for gap in gaps %}
+- {{ gap }}
+{% endfor %}
 {% endif %}
 
-View the full result:
-{{ target_url }}
+{{ "Read the full answer" if finished else "Open the chat" }}:
+{{ link }}
 
---
-WikiWooWoo live Wikipedia research agent
+You get this email because no open WikiWooWoo tab showed you the result.

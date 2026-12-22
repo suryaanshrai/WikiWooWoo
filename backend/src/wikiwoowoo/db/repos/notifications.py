@@ -3,25 +3,20 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
-from jinja2 import Environment, FileSystemLoader, select_autoescape
 from psycopg import AsyncConnection
 
+from wikiwoowoo.core.email_templates import render_email
 from wikiwoowoo.core.errors import NotFoundError
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.repos.events import plain_end_reason, sanitize_template_text
 
-_TEMPLATES_DIR = Path(__file__).resolve().parents[2] / "templates" / "emails"
-_jinja_env = Environment(
-    loader=FileSystemLoader(str(_TEMPLATES_DIR)),
-    autoescape=select_autoescape(("html.j2", "html", "xml")),
-    trim_blocks=True,
-    lstrip_blocks=True,
-)
+MAX_GAPS_IN_EMAIL = 3
+_ASK_AGAIN = "You can ask the question again in the same chat."
 
 
 def format_notification_payload(
@@ -63,6 +58,15 @@ def format_notification_payload(
     }
 
 
+def _email_source(source: dict[str, Any]) -> dict[str, str]:
+    """The title of an article, with its link only if that leads to English Wikipedia."""
+    url = str(source["url"])
+    return {
+        "title": sanitize_template_text(str(source["title"])),
+        "url": url if url.startswith("https://en.wikipedia.org/") else "",
+    }
+
+
 def render_run_finished_email(
     *,
     public_base_url: str,
@@ -72,12 +76,15 @@ def render_run_finished_email(
     run_status: str,
     end_reason: str | None,
     answer_summary: str | None,
+    sources: Sequence[dict[str, Any]] = (),
+    gaps: Sequence[dict[str, Any]] = (),
     include_answer_summary: bool = True,
 ) -> tuple[str, str, str]:
     """Return subject, text body and HTML body."""
     question_short = sanitize_template_text(question, max_len=80)
-    question_preview = sanitize_template_text(question, max_len=140)
-    target_url = f"{public_base_url.rstrip('/')}/chats/{chat_id}?run={run_id}"
+    reason = plain_end_reason(end_reason)
+    finished = run_status in ("completed", "completed_with_gaps")
+    explanation = ""
 
     if run_status == "completed":
         subject = f"[WikiWooWoo] Research finished: {question_short}"
@@ -85,34 +92,37 @@ def render_run_finished_email(
     elif run_status == "completed_with_gaps":
         subject = f"[WikiWooWoo] Research finished with gaps: {question_short}"
         headline = "Your research finished with gaps"
+        explanation = "Some parts of the answer are missing."
     elif run_status == "failed":
         subject = f"[WikiWooWoo] Research failed: {question_short}"
-        headline = f"Your research run failed ({plain_end_reason(end_reason)})"
+        headline = "Your research run failed"
+        explanation = f"Reason: {reason}. {_ASK_AGAIN}"
     elif run_status == "cancelled" and end_reason == "inactivity_timeout":
         subject = f"[WikiWooWoo] Research ended due to inactivity: {question_short}"
         headline = "Your research run ended due to inactivity"
+        explanation = f"We asked you a question about it and got no reply in time. {_ASK_AGAIN}"
     else:
         subject = f"[WikiWooWoo] Research cancelled: {question_short}"
         headline = "Your research run was cancelled"
+        explanation = f"Reason: {reason}. {_ASK_AGAIN}"
 
-    summary_text = ""
-    if (
-        include_answer_summary
-        and answer_summary
-        and run_status in ("completed", "completed_with_gaps")
-    ):
-        summary_text = sanitize_template_text(answer_summary, max_len=500)
-
-    context = {
-        "headline": headline,
-        "question_preview": question_preview,
-        "summary_text": summary_text,
-        "end_reason_plain": plain_end_reason(end_reason),
-        "run_status": run_status,
-        "target_url": target_url,
-    }
-    body_text = _jinja_env.get_template("run_finished.txt.j2").render(**context)
-    body_html = _jinja_env.get_template("run_finished.html.j2").render(**context)
+    show_answer = finished and include_answer_summary
+    body_text, body_html = render_email(
+        "run_finished",
+        headline=headline,
+        explanation=explanation,
+        finished=finished,
+        question=sanitize_template_text(question, max_len=200),
+        summary=sanitize_template_text(answer_summary or "", max_len=500) if show_answer else "",
+        sources=[_email_source(s) for s in sources] if show_answer else [],
+        gaps=[
+            sanitize_template_text(str(gap["detail"]), max_len=200)
+            for gap in gaps[:MAX_GAPS_IN_EMAIL]
+        ]
+        if show_answer
+        else [],
+        link=f"{public_base_url}/chats/{chat_id}?run={run_id}",
+    )
     return subject, body_text, body_html
 
 
@@ -124,14 +134,13 @@ def render_operator_alert_email(
 ) -> tuple[str, str, str]:
     """Return subject, text body and HTML body."""
     safe_name = sanitize_template_text(alert_name, max_len=80)
-    context = {
-        "alert_name": safe_name,
-        "summary": sanitize_template_text(summary, max_len=400),
-        "details": details or {},
-    }
+    body_text, body_html = render_email(
+        "operator_alert",
+        alert_name=safe_name,
+        summary=sanitize_template_text(summary, max_len=400),
+        details=details or {},
+    )
     subject = f"[WikiWooWoo ALERT] {safe_name}"
-    body_text = _jinja_env.get_template("operator_alert.txt.j2").render(**context)
-    body_html = _jinja_env.get_template("operator_alert.html.j2").render(**context)
     return subject, body_text, body_html
 
 
@@ -294,7 +303,7 @@ async def escalate_due_browser_notifications(
         """
         SELECT n.id, n.run_id, n.user_id, u.email, u.status AS user_status,
                u.email_verified_at, r.chat_id, r.question, r.status AS run_status,
-               r.end_reason, a.summary AS answer_summary
+               r.end_reason, a.summary AS answer_summary, a.gaps
         FROM notifications n
         JOIN users u ON u.id = n.user_id
         JOIN runs r ON r.id = n.run_id
@@ -320,6 +329,15 @@ async def escalate_due_browser_notifications(
             )
             continue
 
+        sources_cur = await conn.execute(
+            """
+            SELECT title, url FROM citations
+            WHERE run_id = %s
+            GROUP BY title, url
+            ORDER BY min(citation_no)
+            """,
+            (row["run_id"],),
+        )
         subject, body_text, body_html = render_run_finished_email(
             public_base_url=public_base_url,
             chat_id=row["chat_id"],
@@ -328,6 +346,8 @@ async def escalate_due_browser_notifications(
             run_status=str(row["run_status"]),
             end_reason=row["end_reason"],
             answer_summary=row["answer_summary"],
+            sources=await sources_cur.fetchall(),
+            gaps=row["gaps"] or [],
             include_answer_summary=include_answer_summary,
         )
         email_id = new_uuid7()

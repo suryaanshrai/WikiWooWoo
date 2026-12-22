@@ -4,5 +4,7 @@ ALERT: {{ alert_name }}
 {% if details %}
 
 Details:
-{% for key, value in details.items() %}- {{ key }}: {{ value }}
-{% endfor %}{% endif %}
+{% for key, value in details.items() %}
+- {{ key }}: {{ value }}
+{% endfor %}
+{% endif %}
