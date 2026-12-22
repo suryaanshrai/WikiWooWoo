@@ -345,7 +345,7 @@ async def _admit_after_clarification(
     )
     async with env["app_pool"].connection() as conn:
         await run_clarifications.reply_clarification(
-            conn, env["ctx"], paused["run_id"], option_id="m2"
+            conn, env["ctx"], paused["run_id"], option_id="option_2"
         )
         row = await run_queue.admit_next_run(conn, worker_id="w-test")
         await conn.commit()
@@ -512,3 +512,15 @@ async def test_waiting_for_another_run_reading_the_article_is_shown(
     assert [(e["visibility"], e["headline"]) for e in waiting] == [
         ("detail", "Another research run is reading 'Go'")
     ]
+
+
+async def test_out_of_scope_explanation_reaches_the_reader(agent_env: dict[str, Any]) -> None:
+    summary = "Wikipedia has no live Tesla prices. Try Yahoo Finance."
+    script = ScriptedModel(
+        analyze=make_analysis(out_of_scope=True, out_of_scope_reason="live price"),
+        write=make_answer(summary=summary),
+    )
+    detail = await run_question(
+        agent_env, go_wiki(), script, question="Tesla price now?", mode="fast"
+    )
+    assert detail["answer"]["summary"] == summary

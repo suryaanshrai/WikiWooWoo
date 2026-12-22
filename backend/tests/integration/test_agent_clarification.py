@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -196,7 +197,7 @@ async def test_clarification_pauses_the_run_and_survives_a_lost_checkpoint(
         d1 = await runs_repo.get_run_detail(conn, agent_env["ctx"], r1["id"])
         assert d1["status"] == "awaiting_clarification"
         await run_clarifications.reply_clarification(
-            conn, agent_env["ctx"], r1["id"], option_id="planet"
+            conn, agent_env["ctx"], r1["id"], option_id="option_1"
         )
         r1_resumed = await run_queue.admit_next_run(conn, worker_id="w-test")
         await conn.commit()
@@ -219,7 +220,7 @@ async def test_clarification_pauses_the_run_and_survives_a_lost_checkpoint(
         # A deploy that cannot read the old checkpoint looks like a lost one.
         await run_endings.delete_checkpoint_thread(conn, r2["id"])
         await run_clarifications.reply_clarification(
-            conn, agent_env["ctx"], r2["id"], option_id="planet"
+            conn, agent_env["ctx"], r2["id"], option_id="option_1"
         )
         r2_resumed = await run_queue.admit_next_run(conn, worker_id="w-test")
         await conn.commit()
@@ -489,7 +490,7 @@ async def test_clarified_meaning_decides_what_is_searched_read_and_retrieved(
     )
     async with agent_env["app_pool"].connection() as conn:
         await run_clarifications.reply_clarification(
-            conn, agent_env["ctx"], paused["run_id"], option_id="m2"
+            conn, agent_env["ctx"], paused["run_id"], option_id="option_2"
         )
         row = await run_queue.admit_next_run(conn, worker_id="w-test")
         await conn.commit()
@@ -525,7 +526,7 @@ async def test_answered_clarification_survives_a_crash_before_the_resume(
     )
     async with agent_env["app_pool"].connection() as conn:
         await run_clarifications.reply_clarification(
-            conn, agent_env["ctx"], paused["run_id"], option_id="m2"
+            conn, agent_env["ctx"], paused["run_id"], option_id="option_2"
         )
         # The first worker takes the run and dies before it touches the checkpoint.
         await run_queue.admit_next_run(conn, worker_id="w-dead")
@@ -578,7 +579,7 @@ async def test_second_compared_subject_is_not_a_meaning_of_the_ambiguous_one(
         assert labels == ["Apple Inc.", "Apple (fruit)"]
         async with agent_env["app_pool"].connection() as conn:
             await run_clarifications.reply_clarification(
-                conn, agent_env["ctx"], detail["run_id"], option_id="m1"
+                conn, agent_env["ctx"], detail["run_id"], option_id="option_1"
             )
             row = await run_queue.admit_next_run(conn, worker_id="w-test")
             await conn.commit()
@@ -596,3 +597,50 @@ async def test_second_compared_subject_is_not_a_meaning_of_the_ambiguous_one(
         if e["event_type"] == "retrieval.completed"
     ]
     assert queries[1:] == ["Apple Inc.", "Microsoft"]
+
+
+@pytest.mark.parametrize("bare_term_is_named", [False, True])
+async def test_comparison_reads_the_named_articles_and_not_the_bare_term(
+    agent_env: dict[str, Any], bare_term_is_named: bool
+) -> None:
+    microsoft = make_page(3, "Microsoft", "Microsoft is a technology company founded in 1975.")
+    google = make_page(4, "Google", "Google is a technology company founded in 1998.")
+    # The lookup drops the second spelling of a repeated title.
+    bare_term = "apple" if bare_term_is_named else "Apple"
+    fruit_entry = replace(FRUIT[1], requested_title=bare_term)
+    wiki = FakeWikimedia(
+        search_candidates=[COMPANY[0]],
+        lookup_entries=[COMPANY[1], fruit_entry, microsoft[1], google[1]],
+        articles={1: COMPANY[2], 2: FRUIT[2], 3: microsoft[2], 4: google[2]},
+    )
+    apple = "Apple" if bare_term_is_named else "Apple Inc."
+    script = ScriptedModel(
+        analyze=make_analysis(
+            question_type="comparison",
+            ambiguity_suspected=True,
+            subject_term=bare_term,
+            candidate_titles=[apple, "Microsoft", "Google"],
+        ),
+        score=make_meanings((apple, 2 if bare_term_is_named else 1, 1.0), resolved=True),
+        write=make_answer(("Google is a technology company founded in 1998.", "E1")),
+    )
+    await run_question(
+        agent_env, wiki, script, question="Compare Apple, Microsoft and Google", mode="fast"
+    )
+    assert sorted(wiki.fetch_calls) == ([2, 3, 4] if bare_term_is_named else [1, 3, 4])
+
+
+async def test_nothing_is_assumed_when_the_model_scores_no_meaning(
+    agent_env: dict[str, Any],
+) -> None:
+    script = ScriptedModel(
+        analyze=make_analysis(
+            ambiguity_suspected=True, subject_term="Apple", candidate_titles=["Apple Inc."]
+        ),
+        score=make_meanings(("Apple Inc.", 1, 0.0), ("Apple (fruit)", 2, 0.0)),
+        write=make_answer(("Apple Inc. was founded in 1976.", "E1")),
+    )
+    detail = await run_question(
+        agent_env, apple_wiki(), script, question="Tell me about Apple", mode="fast"
+    )
+    assert detail["answer"]["assumptions"] == []

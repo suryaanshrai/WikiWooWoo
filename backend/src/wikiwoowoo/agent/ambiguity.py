@@ -25,6 +25,11 @@ def resolve_interpretation(reply: Mapping[str, Any], options: Sequence[Mapping[s
     return ""
 
 
+def _page_label(entry: Mapping[str, Any]) -> str:
+    title, description = str(entry["title"]), entry.get("description")
+    return f"{title} ({description})" if description else title
+
+
 def evaluate_ambiguity(
     context_resolves_it: bool,
     interpretations: Sequence[Mapping[str, Any]],
@@ -41,7 +46,7 @@ def evaluate_ambiguity(
     pages = {int(e["page_id"]): e for e in lookup_entries if e.get("page_id")}
     unscored = [
         {
-            "label": f"{e['title']} ({e['description']})" if e.get("description") else e["title"],
+            "label": _page_label(e),
             "description": str(e.get("description") or ""),
             "page_id": pid,
             "likelihood": 0.0,
@@ -54,35 +59,47 @@ def evaluate_ambiguity(
         page_id = int(item.get("page_id") or 0)
         if not label or pages.get(page_id, {}).get("is_disambiguation"):
             continue
-        if pages and page_id not in pages:
+        if page_id not in pages:
             page_id = 0
-        likelihood = float(item.get("likelihood") or 0.0)
+        likelihood = max(0.0, float(item.get("likelihood") or 0.0))
         same = next(
             (
                 o
                 for o in distinct
-                if o["label"].lower() == label.lower() or (page_id and o["page_id"] == page_id)
+                if (page_id and o["page_id"] == page_id)
+                # Two articles can share a label and still be two meanings.
+                or (o["label"].lower() == label.lower() and not (page_id and o["page_id"]))
             ),
             None,
         )
         if same is not None:
             same["likelihood"] += likelihood
             continue
-        option_id = str(item.get("option_id") or "")
-        if not option_id or any(o["option_id"] == option_id for o in distinct):
-            option_id = f"option_{len(distinct) + 1}"
         distinct.append(
             {
-                "option_id": option_id,
                 "label": label,
                 "description": str(item.get("description") or ""),
                 "page_id": page_id,
                 "likelihood": likelihood,
             }
         )
+    if len({o["label"].lower() for o in distinct}) < len(distinct):
+        # The user picks by label, and only page titles are sure to differ.
+        for o in distinct:
+            if o["page_id"]:
+                o["label"] = _page_label(pages[o["page_id"]])
+    total = sum(o["likelihood"] for o in distinct)
+    if total > 1:
+        # The model sometimes scores in percent; a lower sum just means it is unsure.
+        for o in distinct:
+            o["likelihood"] /= total
     distinct.sort(key=lambda o: o["likelihood"], reverse=True)
     strong = [o for o in distinct if o["likelihood"] >= AMBIGUITY_LIKELIHOOD_THRESHOLD]
-    return (not context_resolves_it) and len(strong) >= 2, distinct[:MAX_AMBIGUITY_OPTIONS]
+    # Numbered here because the model may repeat an id.
+    options = [
+        {"option_id": f"option_{n}", **o} for n, o in enumerate(distinct[:MAX_AMBIGUITY_OPTIONS], 1)
+    ]
+    return (not context_resolves_it) and len(strong) >= 2, options
 
 
 def assume_meaning(options: Sequence[Mapping[str, Any]]) -> dict[str, Any]:

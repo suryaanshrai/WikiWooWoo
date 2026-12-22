@@ -233,7 +233,7 @@ def test_a_question_is_ambiguous_only_with_two_likely_meanings() -> None:
     assert both["interpretation"] == "Mercury (planet) / Mercury (element)"
     assert "top two" in both["assumptions"][0].lower()
 
-    assert resolve_interpretation({"option_id": "b"}, ranked) == "Mercury (element)"
+    assert resolve_interpretation({"option_id": "option_2"}, ranked) == "Mercury (element)"
     assert resolve_interpretation({"free_text": "Freddie Mercury"}, ranked) == "Freddie Mercury"
     assert resolve_interpretation({}, ranked) == "Mercury (planet)"
 
@@ -284,6 +284,79 @@ def test_option_ids_are_unique_and_invented_page_ids_are_dropped() -> None:
     assert ambiguous
     assert [o["page_id"] for o in options] == [1, 0]
     assert len({o["option_id"] for o in options}) == 2
+
+
+def test_model_option_ids_cannot_make_two_options_share_an_id() -> None:
+    _, options = evaluate_ambiguity(
+        False,
+        [
+            _option("Planet", 1, 0.4) | {"option_id": "option_1"},
+            _option("The planet", 1, 0.1) | {"option_id": "option_2"},
+            _option("Mercury (element)", 2, 0.3) | {"option_id": "option_3"},
+        ],
+        [
+            {"page_id": 1, "title": "Mercury (planet)"},
+            {"page_id": 2, "title": "Mercury (element)"},
+            {"page_id": 3, "title": "Mercury (mythology)"},
+        ],
+    )
+    assert [o["option_id"] for o in options] == ["option_1", "option_2", "option_3"]
+    assert resolve_interpretation({"option_id": "option_3"}, options) == "Mercury (mythology)"
+
+
+def test_two_articles_with_the_same_label_stay_two_distinguishable_options() -> None:
+    ambiguous, options = evaluate_ambiguity(
+        False,
+        [_option("Mercury", 1, 0.5), _option("Mercury", 2, 0.5)],
+        [
+            {"page_id": 1, "title": "Mercury (planet)"},
+            {"page_id": 2, "title": "Mercury (element)", "description": "Metal"},
+        ],
+    )
+    assert ambiguous
+    assert [(o["label"], o["page_id"]) for o in options] == [
+        ("Mercury (planet)", 1),
+        ("Mercury (element) (Metal)", 2),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("scores", "ambiguous", "expected"),
+    [
+        ((95, 5), False, [0.95, 0.05]),
+        ((60, 40), True, [0.6, 0.4]),
+        ((0.5, 0.15), False, [0.5, 0.15]),  # a sum below 1 is kept
+        ((0.5, -3), False, [0.5, 0.0]),
+    ],
+)
+def test_likelihoods_are_brought_into_range(
+    scores: tuple[float, float], ambiguous: bool, expected: list[float]
+) -> None:
+    is_ambiguous, options = evaluate_ambiguity(
+        False,
+        [_option("Company", 1, scores[0]), _option("Fruit", 2, scores[1])],
+        [_COMPANY, _FRUIT],
+    )
+    assert is_ambiguous is ambiguous
+    assert [o["likelihood"] for o in options] == pytest.approx(expected)
+
+
+def test_writer_is_not_asked_for_a_line_it_cannot_cite() -> None:
+    messages = build_write_messages(
+        question="Q",
+        interpretation=None,
+        assumptions=[],
+        other_interpretations=[],
+        sub_questions=[],
+        evidence=[],
+        article_outcomes=[],
+        non_interactive_dual=True,
+        out_of_scope_reason=None,
+        cost_cap_hit=False,
+        budget_exhausted=False,
+        max_claims=5,
+    )
+    assert "resubmission" not in str(messages[0].content)
 
 
 def test_wikipedia_metadata_cannot_close_a_protected_block() -> None:

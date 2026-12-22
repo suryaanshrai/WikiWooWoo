@@ -321,8 +321,7 @@ def build_write_messages(
         "The summary may only repeat facts from cited claims. "
         "Provide a concise 2-sentence summary, 1 to 5 normalized topics, and "
         "flag at most 5 is_key claims. If non_interactive_dual=true, cover both top "
-        "meanings briefly with citations and invite resubmission for a deeper dive.\n\n"
-        + UNTRUSTED_DATA_CLAUSE
+        "meanings briefly with citations.\n\n" + UNTRUSTED_DATA_CLAUSE
     )
     passages = "\n\n".join(
         format_passage_block(
