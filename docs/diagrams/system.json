@@ -82,7 +82,7 @@
         350
       ],
       "size": [
-        540,
+        650,
         80
       ],
       "sources": [
@@ -103,7 +103,7 @@
       "label": "Worker",
       "sublabel": "runs the research, sends emails",
       "pos": [
-        600,
+        710,
         120
       ],
       "size": [
@@ -128,7 +128,7 @@
       "label": "Wikipedia",
       "sublabel": "search and article HTML",
       "pos": [
-        930,
+        1040,
         18
       ],
       "size": [
@@ -150,7 +150,7 @@
       "label": "Model providers",
       "sublabel": "text and embeddings",
       "pos": [
-        930,
+        1040,
         102
       ],
       "size": [
@@ -172,7 +172,7 @@
       "label": "SMTP server",
       "sublabel": "result and account emails",
       "pos": [
-        930,
+        1040,
         186
       ],
       "size": [
@@ -191,7 +191,7 @@
       "label": "Langfuse",
       "sublabel": "optional: traces of runs",
       "pos": [
-        930,
+        1040,
         270
       ],
       "size": [
@@ -228,6 +228,20 @@
       "variant": "emphasis"
     },
     {
+      "id": "api-worker",
+      "from": "api",
+      "to": "worker",
+      "label": "NOTIFY: new question",
+      "variant": "dashed"
+    },
+    {
+      "id": "worker-api",
+      "from": "worker",
+      "to": "api",
+      "label": "NOTIFY: new event",
+      "variant": "dashed"
+    },
+    {
       "id": "worker-wikipedia",
       "from": "worker",
       "to": "wikipedia"
@@ -255,16 +269,17 @@
       "dot": "emerald",
       "title": "Two programs do the work",
       "items": [
-        "The API answers the browser. The worker does the research. They never call each other.",
+        "The API answers the browser. The worker does the research.",
         "The API never calls a model or Wikipedia, so a slow provider cannot block it."
       ]
     },
     {
       "dot": "violet",
-      "title": "The database only stores",
+      "title": "How they reach each other",
       "items": [
-        "The API saves a question as a row. The worker takes it, and saves each step as a row that the API reads.",
-        "A NOTIFY message tells the other program to look right away. The data itself is always read from the tables."
+        "The API saves a question as a row and sends NOTIFY, a signal of Postgres. The worker listens for it, wakes up and takes the row.",
+        "In the same way the worker saves each step and wakes the API, which sends it to the browser.",
+        "The signal only says \"look now\". If it gets lost, the worker still looks every 2 seconds and an open stream every 5."
       ]
     },
     {

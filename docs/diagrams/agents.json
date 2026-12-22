@@ -138,7 +138,7 @@
       "lane": "both",
       "col": 0,
       "type": "frontend",
-      "label": "Analyze",
+      "label": "Start: analyze",
       "sublabel": "what is asked?",
       "sources": [
         {

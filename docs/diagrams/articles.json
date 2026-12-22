@@ -79,7 +79,7 @@
       "lane": "once",
       "col": 0,
       "type": "external",
-      "label": "Search",
+      "label": "Start: search",
       "sublabel": "finds articles",
       "sources": [
         {
