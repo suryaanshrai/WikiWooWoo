@@ -142,8 +142,9 @@ def configure_logging(
     for handler in handlers:
         handler.setFormatter(formatter)
     logging.basicConfig(handlers=handlers, level=numeric_level, force=True)
-    # Its line per request repeats our own lines about Wikipedia and the models.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    # Their line per request repeats our own lines about Wikipedia and the models.
+    for name in ("httpx", "httpx2"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
     structlog.configure(
         processors=[*processors, structlog.stdlib.ProcessorFormatter.wrap_for_formatter],

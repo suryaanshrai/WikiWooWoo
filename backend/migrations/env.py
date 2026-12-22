@@ -10,7 +10,8 @@ from sqlalchemy import engine_from_config, pool
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Otherwise it switches off the loggers of the libraries that are already loaded.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = None
 
