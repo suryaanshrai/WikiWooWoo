@@ -238,7 +238,6 @@ async def _hello_frame(ctx: UserContext, state: AppState) -> str:
             conn,
             ctx.user_id,
             per_user_max_active_runs=state.settings.PER_USER_MAX_ACTIVE_RUNS,
-            spend_capped=flags.spend_capped,
         )
         pending_notifications = await notif_repo.list_pending_notifications(conn, ctx.user_id)
     return format_sse_frame(

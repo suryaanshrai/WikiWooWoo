@@ -24,7 +24,6 @@ async def get_research_map(
     ctx.require_scope("runs:read")
     async with state.pools.app_pool.connection() as conn:
         result = await research_map.get_research_map(conn, ctx, chat_id)
-        await conn.commit()
     return ResearchMapResponse(**result)
 
 
@@ -34,7 +33,6 @@ async def get_overview(
 ) -> MapOverviewResponse:
     async with state.pools.app_pool.connection() as conn:
         overview = await map_overviews.get_overview(conn, ctx, chat_id)
-        await conn.commit()
     return MapOverviewResponse(**overview)
 
 
@@ -60,5 +58,4 @@ async def request_overview(
             )
             await map_overviews.request_overview(conn, ctx, chat_id)
             overview = await map_overviews.get_overview(conn, ctx, chat_id)
-        await conn.commit()
     return MapOverviewResponse(**overview)

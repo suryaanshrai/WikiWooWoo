@@ -35,8 +35,7 @@ from wikiwoowoo.db.repos.tool_budget import (
     reserve_lookup,
     reserve_search,
     settle_fetch,
-    settle_lookup,
-    settle_search,
+    settle_unit,
 )
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.llm.errors import CostReserveReachedError, TransientProviderError
@@ -107,18 +106,28 @@ async def test_run_budget_is_three_searches_fetches_and_lookups(test_db_url: str
             # A repeated search returns the stored result; a failed one still counts.
             r1 = await reserve_search(conn, run_id=run_id, unit_key="s1")
             assert r1.allowed and not r1.is_replay and r1.state == "reserved"
-            await settle_search(
-                conn, run_id=run_id, unit_key="s1", succeeded=False, reason="wiki_5xx"
+            await settle_unit(
+                conn,
+                kind="search",
+                run_id=run_id,
+                unit_key="s1",
+                succeeded=False,
+                reason="wiki_5xx",
             )
             r1_replay = await reserve_search(conn, run_id=run_id, unit_key="s1")
             assert r1_replay.allowed and r1_replay.is_replay and r1_replay.state == "failed"
 
             r2 = await reserve_search(conn, run_id=run_id, unit_key="s2")
-            await settle_search(
-                conn, run_id=run_id, unit_key="s2", succeeded=True, result={"hits": [1]}
+            await settle_unit(
+                conn,
+                kind="search",
+                run_id=run_id,
+                unit_key="s2",
+                succeeded=True,
+                result={"hits": [1]},
             )
             r3 = await reserve_search(conn, run_id=run_id, unit_key="s3")
-            await settle_search(conn, run_id=run_id, unit_key="s3", succeeded=True)
+            await settle_unit(conn, kind="search", run_id=run_id, unit_key="s3", succeeded=True)
             assert r2.allowed and r3.allowed
 
             r4 = await reserve_search(conn, run_id=run_id, unit_key="s4")
@@ -129,8 +138,9 @@ async def test_run_budget_is_three_searches_fetches_and_lookups(test_db_url: str
             l1_same = await reserve_lookup(conn, run_id=run_id, titles=["A", "B"])
             assert l1.allowed and not l1.is_replay
             assert l1_same.is_replay and l1_same.unit_key == l1.unit_key
-            await settle_lookup(
+            await settle_unit(
                 conn,
+                kind="lookup",
                 run_id=run_id,
                 unit_key=l1.unit_key,
                 succeeded=True,
@@ -138,11 +148,18 @@ async def test_run_budget_is_three_searches_fetches_and_lookups(test_db_url: str
             )
 
             l2 = await reserve_lookup(conn, run_id=run_id, titles=["C"])
-            await settle_lookup(
-                conn, run_id=run_id, unit_key=l2.unit_key, succeeded=False, reason="timeout"
+            await settle_unit(
+                conn,
+                kind="lookup",
+                run_id=run_id,
+                unit_key=l2.unit_key,
+                succeeded=False,
+                reason="timeout",
             )
             l3 = await reserve_lookup(conn, run_id=run_id, titles=["D"])
-            await settle_lookup(conn, run_id=run_id, unit_key=l3.unit_key, succeeded=True)
+            await settle_unit(
+                conn, kind="lookup", run_id=run_id, unit_key=l3.unit_key, succeeded=True
+            )
             l4 = await reserve_lookup(conn, run_id=run_id, titles=["E"])
             assert not l4.allowed and l4.reason == "lookup_budget_exhausted"
 

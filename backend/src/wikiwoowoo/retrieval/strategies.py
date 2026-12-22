@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from pgvector import HalfVector
 from psycopg import AsyncConnection
+from psycopg.rows import class_row
 
 from wikiwoowoo.core.metrics import wk_retrieval_duration_seconds
 from wikiwoowoo.llm.embeddings import EmbeddingClient
@@ -26,6 +27,17 @@ _ANY_WORD_TSQUERY = """
 """
 
 
+_PASSAGE_COLUMNS = """
+    c.id AS chunk_id, c.page_id, c.rev_id, c.section_id, c.ordinal, c.text,
+    a.title, a.canonical_url, s.path AS section_path, s.anchor, s.anchor_verified
+"""
+_PASSAGE_TABLES = """
+    chunks c
+    JOIN articles a ON a.page_id = c.page_id
+    JOIN sections s ON s.id = c.section_id
+"""
+
+
 @dataclass(frozen=True, slots=True)
 class RetrievedChunk:
     chunk_id: int
@@ -33,12 +45,10 @@ class RetrievedChunk:
     rev_id: int
     section_id: int
     ordinal: int
-    context_prefix: str
     text: str
-    token_count: int
     title: str
     canonical_url: str
-    section_path: tuple[str, ...]
+    section_path: list[str]
     anchor: str | None
     anchor_verified: bool
     score: float
@@ -56,28 +66,14 @@ class Retriever(Protocol):
     ) -> list[RetrievedChunk]: ...
 
 
-def _row_to_chunk(row: dict[str, Any], *, score: float) -> RetrievedChunk:
-    return RetrievedChunk(
-        chunk_id=int(row["chunk_id"]),
-        page_id=int(row["page_id"]),
-        rev_id=int(row["rev_id"]),
-        section_id=int(row["section_id"]),
-        ordinal=int(row["ordinal"]),
-        context_prefix=str(row["context_prefix"]),
-        text=str(row["text"]),
-        token_count=int(row["token_count"]),
-        title=str(row["title"]),
-        canonical_url=str(row["canonical_url"]),
-        section_path=tuple(str(p) for p in (row.get("section_path") or ())),
-        anchor=row.get("anchor"),
-        anchor_verified=bool(row.get("anchor_verified", False)),
-        score=float(score),
-    )
-
-
-async def _prepare_vector_tx(conn: AsyncConnection[Any]) -> None:
-    await conn.execute(f"SET LOCAL hnsw.ef_search = {HNSW_EF_SEARCH}")
-    await conn.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
+async def _fetch_chunks(
+    conn: AsyncConnection[Any], sql: str, params: Sequence[Any]
+) -> list[RetrievedChunk]:
+    async with conn.transaction(), conn.cursor(row_factory=class_row(RetrievedChunk)) as cur:
+        await cur.execute(f"SET LOCAL hnsw.ef_search = {HNSW_EF_SEARCH}")
+        await cur.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
+        await cur.execute(sql, params)
+        return await cur.fetchall()
 
 
 class VectorRetriever:
@@ -95,29 +91,19 @@ class VectorRetriever:
     ) -> list[RetrievedChunk]:
         if k <= 0 or not query.strip():
             return []
-        start = time.monotonic()
-        qvec = HalfVector(query_vector or await self._embeddings.embed_query(query))
-        async with conn.transaction():
-            await _prepare_vector_tx(conn)
-            cur = await conn.execute(
-                """
-                SELECT c.id AS chunk_id, c.page_id, c.rev_id, c.section_id, c.ordinal,
-                       c.context_prefix, c.text, c.token_count,
-                       a.title, a.canonical_url, s.path AS section_path,
-                       s.anchor, s.anchor_verified,
-                       (1.0 - (c.embedding <=> %s)) AS score
-                FROM chunks c
-                JOIN articles a ON a.page_id = c.page_id
-                JOIN sections s ON s.id = c.section_id
+        with wk_retrieval_duration_seconds.labels(strategy="R1").time():
+            qvec = HalfVector(query_vector or await self._embeddings.embed_query(query))
+            return await _fetch_chunks(
+                conn,
+                f"""
+                SELECT {_PASSAGE_COLUMNS}, 1.0 - (c.embedding <=> %s) AS score
+                FROM {_PASSAGE_TABLES}
                 WHERE c.expires_at > now()
                 ORDER BY c.embedding <=> %s
                 LIMIT %s
-                """,
+                """,  # noqa: S608
                 (qvec, qvec, k),
             )
-            rows = await cur.fetchall()
-        wk_retrieval_duration_seconds.labels(strategy="R1").observe(time.monotonic() - start)
-        return [_row_to_chunk(r, score=float(r["score"])) for r in rows]
 
 
 class FtsRetriever:
@@ -132,19 +118,12 @@ class FtsRetriever:
     ) -> list[RetrievedChunk]:
         if k <= 0 or not query.strip():
             return []
-        start = time.monotonic()
-        async with conn.transaction():
-            cur = await conn.execute(
+        with wk_retrieval_duration_seconds.labels(strategy="R2").time():
+            return await _fetch_chunks(
+                conn,
                 f"""
-                SELECT c.id AS chunk_id, c.page_id, c.rev_id, c.section_id, c.ordinal,
-                       c.context_prefix, c.text, c.token_count,
-                       a.title, a.canonical_url, s.path AS section_path,
-                       s.anchor, s.anchor_verified,
-                       ts_rank(c.tsv, q) AS score
-                FROM chunks c
-                JOIN articles a ON a.page_id = c.page_id
-                JOIN sections s ON s.id = c.section_id,
-                     {_ANY_WORD_TSQUERY} query
+                SELECT {_PASSAGE_COLUMNS}, ts_rank(c.tsv, q) AS score
+                FROM {_PASSAGE_TABLES}, {_ANY_WORD_TSQUERY} query
                 WHERE c.tsv @@ q
                   AND c.expires_at > now()
                 ORDER BY score DESC, c.id
@@ -152,9 +131,6 @@ class FtsRetriever:
                 """,  # noqa: S608
                 (query, k),
             )
-            rows = await cur.fetchall()
-        wk_retrieval_duration_seconds.labels(strategy="R2").observe(time.monotonic() - start)
-        return [_row_to_chunk(r, score=float(r["score"])) for r in rows]
 
 
 class HybridRrfRetriever:
@@ -172,11 +148,10 @@ class HybridRrfRetriever:
     ) -> list[RetrievedChunk]:
         if k <= 0 or not query.strip():
             return []
-        start = time.monotonic()
-        qvec = HalfVector(query_vector or await self._embeddings.embed_query(query))
-        async with conn.transaction():
-            await _prepare_vector_tx(conn)
-            cur = await conn.execute(
+        with wk_retrieval_duration_seconds.labels(strategy="R3").time():
+            qvec = HalfVector(query_vector or await self._embeddings.embed_query(query))
+            return await _fetch_chunks(
+                conn,
                 f"""
                 WITH vec AS (
                     SELECT id, row_number() OVER (ORDER BY dist, id) AS r
@@ -210,22 +185,13 @@ class HybridRrfRetriever:
                     ORDER BY rrf_score DESC, id ASC
                     LIMIT %s
                 )
-                SELECT c.id AS chunk_id, c.page_id, c.rev_id, c.section_id, c.ordinal,
-                       c.context_prefix, c.text, c.token_count,
-                       a.title, a.canonical_url, s.path AS section_path,
-                       s.anchor, s.anchor_verified,
-                       f.rrf_score AS score
-                FROM fused f
-                JOIN chunks c   ON c.id = f.id
-                JOIN articles a ON a.page_id = c.page_id
-                JOIN sections s ON s.id = c.section_id
+                SELECT {_PASSAGE_COLUMNS}, f.rrf_score AS score
+                FROM {_PASSAGE_TABLES}
+                JOIN fused f ON f.id = c.id
                 ORDER BY f.rrf_score DESC, c.id ASC
                 """,  # noqa: S608
                 (qvec, CANDIDATE_LIMIT, query, CANDIDATE_LIMIT, RRF_K, k),
             )
-            rows = await cur.fetchall()
-        wk_retrieval_duration_seconds.labels(strategy="R3").observe(time.monotonic() - start)
-        return [_row_to_chunk(r, score=float(r["score"])) for r in rows]
 
 
 class HybridNeighborRetriever:
@@ -241,43 +207,34 @@ class HybridNeighborRetriever:
         k: int,
         query_vector: list[float] | None = None,
     ) -> list[RetrievedChunk]:
-        start = time.monotonic()
-        hits = await self._base.retrieve(conn, query, k, query_vector)
-        if not hits:
-            return []
-
-        seen_ids = {h.chunk_id for h in hits}
-        expanded: list[RetrievedChunk] = list(hits)
-
-        async with conn.transaction():
+        with wk_retrieval_duration_seconds.labels(strategy="R4").time():
+            hits = await self._base.retrieve(conn, query, k, query_vector)
+            found = {hit.chunk_id: hit for hit in hits}
             for hit in hits[:R4_EXPAND_TOP_HITS]:
-                cur = await conn.execute(
-                    """
-                    SELECT c.id AS chunk_id, c.page_id, c.rev_id, c.section_id, c.ordinal,
-                           c.context_prefix, c.text, c.token_count,
-                           a.title, a.canonical_url, s.path AS section_path,
-                           s.anchor, s.anchor_verified
-                    FROM chunks c
-                    JOIN articles a ON a.page_id = c.page_id
-                    JOIN sections s ON s.id = c.section_id
+                neighbors = await _fetch_chunks(
+                    conn,
+                    f"""
+                    SELECT {_PASSAGE_COLUMNS}, %s::float8 AS score
+                    FROM {_PASSAGE_TABLES}
                     WHERE c.page_id = %s
                       AND c.rev_id = %s
                       AND c.section_id = %s
                       AND c.ordinal IN (%s, %s)
                       AND c.expires_at > now()
                     ORDER BY c.ordinal
-                    """,
-                    (hit.page_id, hit.rev_id, hit.section_id, hit.ordinal - 1, hit.ordinal + 1),
+                    """,  # noqa: S608
+                    (
+                        hit.score * 0.99,
+                        hit.page_id,
+                        hit.rev_id,
+                        hit.section_id,
+                        hit.ordinal - 1,
+                        hit.ordinal + 1,
+                    ),
                 )
-                for row in await cur.fetchall():
-                    cid = int(row["chunk_id"])
-                    if cid in seen_ids:
-                        continue
-                    seen_ids.add(cid)
-                    expanded.append(_row_to_chunk(row, score=hit.score * 0.99))
-
-        wk_retrieval_duration_seconds.labels(strategy="R4").observe(time.monotonic() - start)
-        return expanded
+                for neighbor in neighbors:
+                    found.setdefault(neighbor.chunk_id, neighbor)
+            return list(found.values())
 
 
 def build_retriever(strategy: str, embeddings: EmbeddingClient) -> Retriever:

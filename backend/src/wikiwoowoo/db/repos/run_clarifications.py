@@ -180,7 +180,6 @@ async def reply_clarification(
     option_id: str | None = None,
     free_text: str | None = None,
     per_user_max_active_runs: int = 2,
-    spend_capped: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     """Answer an open clarification and queue the run again.
 
@@ -205,7 +204,6 @@ async def reply_clarification(
             run_id=run_id,
             status=status,
             per_user_max_active_runs=per_user_max_active_runs,
-            spend_capped=spend_capped,
         )
         return {
             "run_id": run_id,

@@ -7,7 +7,6 @@ import json
 import threading
 import uuid
 from collections import defaultdict
-from contextlib import suppress
 from typing import Any
 
 import psycopg
@@ -15,6 +14,7 @@ import structlog
 
 from wikiwoowoo.core.errors import RateLimitedError
 from wikiwoowoo.core.metrics import wk_sse_connections_active, wk_sse_listen_connected
+from wikiwoowoo.core.tasks import stop_task, wait_for_event
 
 logger = structlog.get_logger(__name__)
 
@@ -132,20 +132,13 @@ class EventHub:
             self._task = asyncio.create_task(self._listen_loop(), name="wk-event-hub")
 
     async def wait_ready(self, wait_seconds: float = 2.0) -> bool:
-        with suppress(TimeoutError):
-            async with asyncio.timeout(wait_seconds):
-                await self._ready_event.wait()
+        await wait_for_event(self._ready_event, wait_seconds)
         return self._connected
 
     async def stop(self) -> None:
         self._stop_event.set()
-        if self._task is not None:
-            self._task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._task
-            self._task = None
-        self._connected = False
-        wk_sse_listen_connected.labels(process=self._process_label).set(0)
+        await stop_task(self._task)
+        self._task = None
 
     def _dispatch_run_notify(self, payload: str) -> None:
         try:
@@ -177,6 +170,10 @@ class EventHub:
             except asyncio.QueueFull:
                 pass
 
+    def _set_connected(self, connected: bool) -> None:
+        self._connected = connected
+        wk_sse_listen_connected.labels(process=self._process_label).set(int(connected))
+
     async def _listen_loop(self) -> None:
         backoff = 0.5
         while not self._stop_event.is_set():
@@ -187,9 +184,8 @@ class EventHub:
                 ) as conn:
                     await conn.execute("LISTEN wk_events")
                     await conn.execute("LISTEN wk_user")
-                    self._connected = True
+                    self._set_connected(True)
                     self._ready_event.set()
-                    wk_sse_listen_connected.labels(process=self._process_label).set(1)
                     backoff = 0.5
                     logger.info("event_hub_listening", process=self._process_label)
 
@@ -200,20 +196,15 @@ class EventHub:
                             self._dispatch_run_notify(notify.payload)
                         elif notify.channel == "wk_user":
                             self._dispatch_user_notify(notify.payload)
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
-                self._connected = False
-                wk_sse_listen_connected.labels(process=self._process_label).set(0)
+                self._set_connected(False)
                 logger.warning(
                     "event_hub_disconnected",
                     process=self._process_label,
                     error=type(exc).__name__,
                     retry_in=backoff,
                 )
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(self._stop_event.wait(), timeout=backoff)
+                await wait_for_event(self._stop_event, backoff)
                 backoff = min(5.0, backoff * 2)
             finally:
-                self._connected = False
-                wk_sse_listen_connected.labels(process=self._process_label).set(0)
+                self._set_connected(False)

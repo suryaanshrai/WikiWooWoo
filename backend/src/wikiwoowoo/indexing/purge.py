@@ -23,7 +23,6 @@ async def purge_expired_articles(
     while True:
         async with pool.connection() as conn:
             purged = await purge_expired_batch(conn, batch_size=batch_size)
-            await conn.commit()
         total += purged
         if purged < batch_size:
             break

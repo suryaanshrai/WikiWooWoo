@@ -92,7 +92,6 @@ async def get_run_detail(
     *,
     include_events: bool = True,
     per_user_max_active_runs: int = 2,
-    spend_capped: bool = False,
 ) -> dict[str, Any]:
     """Return a run with its budget, clarification, articles, answer and notification."""
     ctx.require_scope("runs:read")
@@ -129,7 +128,6 @@ async def get_run_detail(
         run_id=run_id,
         status=run["status"],
         per_user_max_active_runs=per_user_max_active_runs,
-        spend_capped=spend_capped,
     )
     events = None
     if include_events:
@@ -225,7 +223,6 @@ async def list_active_runs_for_user(
     user_id: uuid.UUID,
     *,
     per_user_max_active_runs: int = 2,
-    spend_capped: bool = False,
 ) -> list[dict[str, Any]]:
     """List the runs that are not finished yet, oldest first."""
     cur = await conn.execute(
@@ -244,7 +241,6 @@ async def list_active_runs_for_user(
             run_id=run["id"],
             status=run["status"],
             per_user_max_active_runs=per_user_max_active_runs,
-            spend_capped=spend_capped,
         )
         active_runs.append(
             {

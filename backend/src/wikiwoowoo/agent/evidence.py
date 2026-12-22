@@ -13,7 +13,7 @@ from wikiwoowoo.agent.progress import emit_run_event, set_run_phase
 from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.core.text import one_line
 from wikiwoowoo.llm.embeddings import EmbeddingError
-from wikiwoowoo.retrieval.snapshots import EvidenceItem, EvidenceSnapshotter, load_run_evidence
+from wikiwoowoo.retrieval.snapshots import EvidenceItem, load_run_evidence, snapshot_evidence
 from wikiwoowoo.retrieval.strategies import FtsRetriever
 
 logger = get_logger(__name__)
@@ -55,9 +55,7 @@ async def look_up(
             await conn.execute("SET TRANSACTION READ ONLY")
             chunks = await retriever.retrieve(conn, query, k, vector)
         async with deps.pool.connection() as conn, conn.transaction():
-            items = await EvidenceSnapshotter().snapshot(
-                conn, run_id=run_id, chunks=chunks, query=query
-            )
+            items = await snapshot_evidence(conn, run_id=run_id, chunks=chunks, query=query)
         labels = [item.label for item in items]
         found.append(labels)
         await emit_run_event(
@@ -81,7 +79,6 @@ async def load_evidence(
     """The passages with these labels in reading order, or all passages of the run."""
     async with deps.pool.connection() as conn:
         items = await load_run_evidence(conn, run_id=run_id, labels=labels)
-        await conn.commit()
     return items
 
 

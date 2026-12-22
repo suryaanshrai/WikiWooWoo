@@ -31,15 +31,11 @@ async def compute_queue_info(
     run_id: uuid.UUID,
     status: str,
     per_user_max_active_runs: int = 2,
-    spend_capped: bool = False,
 ) -> tuple[int | None, str | None]:
     """Return ``(queue_position, queue_wait_reason)``, or ``(None, None)`` when not queued."""
     if status != "queued":
         return None, None
-    positions = await list_queue_positions(
-        conn, per_user_max_active_runs=per_user_max_active_runs, spend_capped=spend_capped
-    )
-    for item in positions:
+    for item in await list_queue_positions(conn, per_user_max_active_runs=per_user_max_active_runs):
         if item["run_id"] == run_id:
             return item["queue_position"], item["queue_wait_reason"]
     return None, None
@@ -49,12 +45,12 @@ async def list_queue_positions(
     conn: AsyncConnection[Any],
     *,
     per_user_max_active_runs: int = 2,
-    spend_capped: bool = False,
 ) -> list[dict[str, Any]]:
     """List every queued run with its position and the reason it waits.
 
     Same order as ``admit_next_run``: ``turn`` is how many runs the user would have active.
     """
+    flags = await get_service_flags(conn)
     cur = await conn.execute(
         """
         WITH user_active AS (
@@ -76,7 +72,7 @@ async def list_queue_positions(
     runs_ahead = 0
     for row in await cur.fetchall():
         position: int | None = None
-        if spend_capped:
+        if flags.spend_capped:
             reason = "spend_capped"
         elif row["user_running"] >= per_user_max_active_runs:
             reason = "user_cap"
@@ -337,12 +333,7 @@ async def sweep_expired_leases(
         run_id: uuid.UUID = row["id"]
         attempts = int(row["attempts"])
         if row["cancel_requested_at"] is not None:
-            if await finalize_run_cancelled(
-                conn,
-                run_id=run_id,
-                end_reason="user_cancelled",
-                browser_ack_seconds=browser_ack_seconds,
-            ):
+            if await finalize_run_cancelled(conn, run_id=run_id):
                 counts["cancelled"] += 1
         elif attempts >= MAX_RUN_ATTEMPTS:
             if await fail_run(

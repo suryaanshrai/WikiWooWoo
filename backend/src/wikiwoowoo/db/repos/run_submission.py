@@ -10,6 +10,7 @@ from typing import Any, Literal
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from wikiwoowoo.agent.state import FLOW_VERSION
 from wikiwoowoo.core.clock import seconds_until_midnight_utc
 from wikiwoowoo.core.errors import (
     ConflictError,
@@ -29,7 +30,6 @@ from wikiwoowoo.db.repos.run_queue import compute_queue_info
 from wikiwoowoo.db.repos.service_flags import get_service_flags
 
 _REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
-_FLOW_VERSION = 1
 MAX_QUESTION_CHARS = 4000
 
 RunMode = Literal["fast", "detailed"]
@@ -94,15 +94,13 @@ async def submit_run(
 
     # Two copies of one request sent at the same time must create one run, not two.
     await _lock_until_commit(conn, f"submit:{ctx.user_id}:{request_id}")
-    flags = await get_service_flags(conn)
 
-    async def response(run: dict[str, Any], *, spend_capped: bool) -> dict[str, Any]:
+    async def response(run: dict[str, Any]) -> dict[str, Any]:
         queue_position, queue_wait_reason = await compute_queue_info(
             conn,
             run_id=run["run_id"],
             status=run["status"],
             per_user_max_active_runs=per_user_max_active_runs,
-            spend_capped=spend_capped,
         )
         return {
             **run,
@@ -118,9 +116,9 @@ async def submit_run(
                 "request_id was already used with different request parameters.",
                 code="request_id_conflict",
             )
-        return await response(earlier, spend_capped=flags.spend_capped), False
+        return await response(earlier), False
 
-    if flags.spend_capped:
+    if (await get_service_flags(conn)).spend_capped:
         raise ServiceCapacityError(
             "Paused until 00:00 UTC",
             code="service_capacity_reached",
@@ -161,13 +159,13 @@ async def submit_run(
             Jsonb(models),
             embedding_model,
             interactive,
-            _FLOW_VERSION,
+            FLOW_VERSION,
             cost_cap_usd,
         ),
     )
     inserted = await insert_cur.fetchone()
     assert inserted is not None
-    run = await response(inserted, spend_capped=False)
+    run = await response(inserted)
     await _announce_queued(conn, ctx, run)
     return run, True
 

@@ -25,7 +25,7 @@ from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.indexing.pipeline import IngestionPipeline, IngestOutcome
 from wikiwoowoo.indexing.purge import purge_expired_articles
 from wikiwoowoo.llm.embeddings import EmbeddingClient
-from wikiwoowoo.retrieval.snapshots import EvidenceSnapshotter, load_run_evidence
+from wikiwoowoo.retrieval.snapshots import load_run_evidence, snapshot_evidence
 from wikiwoowoo.retrieval.strategies import build_retriever
 from wikiwoowoo.sources.extractor import extract_parsoid_html
 from wikiwoowoo.sources.limiter import WikiLimiter, release_permit, try_acquire_permit_and_token
@@ -309,15 +309,12 @@ async def test_expired_articles_are_hidden_and_purged_but_evidence_stays(
             await conn.commit()
 
         # The same passage twice must give one evidence row.
-        snapshotter = EvidenceSnapshotter()
         async with pool.connection() as conn:
             r3 = build_retriever("R3", emb)
             q_hits = await r3.retrieve(conn, "quantum", k=5)
             assert len(q_hits) >= 1
-            ev1 = await snapshotter.snapshot(conn, run_id=done_run, chunks=q_hits, query="quantum")
-            ev2 = await snapshotter.snapshot(
-                conn, run_id=done_run, chunks=q_hits, query="quantum 2"
-            )
+            ev1 = await snapshot_evidence(conn, run_id=done_run, chunks=q_hits, query="quantum")
+            ev2 = await snapshot_evidence(conn, run_id=done_run, chunks=q_hits, query="quantum 2")
             await conn.commit()
         assert [e.label for e in ev1] == ["E1"]
         assert [e.label for e in ev2] == ["E1"]

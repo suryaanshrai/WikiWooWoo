@@ -15,6 +15,7 @@ from wikiwoowoo.sources.extractor import ExtractedSection, sanitize_text
 CHUNK_TARGET_MAX = 450
 CHUNK_HARD_MAX = 512
 OVERLAP_MAX_TOKENS = 70
+PREFIX_MAX_TOKENS = 128
 MAX_CHUNKS_PER_ARTICLE = 400
 TOKENIZER_NAME = "cl100k_base"
 
@@ -47,14 +48,10 @@ def _get_encoding() -> tiktoken.Encoding:
 
 
 def count_tokens(text: str) -> int:
-    if not text:
-        return 0
     return len(_get_encoding().encode(text, disallowed_special=()))
 
 
 def _truncate_to_tokens(text: str, max_tokens: int) -> str:
-    if max_tokens <= 0:
-        return ""
     enc = _get_encoding()
     toks = enc.encode(text, disallowed_special=())
     if len(toks) <= max_tokens:
@@ -82,44 +79,77 @@ def split_sentences(text: str) -> list[str]:
     return sentences
 
 
-def _select_overlap(prev_text: str, max_tokens: int = OVERLAP_MAX_TOKENS) -> str:
+def _select_overlap(prev_text: str) -> str:
     """Return the last one or two sentences, to repeat at the start of the next chunk."""
-    sents = split_sentences(prev_text)
-    if not sents or max_tokens <= 0:
-        return ""
     chosen: list[str] = []
     total = 0
-    for sent in reversed(sents[-2:]):
-        stoks = count_tokens(sent)
-        if chosen and total + stoks > max_tokens:
+    for sentence in reversed(split_sentences(prev_text)[-2:]):
+        total += count_tokens(sentence)
+        if total > OVERLAP_MAX_TOKENS:
             break
-        if not chosen and stoks > max_tokens:
-            return ""
-        chosen.insert(0, sent)
-        total += stoks
-    overlap = " ".join(chosen).strip()
-    if count_tokens(overlap) > max_tokens:
-        return ""
-    return overlap
+        chosen.insert(0, sentence)
+    overlap = " ".join(chosen)
+    return overlap if count_tokens(overlap) <= OVERLAP_MAX_TOKENS else ""
 
 
-def _split_oversized_unit(unit: str, body_max_tokens: int) -> list[str]:
+def _split_oversized_unit(unit: str, max_tokens: int) -> list[str]:
     """Cut one sentence or table row that alone is larger than a chunk."""
     splitter = RecursiveCharacterTextSplitter.from_tiktoken_encoder(
-        encoding_name=TOKENIZER_NAME,
-        chunk_size=max(1, body_max_tokens),
-        chunk_overlap=min(50, max(0, body_max_tokens // 4)),
+        encoding_name=TOKENIZER_NAME, chunk_size=max_tokens, chunk_overlap=50
     )
-    pieces = [p.strip() for p in splitter.split_text(unit) if p.strip()]
-    out: list[str] = []
-    for piece in pieces:
-        if count_tokens(piece) <= body_max_tokens:
-            out.append(piece)
+    return [p.strip() for p in splitter.split_text(unit) if p.strip()]
+
+
+def _split_into_units(text: str, prefix: str) -> list[tuple[str, str]]:
+    """Return ``(text that joins it to the unit before, unit)`` for the parts of a section.
+
+    A table row or list item stays whole if it fits into a chunk.
+    """
+
+    def size(body: str) -> int:
+        return count_tokens(prefix + body)
+
+    units: list[tuple[str, str]] = []
+    for para in filter(None, (p.strip() for p in re.split(r"\n{2,}", text))):
+        if size(para) <= CHUNK_TARGET_MAX:
+            units.append(("\n\n", para))
+            continue
+        for line_no, line in enumerate(para.splitlines()):
+            line_sep = "\n" if line_no else "\n\n"
+            if size(line) <= CHUNK_TARGET_MAX:
+                units.append((line_sep, line))
+                continue
+            for sent_no, sent in enumerate(split_sentences(line)):
+                sep = " " if sent_no else line_sep
+                if size(sent) <= CHUNK_HARD_MAX:
+                    units.append((sep, sent))
+                else:
+                    pieces = _split_oversized_unit(sent, CHUNK_HARD_MAX - count_tokens(prefix))
+                    units.extend((sep, piece) for piece in pieces)
+    return units
+
+
+def _join_units(units: list[tuple[str, str]], prefix: str) -> list[str]:
+    """Fill chunks up to the target size; each one starts with the end of the one before."""
+    bodies: list[str] = []
+    current = ""
+    for sep, unit in units:
+        longer = f"{current}{sep}{unit}" if current else unit
+        if not current or count_tokens(prefix + longer) <= CHUNK_TARGET_MAX:
+            current = longer
+            continue
+        bodies.append(current)
+        # Repeat the last sentences (or the whole row above) if there is room for them.
+        if sep == "\n":
+            overlap = current.rsplit("\n", 1)[-1]
+            if count_tokens(overlap) > OVERLAP_MAX_TOKENS:
+                overlap = ""
         else:
-            clipped = _truncate_to_tokens(piece, body_max_tokens)
-            if clipped:
-                out.append(clipped)
-    return out
+            overlap = _select_overlap(current)
+        current = f"{overlap}{sep}{unit}"
+        if not overlap or count_tokens(prefix + current) > CHUNK_HARD_MAX:
+            current = unit
+    return [*bodies, current]
 
 
 def chunk_sections(sections: Sequence[ExtractedSection]) -> ChunkingOutput:
@@ -128,103 +158,34 @@ def chunk_sections(sections: Sequence[ExtractedSection]) -> ChunkingOutput:
     ``token_count`` includes the context prefix and is at most ``CHUNK_HARD_MAX``.
     """
     chunks: list[ChunkResult] = []
-    truncated = False
-    ordinal = 0
-
-    for sec_idx, sec in enumerate(sections):
+    for section_index, section in enumerate(sections):
         if len(chunks) >= MAX_CHUNKS_PER_ARTICLE:
-            truncated = True
-            break
-
-        clean_text = sanitize_text(sec.text).strip()
-        if not clean_text:
+            return ChunkingOutput(tuple(chunks), truncated=True)
+        text = sanitize_text(section.text).strip()
+        if not text:
             continue
+        path = " > ".join(sanitize_text(p).strip() for p in section.path if p.strip())
+        context_prefix = _truncate_to_tokens(path, PREFIX_MAX_TOKENS)
+        prefix = f"{context_prefix}\n\n" if context_prefix else ""
 
-        raw_prefix = " > ".join(sanitize_text(p).strip() for p in sec.path if p.strip())
-        prefix = _truncate_to_tokens(raw_prefix, max(16, CHUNK_HARD_MAX // 4)) if raw_prefix else ""
-        sep_tokens = count_tokens(f"{prefix}\n\n") if prefix else 0
-
-        def _total_tokens(body: str, prefix: str = prefix) -> int:
-            if prefix:
-                return count_tokens(f"{prefix}\n\n{body}")
-            return count_tokens(body)
-
-        body_target = max(32, CHUNK_TARGET_MAX - sep_tokens)
-        body_hard = max(32, CHUNK_HARD_MAX - sep_tokens)
-
-        paragraphs = [p.strip() for p in re.split(r"\n{2,}", clean_text) if p.strip()]
-        # (text that joins it to the unit before, unit). A table row or list item stays whole.
-        units: list[tuple[str, str]] = []
-        for para in paragraphs:
-            if _total_tokens(para) <= CHUNK_TARGET_MAX:
-                units.append(("\n\n", para))
-                continue
-            for line_no, line in enumerate(para.splitlines()):
-                line_sep = "\n" if line_no else "\n\n"
-                if _total_tokens(line) <= CHUNK_TARGET_MAX:
-                    units.append((line_sep, line))
-                    continue
-                for sent_no, sent in enumerate(split_sentences(line)):
-                    sep = " " if sent_no else line_sep
-                    if _total_tokens(sent) <= CHUNK_HARD_MAX:
-                        units.append((sep, sent))
-                    else:
-                        units.extend((sep, p) for p in _split_oversized_unit(sent, body_hard))
-
-        sec_bodies: list[str] = []
-        current = ""
-
-        for sep, unit in units:
-            if current and _total_tokens(f"{current}{sep}{unit}") > CHUNK_TARGET_MAX:
-                sec_bodies.append(current)
-                # Repeat the last sentences (or the whole row above) if there is room for them.
-                overlap_max = min(OVERLAP_MAX_TOKENS, max(0, body_target // 3))
-                if sep == "\n":
-                    overlap = current.rsplit("\n", 1)[-1]
-                    if count_tokens(overlap) > overlap_max:
-                        overlap = ""
-                else:
-                    overlap = _select_overlap(current, max_tokens=overlap_max)
-                if overlap and _total_tokens(f"{overlap}{sep}{unit}") <= CHUNK_HARD_MAX:
-                    current = f"{overlap}{sep}{unit}"
-                else:
-                    current = unit
-            else:
-                current = f"{current}{sep}{unit}" if current else unit
-
-        if current:
-            sec_bodies.append(current)
-
-        for body in sec_bodies:
+        for body in _join_units(_split_into_units(text, prefix), prefix):
             if len(chunks) >= MAX_CHUNKS_PER_ARTICLE:
-                truncated = True
-                break
-            final_body = body.strip()
-            if not final_body:
-                continue
-            tok_count = _total_tokens(final_body)
-            if tok_count > CHUNK_HARD_MAX:
-                final_body = _truncate_to_tokens(final_body, body_hard)
-                tok_count = _total_tokens(final_body)
-            if not final_body or tok_count < 1:
+                return ChunkingOutput(tuple(chunks), truncated=True)
+            body = body.strip()
+            if not body:
                 continue
             # Joining prefix and text can change the token count by a little.
-            while tok_count > CHUNK_HARD_MAX and len(final_body) > 1:
-                final_body = _truncate_to_tokens(
-                    final_body, max(1, body_hard - (tok_count - CHUNK_HARD_MAX) - 1)
-                )
-                tok_count = _total_tokens(final_body)
-            if tok_count < 1:
-                continue
+            limit = CHUNK_HARD_MAX - count_tokens(prefix)
+            while count_tokens(prefix + body) > CHUNK_HARD_MAX:
+                body = _truncate_to_tokens(body, limit)
+                limit -= 1
             chunks.append(
                 ChunkResult(
-                    section_index=sec_idx,
-                    ordinal=ordinal,
-                    context_prefix=prefix,
-                    text=final_body,
-                    token_count=min(CHUNK_HARD_MAX, tok_count),
+                    section_index=section_index,
+                    ordinal=len(chunks),
+                    context_prefix=context_prefix,
+                    text=body,
+                    token_count=count_tokens(prefix + body),
                 )
             )
-            ordinal += 1
-
-    return ChunkingOutput(chunks=tuple(chunks), truncated=truncated)
+    return ChunkingOutput(tuple(chunks))

@@ -25,6 +25,11 @@ DEFAULT_USER_SETTINGS: dict[str, Any] = {
     "theme": "system",
 }
 
+_USER_COLUMNS = """
+    id, email, email_verified_at, password_hash, password_changed_at, status, display_name,
+    settings, daily_run_quota, created_at, last_login_at
+"""
+
 
 def merge_user_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     """Fill the settings a user never changed with the defaults."""
@@ -42,13 +47,12 @@ async def create_user_if_absent(
 ) -> dict[str, Any] | None:
     """Insert a user; returns None if the address is taken."""
     cur = await conn.execute(
-        """
+        f"""
         INSERT INTO users (id, email, password_hash, status, display_name, settings)
         VALUES (%s, %s, %s, %s, %s, %s)
         ON CONFLICT (email) DO NOTHING
-        RETURNING id, email, email_verified_at, status, display_name, settings,
-                  daily_run_quota, created_at, last_login_at
-        """,
+        RETURNING {_USER_COLUMNS}
+        """,  # noqa: S608
         (new_uuid7(), email, password_hash, status, display_name, Jsonb(DEFAULT_USER_SETTINGS)),
     )
     return await cur.fetchone()
@@ -56,12 +60,7 @@ async def create_user_if_absent(
 
 async def get_user_by_email(conn: AsyncConnection[Any], email: str) -> dict[str, Any] | None:
     cur = await conn.execute(
-        """
-        SELECT id, email, email_verified_at, password_hash, password_changed_at,
-               status, display_name, settings, daily_run_quota, created_at, last_login_at
-        FROM users
-        WHERE email = %s
-        """,
+        f"SELECT {_USER_COLUMNS} FROM users WHERE email = %s",  # noqa: S608
         (email,),
     )
     return await cur.fetchone()
@@ -69,12 +68,7 @@ async def get_user_by_email(conn: AsyncConnection[Any], email: str) -> dict[str,
 
 async def get_user_by_id(conn: AsyncConnection[Any], user_id: uuid.UUID) -> dict[str, Any] | None:
     cur = await conn.execute(
-        """
-        SELECT id, email, email_verified_at, password_hash, password_changed_at,
-               status, display_name, settings, daily_run_quota, created_at, last_login_at
-        FROM users
-        WHERE id = %s
-        """,
+        f"SELECT {_USER_COLUMNS} FROM users WHERE id = %s",  # noqa: S608
         (user_id,),
     )
     return await cur.fetchone()
@@ -102,13 +96,12 @@ async def update_me(
     settings = {**merge_user_settings(user["settings"]), **settings_patch}
 
     cur = await conn.execute(
-        """
+        f"""
         UPDATE users
         SET display_name = %s, settings = %s
         WHERE id = %s
-        RETURNING id, email, email_verified_at, status, display_name, settings,
-                  daily_run_quota, created_at, last_login_at
-        """,
+        RETURNING {_USER_COLUMNS}
+        """,  # noqa: S608
         (display_name, Jsonb(settings), ctx.user_id),
     )
     row = await cur.fetchone()
@@ -204,15 +197,14 @@ async def consume_email_verification(
         raise BadRequestError("Invalid or expired verification token.", code="invalid_token")
 
     user_cur = await conn.execute(
-        """
+        f"""
         UPDATE users
         SET email_verified_at = COALESCE(email_verified_at, now()),
             status = CASE WHEN status = 'unverified' THEN 'active' ELSE status END,
             last_login_at = now()
         WHERE id = %s
-        RETURNING id, email, email_verified_at, status, display_name, settings,
-                  daily_run_quota, created_at, last_login_at
-        """,
+        RETURNING {_USER_COLUMNS}
+        """,  # noqa: S608
         (verification["user_id"],),
     )
     user = await user_cur.fetchone()

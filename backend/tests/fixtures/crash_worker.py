@@ -45,8 +45,13 @@ async def main(mode: str, ready: Path) -> None:
         async def spend(_: S) -> S:
             async with ctx.pool.connection() as conn:
                 res = await tool_budget.reserve_search(conn, run_id=ctx.run_id, unit_key="q1")
-                await tool_budget.settle_search(
-                    conn, run_id=ctx.run_id, unit_key="q1", succeeded=True, result={"n": 1}
+                await tool_budget.settle_unit(
+                    conn,
+                    kind="search",
+                    run_id=ctx.run_id,
+                    unit_key="q1",
+                    succeeded=True,
+                    result={"n": 1},
                 )
                 await conn.commit()
             assert res.allowed
