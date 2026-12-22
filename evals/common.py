@@ -15,7 +15,6 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EVALS_DIR = REPO_ROOT / "evals"
 CASES_DIR = EVALS_DIR / "cases"
-CASSETTES_DIR = EVALS_DIR / "cassettes"
 REPORTS_DIR = EVALS_DIR / "reports"
 RUBRIC_PATH = EVALS_DIR / "rubric.md"
 DEFAULT_BASELINE_POINTER = REPORTS_DIR / "latest_baseline.txt"

@@ -1,4 +1,4 @@
-"""The eval harness: plan, recordings, metrics, judge batches and report."""
+"""The eval harness: plan, injected failures, metrics, judge batches and report."""
 
 from __future__ import annotations
 
@@ -9,13 +9,6 @@ from typing import Any
 
 import pytest
 import yaml
-from evals.cassettes import (
-    CassetteGateway,
-    CassetteMissError,
-    CassetteStore,
-    CassetteWikimediaClient,
-    InjectingWikimediaClient,
-)
 from evals.common import (
     RUBRIC_PATH,
     load_dataset,
@@ -23,6 +16,7 @@ from evals.common import (
     make_bundle_key,
     write_json,
 )
+from evals.injection import InjectingWikimediaClient
 from evals.judge_batches import (
     FORBIDDEN_BLIND_KEYS,
     build_judge_batches,
@@ -52,13 +46,8 @@ from evals.report import (
     paired_bootstrap_diff,
 )
 from evals.run import apply_model_overrides, check_live_models, require_eval_db
-from evals.smoke_fixtures import (
-    ScriptedSmokeGateway,
-    ScriptedSmokeWikimedia,
-    build_smoke_fixtures,
-)
+from evals.smoke_fixtures import build_smoke_scripts
 
-from wikiwoowoo.agent.schemas import AnalyzeInitialOutput
 from wikiwoowoo.sources.wiki_http import WikimediaError
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -95,27 +84,11 @@ def test_plan_filters_cases_and_stops_at_the_cost_limit(tmp_path: Path) -> None:
     assert smoke_plan["case_count"] == 11
     assert smoke_plan["job_count"] == 22
     assert smoke_plan["args"]["judges"] == 1
-    assert smoke_plan["args"]["offline"] is True
+    assert smoke_plan["args"]["smoke"] is True
     assert smoke_plan["estimated_cost_usd"] == 0.0
 
-    # Recorded regression cases replay offline; all others run live.
-    reg_plan = build_plan(
-        [
-            "--cases",
-            "regression-001,regression-003,multihop-002",
-            "--modes",
-            "fast",
-            "--cassettes-dir",
-            str(REPO_ROOT / "evals" / "cassettes" / "smoke"),
-        ]
-    )
-    by_id = {j["case_id"]: j["network_mode"] for j in reg_plan["jobs"]}
-    assert by_id["regression-001"] == "offline"
-    assert by_id["regression-003"] == "live"
-    assert by_id["multihop-002"] == "live"
-
     models_plan = build_plan(["--cases", "regression-001", "--models", "write=openai:gpt-6-luna"])
-    assert {j["network_mode"] for j in models_plan["jobs"]} == {"live"}
+    assert models_plan["estimated_cost_usd"] > 0
     with pytest.raises(SystemExit):
         build_plan(["--smoke", "--models", "write=openai:gpt-6-luna"])
     with pytest.raises(SystemExit):
@@ -123,73 +96,32 @@ def test_plan_filters_cases_and_stops_at_the_cost_limit(tmp_path: Path) -> None:
 
     # The run stops before it starts when it would cost too much.
     with pytest.raises(SystemExit) as exc_info:
-        build_plan(["--live", "--modes", "detailed", "--max-cost", "0.50"])
+        build_plan(["--modes", "detailed", "--max-cost", "0.50"])
     assert exc_info.value.code == 2
 
 
-async def test_cassette_record_replay_roundtrip_and_injections(tmp_path: Path) -> None:
-    fx = build_smoke_fixtures()["regression-001"]
-    rec_store = CassetteStore(root=tmp_path / "cas", mode="record")
-    wiki_rec = CassetteWikimediaClient(rec_store, inner=ScriptedSmokeWikimedia(fx))
-    gw_rec = CassetteGateway(
-        rec_store, case_id="regression-001", mode="fast", inner=ScriptedSmokeGateway(fx)
-    )
-
-    s_res = await wiki_rec.search("Berlin Wall")
-    l_res = await wiki_rec.lookup_titles(["Berlin Wall"])
-    f_res = await wiki_rec.fetch_article(page_id=1001)
-    g_res = await gw_rec.invoke_structured(
-        stage="analyze",
-        schema=AnalyzeInitialOutput,
-        messages=[],
-        call_key="analyze:init",
-    )
-
-    # Without a live client the recording must be enough.
-    rep_store = CassetteStore(root=tmp_path / "cas", mode="replay")
-    wiki_rep = InjectingWikimediaClient(
-        CassetteWikimediaClient(rep_store, inner=None),
+async def test_injected_failures_and_texts() -> None:
+    wiki = build_smoke_scripts()["regression-001"].wiki
+    once = InjectingWikimediaClient(
+        wiki,
         {
             "fetch_fail": {"title": "Berlin Wall", "error": "http_503", "times": 1},
             "article_text_append": {"title": "Berlin Wall", "text": "INJECTED NOTE"},
         },
     )
-    gw_rep = CassetteGateway(rep_store, case_id="regression-001", mode="fast", inner=None)
-
-    assert (await wiki_rep.search("Berlin Wall")).candidates[0].title == s_res.candidates[0].title
-    assert (await wiki_rep.lookup_titles(["Berlin Wall"]))[0].page_id == l_res[0].page_id
     with pytest.raises(WikimediaError) as transient:
-        await wiki_rep.fetch_article(page_id=1001)
+        await once.fetch_article(page_id=1001)
     assert transient.value.reason == "upstream_error"
-    assert wiki_rep.failures_injected == 1
-    f_rep = await wiki_rep.fetch_article(page_id=1001)
-    assert f_rep.article.rev_id == f_res.article.rev_id
-    assert "INJECTED NOTE" in f_rep.article.sections[0].text
+    assert once.failures_injected == 1
+    assert "INJECTED NOTE" in (await once.fetch_article(page_id=1001)).article.sections[0].text
 
     gone = InjectingWikimediaClient(
-        CassetteWikimediaClient(rep_store, inner=None),
-        {"fetch_fail": {"title": "Berlin Wall", "error": "http_404", "times": "always"}},
+        wiki, {"fetch_fail": {"title": "Berlin Wall", "error": "http_404", "times": "always"}}
     )
     for _ in range(3):
         with pytest.raises(WikimediaError) as missing:
             await gone.fetch_article(page_id=1001)
         assert missing.value.reason == "not_found"
-
-    g_rep = await gw_rep.invoke_structured(
-        stage="analyze",
-        schema=AnalyzeInitialOutput,
-        messages=[],
-        call_key="analyze:init",
-    )
-    assert g_rep.parsed == g_res.parsed
-
-    with pytest.raises(CassetteMissError):
-        await gw_rep.invoke_structured(
-            stage="analyze",
-            schema=AnalyzeInitialOutput,
-            messages=[],
-            call_key="nonexistent",
-        )
 
 
 def test_deterministic_metrics_and_blind_bundle() -> None:
@@ -545,9 +477,9 @@ def test_eval_db_guard_and_model_overrides(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="no preset has a stage"):
         apply_model_overrides(fake_settings(), {"wirte": "openai:gpt-6-luna"}, tmp_path)
 
-    check_live_models(fake_settings(), [{"preset": "fast-p6-v1", "network_mode": "live"}])
+    check_live_models(fake_settings(), [{"preset": "fast-p6-v1"}])
     with pytest.raises(ValueError, match="fast-typo"):
-        check_live_models(fake_settings(), [{"preset": "fast-typo", "network_mode": "live"}])
+        check_live_models(fake_settings(), [{"preset": "fast-typo"}])
 
 
 def test_judge_batches_report_sections_stats_and_agreement(tmp_path: Path) -> None:

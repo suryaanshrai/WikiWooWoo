@@ -1,4 +1,4 @@
-"""The eval harness from plan to report, with recorded answers."""
+"""The eval harness from plan to report, with scripted answers."""
 
 from __future__ import annotations
 
@@ -7,18 +7,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from evals.cassettes import DeterministicFakeEmbeddings
 from evals.common import read_json, write_json
+from evals.fakes import FakeEmbeddings, make_agent_settings
 from evals.judge_batches import FORBIDDEN_BLIND_KEYS, build_judge_batches
 from evals.plan import build_plan
 from evals.report import generate_report
 from evals.run import (
-    _make_settings,
     _reset_eval_tables,
     _seed_articles,
     run_plan,
 )
-from evals.smoke_fixtures import ScriptedSmokeWikimedia, build_smoke_fixtures
+from evals.smoke_fixtures import build_smoke_scripts
 
 from wikiwoowoo.db.pools import create_app_pool
 from wikiwoowoo.db.repos.collection import get_reusable_article
@@ -26,29 +25,14 @@ from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.retrieval.strategies import HybridRrfRetriever
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
 pytestmark = pytest.mark.integration
 
 
-async def test_recorded_cases_replay_offline_from_plan_to_report(
-    test_db_url: str, tmp_path: Path
-) -> None:
+async def test_smoke_cases_run_from_plan_to_report(test_db_url: str, tmp_path: Path) -> None:
     report_dir = tmp_path / "smoke-report"
     plan_path = tmp_path / "smoke-plan.json"
-    cassettes_dir = REPO_ROOT / "evals" / "cassettes" / "smoke"
-    assert cassettes_dir.exists()
 
-    plan = build_plan(
-        [
-            "--smoke",
-            "--cassettes-dir",
-            str(cassettes_dir),
-            "--report-dir",
-            str(report_dir),
-            "--out",
-            str(plan_path),
-        ]
-    )
+    plan = build_plan(["--smoke", "--report-dir", str(report_dir), "--out", str(plan_path)])
     assert plan["case_count"] == 11
     assert plan["job_count"] == 22
     assert plan["estimated_cost_usd"] == 0.0
@@ -145,27 +129,33 @@ async def test_recorded_cases_replay_offline_from_plan_to_report(
     assert results["config"]["rubric_version"] == "v1.1.0"
 
 
-async def test_one_broken_case_keeps_the_other_results(test_db_url: str, tmp_path: Path) -> None:
+async def test_unscripted_requests_fail_their_case_and_keep_the_others(
+    test_db_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scripts = build_smoke_scripts()
+    scripts["regression-001"].wiki._results.clear()
+    scripts["regression-002"].wiki._articles.clear()
+    scripts["ambiguity-001"].wiki._lookup_entries.clear()
+    del scripts["regression-007"].model._replies["write"]
+    del scripts["numeric-001"]
+    monkeypatch.setattr("evals.run.build_smoke_scripts", lambda: scripts)
+
+    broken = {
+        "regression-001": "search 'Berlin Wall fall",
+        "regression-002": "article 1002",
+        "ambiguity-001": "title 'Apple'",
+        "regression-007": "KeyError: 'write'",
+        "numeric-001": "No smoke script",
+    }
     plan_path = tmp_path / "plan.json"
-    build_plan(
-        [
-            "--cases",
-            "regression-003,regression-001",  # 003 has no recording
-            "--offline",
-            "--modes",
-            "fast",
-            "--cassettes-dir",
-            str(REPO_ROOT / "evals" / "cassettes" / "smoke"),
-            "--report-dir",
-            str(tmp_path / "report"),
-            "--out",
-            str(plan_path),
-        ]
-    )
+    argv = ["--smoke", "--cases", ",".join([*broken, "multihop-003"]), "--modes", "fast"]
+    build_plan([*argv, "--report-dir", str(tmp_path / "report"), "--out", str(plan_path)])
     summary = await run_plan(plan_path, db_url=test_db_url)
-    assert [r["case_id"] for r in summary["runs"]] == ["regression-001"]
-    assert [e["case_id"] for e in summary["errors"]] == ["regression-003"]
-    assert "CassetteMissError" in summary["errors"][0]["error"]
+    assert [r["case_id"] for r in summary["runs"]] == ["multihop-003"]
+    errors = {e["case_id"]: e["error"] for e in summary["errors"]}
+    assert errors.keys() == broken.keys()
+    for case_id, message in broken.items():
+        assert message in errors[case_id]
     assert read_json(tmp_path / "report" / "deterministic.json") == json.loads(json.dumps(summary))
 
 
@@ -173,19 +163,19 @@ async def test_one_broken_case_keeps_the_other_results(test_db_url: str, tmp_pat
 async def test_seeded_article_age_controls_reuse(
     test_db_url: str, days_ago: int, reusable: bool
 ) -> None:
-    wiki: Any = ScriptedSmokeWikimedia(build_smoke_fixtures()["regression-001"])
+    wiki: Any = build_smoke_scripts()["regression-001"].wiki
     pool = create_app_pool(test_db_url, max_size=4)
     await pool.open(wait=True)
     try:
         await _reset_eval_tables(pool)
         embeddings = EmbeddingClient(
-            model_id="openai:text-embedding-3-small", backend=DeterministicFakeEmbeddings()
+            model_id="openai:text-embedding-3-small", backend=FakeEmbeddings()
         )
         await _seed_articles(
             pipeline=IngestionPipeline(pool=pool, wikimedia=wiki, embeddings=embeddings),
             wiki=wiki,
             app_pool=pool,
-            settings=_make_settings(),
+            settings=make_agent_settings(),
             titles=["Berlin Wall"],
             ingested_days_ago=days_ago,
         )

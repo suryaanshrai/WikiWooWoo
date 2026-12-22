@@ -43,6 +43,11 @@ class FakeEmbeddings:
 
 
 class FakeWikimedia:
+    """Knows only its script; ``unscripted`` lists the other things it was asked for.
+
+    The agent treats a failed search or fetch as a normal outcome, so an error is not enough.
+    """
+
     def __init__(
         self,
         *,
@@ -56,7 +61,8 @@ class FakeWikimedia:
         self.search_calls: list[str] = []
         self.lookup_calls: list[list[str]] = []
         self.fetch_calls: list[int] = []
-        self._candidates = search_candidates or []
+        self.unscripted: list[str] = []
+        self._candidates = search_candidates
         self._lookup_entries = lookup_entries or []
         self._articles = articles or {}
         self._fail_page_ids = fail_page_ids or set()
@@ -64,18 +70,25 @@ class FakeWikimedia:
     async def search(self, query: str, **_kwargs: Any) -> SearchResult:
         self.search_calls.append(query)
         found = self._results.get(query, self._candidates)
+        if found is None:
+            self.unscripted.append(f"search {query!r}")
+            found = []
         return SearchResult(query=query, route="action", candidates=tuple(found))
 
     async def lookup_titles(self, titles: list[str], **_kwargs: Any) -> list[LookupEntry]:
         self.lookup_calls.append(list(titles))
-        return [e for e in self._lookup_entries if e.requested_title in titles]
+        found = [e for e in self._lookup_entries if e.requested_title in titles]
+        unknown = set(titles) - {e.requested_title for e in found}
+        self.unscripted += [f"title {title!r}" for title in sorted(unknown)]
+        return found
 
     async def fetch_article(self, *, page_id: int, **_kwargs: Any) -> FetchResult:
         self.fetch_calls.append(page_id)
         if page_id in self._fail_page_ids:
             raise WikimediaError("upstream_error", f"Simulated failure for {page_id}")
-        art = self._articles[page_id]
-        return FetchResult(article=art, raw_html=b"<html></html>")
+        if page_id not in self._articles:
+            self.unscripted.append(f"article {page_id}")
+        return FetchResult(article=self._articles[page_id], raw_html=b"<html></html>")
 
 
 class FakeGateway:
@@ -94,8 +107,6 @@ class FakeGateway:
     ) -> GatewayResult[Any]:
         self.calls.append((stage, call_key))
         obj = self._handler(stage, call_key, messages)
-        if isinstance(obj, Exception):
-            raise obj
         parsed = obj if isinstance(obj, schema) else schema.model_validate(obj)
         return GatewayResult(
             parsed=parsed,
@@ -259,11 +270,25 @@ def make_verdict(verdict: str = "pass", *claim_verdicts: str, **over: Any) -> di
     } | over
 
 
+def cite_by_title(*claims: tuple[str, str], **over: Any) -> Callable[[str], dict[str, Any]]:
+    """Like ``make_answer`` with ``(text, article title)``: the labels depend on the lookup."""
+
+    def reply(prompt: str) -> dict[str, Any]:
+        passages = re.findall(r'<passage label="(E\d+)" title="([^"]+)"', prompt)
+        labels = {title: label for label, title in reversed(passages)}
+        return make_answer(*((text, labels[title]) for text, title in claims), **over)
+
+    return reply
+
+
 ONE_SUB_QUESTION = {"sub_questions": [{"sq_id": "sq1", "text": "Sub question", "queries": []}]}
 
 
 class ScriptedModel:
-    """Gateway handler: per call key (or stage) a payload, an exception, or a list of them."""
+    """Gateway handler: per call key (or stage) a payload, an exception, or a list of them.
+
+    A payload can also be a function of the prompt. A stage without a reply is an error.
+    """
 
     def __init__(self, **replies: Any) -> None:
         self._replies = {"decompose": ONE_SUB_QUESTION, "judge": make_verdict()} | replies
@@ -274,8 +299,10 @@ class ScriptedModel:
         self.prompts.setdefault(name, []).append(str(msgs[1].content))
         reply = self._replies[name]
         if isinstance(reply, list):
-            return reply.pop(0) if len(reply) > 1 else reply[0]
-        return reply
+            reply = reply.pop(0) if len(reply) > 1 else reply[0]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply(self.prompts[name][-1]) if callable(reply) else reply
 
 
 def make_runner(
