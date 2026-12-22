@@ -109,7 +109,7 @@ button { cursor: pointer; }
 .starter { min-height: 44px; padding: 12px 0 0; border: 0; border-top: 1px solid rgb(255 255 255 / 0.32); background: transparent; color: var(--on-field-muted); font: 400 var(--t-read)/1.3 var(--font-read); text-align: left; text-wrap: balance; align-content: start; display: grid; transition: color var(--dur-ui) var(--ease), border-color var(--dur-ui) var(--ease); }
 .starter:hover, .starter.on { color: var(--on-field); }
 .starter.on { border-top-color: var(--marker); box-shadow: inset 0 2px 0 var(--marker); }
-.stage { position: relative; margin-top: 8px; }
+.stage { position: relative; margin-top: 20px; }
 .stage svg { position: absolute; inset: 0; overflow: visible; }
 .stage path, .specimen-fact path { fill: none; stroke: var(--marker); stroke-width: 3; stroke-linecap: round; }
 .stage circle, .specimen-fact circle { fill: var(--marker); }

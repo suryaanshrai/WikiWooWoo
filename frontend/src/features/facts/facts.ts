@@ -67,7 +67,7 @@ export const THREADS = [
   { q: 'Can a butterfly change the weather?', titles: ['Edward Norton Lorenz', 'Butterfly effect', 'Chaos theory', 'Fractal'] },
   { q: 'How do birds find their way across the world?', titles: ['Arctic tern', 'Bird migration', 'Magnetoreception', 'Earth’s magnetic field'] },
   { q: 'How did a sea snail dress emperors in purple?', titles: ['Bolinus brandaris', 'Tyrian purple', 'Toga', 'Roman emperor'] },
-  { q: 'How was Neptune found with a pencil?', titles: ['Uranus', 'Urbain Le Verrier', 'Neptune', 'Triton (moon)'] },
+  { q: 'How was Neptune found with pen and paper?', titles: ['Uranus', 'Urbain Le Verrier', 'Neptune', 'Triton (moon)'] },
   { q: 'Did the ancient Greeks build a computer?', titles: ['Antikythera wreck', 'Antikythera mechanism', 'Orrery', 'Planetarium'] },
   { q: 'Why does the calendar need leap years?', titles: ['Julian calendar', 'Tropical year', 'Leap year', 'Gregorian calendar'] },
   { q: 'How did the harpsichord turn into the piano?', titles: ['Harpsichord', 'Bartolomeo Cristofori', 'Piano', 'Frédéric Chopin'] },
