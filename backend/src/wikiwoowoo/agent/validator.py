@@ -110,7 +110,7 @@ class CitationSnapshot:
     title: str
     url: str
     permalink: str
-    section_path: tuple[str, ...]
+    section_path: Sequence[str]
     passage_text: str
     evidence_label: str
 

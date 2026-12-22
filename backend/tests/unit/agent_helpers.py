@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import uuid
-
 from wikiwoowoo.retrieval.snapshots import EvidenceItem
 
 
@@ -16,7 +14,6 @@ def make_evidence(
     title: str = "Python",
 ) -> EvidenceItem:
     return EvidenceItem(
-        run_id=uuid.uuid4(),
         label=label,
         chunk_id=int(label[1:]),
         page_id=page_id,
@@ -25,6 +22,4 @@ def make_evidence(
         url=f"https://en.wikipedia.org/wiki/{title}#History",
         section_path=(title, "History"),
         text=text,
-        first_query="python",
-        score=0.9,
     )

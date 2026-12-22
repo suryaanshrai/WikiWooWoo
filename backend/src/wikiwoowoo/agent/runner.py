@@ -176,7 +176,6 @@ class AgentRunner:
                 return
         async with self._deps.pool.connection() as conn:
             await run_endings.delete_checkpoint_thread(conn, run_id)
-            await conn.commit()
 
     async def _stream_graph(
         self,
@@ -207,7 +206,6 @@ class AgentRunner:
                         allow_free_text=bool(intr.get("allow_free_text", True)),
                         ttl=self._deps.settings.CLARIFICATION_TTL,
                     )
-                    await conn.commit()
                 return True
         return False
 
@@ -228,7 +226,6 @@ class AgentRunner:
                 worker_id=ctx.worker_id,
                 browser_ack_seconds=self._deps.settings.BROWSER_ACK_SECONDS,
             )
-            await conn.commit()
 
     async def __call__(self, ctx: RunExecutionContext) -> None:
         mode = str(ctx.run_row.get("mode") or "fast")
@@ -264,8 +261,6 @@ class AgentRunner:
                     ctx.run_row, clarification_answer=reply, interpretation=interp
                 )
             await self._stream_graph(graph, graph_input, config, ctx)
-        except asyncio.CancelledError:
-            raise
         except ProviderUnavailableError:
             await self._safe_fail(
                 ctx,

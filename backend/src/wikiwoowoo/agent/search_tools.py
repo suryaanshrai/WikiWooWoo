@@ -148,8 +148,9 @@ async def _settle_search(
     failure: str | None = None,
 ) -> None:
     async with deps.pool.connection() as conn, conn.transaction():
-        await tool_budget.settle_search(
+        await tool_budget.settle_unit(
             conn,
+            kind="search",
             run_id=run_id,
             unit_key=unit_key,
             succeeded=failure is None,
@@ -182,8 +183,9 @@ async def lookup_titles(
     except WikimediaError as exc:
         failure = exc.reason
     async with deps.pool.connection() as conn, conn.transaction():
-        await tool_budget.settle_lookup(
+        await tool_budget.settle_unit(
             conn,
+            kind="lookup",
             run_id=run_id,
             unit_key=unit.unit_key,
             succeeded=failure is None,
@@ -228,7 +230,6 @@ async def _add_collection_status(
     if page_ids:
         async with deps.pool.connection() as conn:
             in_collection = await collection_repo.lookup_collection_status(conn, page_ids)
-            await conn.commit()
     return [
         {
             **candidate,

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime
 from typing import Any, Literal
 
 from psycopg import AsyncConnection
@@ -83,35 +82,9 @@ def format_terminal_headline(status: str, end_reason: str | None) -> str:
     return "Cancelled"
 
 
-def _serialize_event_row(row: dict[str, Any]) -> dict[str, Any]:
-    created_at = row["created_at"]
-    created_iso = created_at.isoformat() if isinstance(created_at, datetime) else str(created_at)
-    return {
-        "seq": int(row["seq"]),
-        "event_key": str(row["event_key"]),
-        "type": str(row["type"]),
-        "visibility": str(row["visibility"]),
-        "phase": row["phase"],
-        "headline": row["headline"],
-        "created_at": created_iso,
-        "payload": row["payload"] if isinstance(row["payload"], dict) else {},
-    }
-
-
-def _payload_size(payload: dict[str, Any]) -> int:
-    return len(json.dumps(payload, separators=(",", ":"), default=str).encode("utf-8"))
-
-
 def payload_fits(payload: dict[str, Any]) -> bool:
-    return _payload_size(payload) <= MAX_EVENT_PAYLOAD_BYTES
-
-
-def _check_payload_size(payload: dict[str, Any]) -> None:
-    size = _payload_size(payload)
-    if size > MAX_EVENT_PAYLOAD_BYTES:
-        raise ValueError(
-            f"Run event payload exceeds {MAX_EVENT_PAYLOAD_BYTES} bytes ({size} bytes)"
-        )
+    size = len(json.dumps(payload, separators=(",", ":"), default=str).encode("utf-8"))
+    return size <= MAX_EVENT_PAYLOAD_BYTES
 
 
 async def notify_user_signal(
@@ -121,25 +94,11 @@ async def notify_user_signal(
     payload: dict[str, Any],
 ) -> None:
     """Send a signal to the user's open tabs; it is not stored."""
-    envelope = json.dumps(
-        {
-            "user_id": str(user_id),
-            "event": event_type,
-            "data": payload,
-        },
-        separators=(",", ":"),
-        default=str,
-    )
+    signal = {"user_id": str(user_id), "event": event_type, "data": payload}
+    envelope = json.dumps(signal, separators=(",", ":"), default=str)
     if len(envelope.encode("utf-8")) > 7500:
         # Postgres refuses payloads of 8000 bytes or more.
-        envelope = json.dumps(
-            {
-                "user_id": str(user_id),
-                "event": event_type,
-                "data": {"truncated": True},
-            },
-            separators=(",", ":"),
-        )
+        envelope = json.dumps({**signal, "data": {"truncated": True}}, separators=(",", ":"))
     await conn.execute("SELECT pg_notify('wk_user', %s)", (envelope,))
 
 
@@ -182,55 +141,39 @@ async def append_event(
     phase: str | None,
     headline: str | None,
     payload: dict[str, Any],
-) -> tuple[dict[str, Any], bool]:
-    """Append an event with the next ``seq`` of the run; returns ``(event, created)``.
+) -> None:
+    """Append an event with the next ``seq`` of the run.
 
     The same ``event_key`` is stored only once, so a repeated step does not repeat its events.
     """
-    _check_payload_size(payload)
+    if not payload_fits(payload):
+        raise ValueError(f"Run event payload exceeds {MAX_EVENT_PAYLOAD_BYTES} bytes")
 
     # The lock keeps seq without gaps or doubles.
-    run_cur = await conn.execute(
-        "SELECT last_event_seq FROM runs WHERE id = %s FOR UPDATE",
-        (run_id,),
-    )
-    run_row = await run_cur.fetchone()
-    if run_row is None:
+    cur = await conn.execute("SELECT last_event_seq FROM runs WHERE id = %s FOR UPDATE", (run_id,))
+    run = await cur.fetchone()
+    if run is None:
         raise NotFoundError("Run not found.")
-
-    existing_cur = await conn.execute(
-        """
-        SELECT seq, event_key, type, visibility, phase, headline, payload, created_at
-        FROM run_events
-        WHERE run_id = %s AND event_key = %s
-        """,
-        (run_id, event_key),
-    )
-    existing = await existing_cur.fetchone()
-    if existing is not None:
-        return _serialize_event_row(dict(existing)), False
-
-    next_seq = int(run_row["last_event_seq"]) + 1
+    seq = run["last_event_seq"] + 1
     safe_headline = sanitize_template_text(headline, max_len=240) if headline else None
 
-    ins_cur = await conn.execute(
+    cur = await conn.execute(
         """
         INSERT INTO run_events (
             run_id, seq, event_key, type, visibility, phase, headline, payload
         )
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-        RETURNING seq, event_key, type, visibility, phase, headline, payload, created_at
+        ON CONFLICT (run_id, event_key) DO NOTHING
         """,
-        (run_id, next_seq, event_key, event_type, visibility, phase, safe_headline, Jsonb(payload)),
+        (run_id, seq, event_key, event_type, visibility, phase, safe_headline, Jsonb(payload)),
     )
-    inserted = await ins_cur.fetchone()
-    assert inserted is not None
-
+    if cur.rowcount == 0:
+        return
+    await conn.execute("UPDATE runs SET last_event_seq = %s WHERE id = %s", (seq, run_id))
+    hint = {"run_id": str(run_id), "seq": seq, "type": event_type}
     await conn.execute(
-        "UPDATE runs SET last_event_seq = %s WHERE id = %s",
-        (next_seq, run_id),
+        "SELECT pg_notify('wk_events', %s)", (json.dumps(hint, separators=(",", ":")),)
     )
-    event = _serialize_event_row(dict(inserted))
     logger.info(
         "run_step",
         run_id=str(run_id),
@@ -245,12 +188,6 @@ async def append_event(
             if isinstance(value, str | int | float)
         },
     )
-
-    hint = json.dumps(
-        {"run_id": str(run_id), "seq": next_seq, "type": event_type}, separators=(",", ":")
-    )
-    await conn.execute("SELECT pg_notify('wk_events', %s)", (hint,))
-    return event, True
 
 
 async def list_events_for_run(
@@ -271,5 +208,4 @@ async def list_events_for_run(
         """,
         (run_id, after_seq, limit),
     )
-    rows = await cur.fetchall()
-    return [_serialize_event_row(dict(r)) for r in rows]
+    return [{**row, "created_at": row["created_at"].isoformat()} for row in await cur.fetchall()]

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from typing import Any
-from uuid import UUID
 
 import pytest
 
@@ -286,7 +285,6 @@ def test_invented_fetch_failure_and_truncation_are_corrected() -> None:
 
 
 _PASSAGE = EvidenceItem(
-    run_id=UUID(int=1),
     label="E1",
     chunk_id=1,
     page_id=1,
@@ -295,8 +293,6 @@ _PASSAGE = EvidenceItem(
     url="u",
     section_path=("Eiffel Tower",),
     text="The tower was opened in 1889 by Gustave Eiffel's company. It is 330 metres tall.",
-    first_query=None,
-    score=1.0,
 )
 
 

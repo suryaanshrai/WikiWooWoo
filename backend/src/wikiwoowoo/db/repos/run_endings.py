@@ -321,16 +321,11 @@ async def fail_run(
 
 
 async def finalize_run_cancelled(
-    conn: AsyncConnection[Any],
-    *,
-    run_id: uuid.UUID,
-    end_reason: Literal["user_cancelled", "operator_cancelled"] = "user_cancelled",
-    worker_id: str | None = None,
-    browser_ack_seconds: int = 30,
+    conn: AsyncConnection[Any], *, run_id: uuid.UUID, worker_id: str | None = None
 ) -> bool:
-    """Cancel a running run."""
+    """End a running run because its user cancelled it."""
     row = await _finish_running(
-        conn, run_id=run_id, status="cancelled", end_reason=end_reason, worker_id=worker_id
+        conn, run_id=run_id, status="cancelled", end_reason="user_cancelled", worker_id=worker_id
     )
     if row is None:
         return False
@@ -339,10 +334,9 @@ async def finalize_run_cancelled(
         run_id=run_id,
         run=row,
         status="cancelled",
-        end_reason=end_reason,
+        end_reason="user_cancelled",
         event_key="run:cancelled",
         event_type="run.cancelled",
-        browser_ack_seconds=browser_ack_seconds,
     )
     return True
 
@@ -423,10 +417,10 @@ async def cancel_run(
 
     status = row["status"]
     end_reason = row["end_reason"]
+    cancelled = {"run_id": run_id, "status": "cancelled", "end_reason": "user_cancelled"}
 
     if status == "cancelled" and end_reason == "user_cancelled":
-        return {"run_id": run_id, "status": "cancelled", "end_reason": "user_cancelled"}, 200
-
+        return cancelled, 200
     if status in TERMINAL_STATUSES:
         raise ConflictError(
             "Run has already finished.",
@@ -436,7 +430,7 @@ async def cancel_run(
 
     if status in ("queued", "awaiting_clarification"):
         await _cancel_waiting(conn, row, end_reason="user_cancelled")
-        return {"run_id": run_id, "status": "cancelled", "end_reason": "user_cancelled"}, 200
+        return cancelled, 200
 
     await conn.execute(
         """

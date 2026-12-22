@@ -120,7 +120,6 @@ async def emit_run_event(
                 headline=headline,
                 payload=payload,
             )
-            await conn.commit()
     except Exception as exc:
         logger.warning(
             "agent_emit_event_failed",
@@ -138,7 +137,6 @@ async def set_run_phase(deps: AgentDeps, run_id: uuid.UUID, phase: str) -> None:
                 "UPDATE runs SET phase = %s WHERE id = %s AND status = 'running'",
                 (phase, run_id),
             )
-            await conn.commit()
     except Exception as exc:
         logger.warning(
             "agent_set_phase_failed",

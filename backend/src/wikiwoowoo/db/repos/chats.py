@@ -47,21 +47,18 @@ async def create_chat(
     title: str = "New research",
 ) -> dict[str, Any]:
     ctx.require_scope("runs:write")
-    chat_id = new_uuid7()
     cur = await conn.execute(
         """
         INSERT INTO chats (id, user_id, title, status)
         VALUES (%s, %s, %s, 'active')
-        RETURNING id, title, status, last_run_at, created_at, updated_at
+        RETURNING id, title, status, last_run_at, created_at, updated_at,
+                  0 AS run_count, 0 AS active_run_count
         """,
-        (chat_id, ctx.user_id, title),
+        (new_uuid7(), ctx.user_id, title),
     )
     row = await cur.fetchone()
     assert row is not None
-    result: dict[str, Any] = dict(row)
-    result["run_count"] = 0
-    result["active_run_count"] = 0
-    return result
+    return dict(row)
 
 
 async def list_chats(
@@ -159,27 +156,15 @@ async def update_chat(
 ) -> dict[str, Any]:
     """Rename, archive or restore a chat of the user."""
     ctx.require_scope("runs:write")
-    sets: list[str] = ["updated_at = now()"]
-    params: list[Any] = []
-    if title is not None:
-        sets.append("title = %s")
-        params.append(title)
-    if status is not None:
-        sets.append("status = %s")
-        params.append(status)
-
-    params.extend([chat_id, ctx.user_id])
     cur = await conn.execute(
-        f"""
+        """
         UPDATE chats
-        SET {", ".join(sets)}
+        SET title = COALESCE(%s, title), status = COALESCE(%s, status), updated_at = now()
         WHERE id = %s AND user_id = %s
-        RETURNING id
-        """,  # noqa: S608
-        tuple(params),
+        """,
+        (title, status, chat_id, ctx.user_id),
     )
-    row = await cur.fetchone()
-    if row is None:
+    if cur.rowcount == 0:
         raise NotFoundError("Chat not found.")
     return await get_chat_summary(conn, ctx, chat_id)
 
@@ -188,12 +173,12 @@ async def ensure_chat_active_for_run(
     conn: AsyncConnection[Any],
     ctx: UserContext,
     chat_id: uuid.UUID,
-) -> dict[str, Any]:
-    """Raise 404 if the chat is not the user's and 409 if it is archived."""
+) -> None:
+    """Lock the chat; raise 404 if the chat is not the user's and 409 if it is archived."""
     ctx.require_scope("runs:write")
     cur = await conn.execute(
         """
-        SELECT id, title, status, next_ordinal
+        SELECT status
         FROM chats
         WHERE id = %s AND user_id = %s
         FOR UPDATE
@@ -208,4 +193,3 @@ async def ensure_chat_active_for_run(
             "Cannot submit a run to an archived chat.",
             code="chat_archived",
         )
-    return dict(row)

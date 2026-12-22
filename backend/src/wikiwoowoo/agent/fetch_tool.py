@@ -92,7 +92,6 @@ async def _read(deps: AgentDeps, run_id: uuid.UUID, article: _Article) -> dict[s
                 rev_id=article.rev_id or None,
                 reason=skip_reason,
             )
-            await conn.commit()
         return await _not_read(
             deps, run_id, "skipped", article.page_id, article.title, reason=skip_reason
         )
@@ -105,7 +104,6 @@ async def _read(deps: AgentDeps, run_id: uuid.UUID, article: _Article) -> dict[s
             await collection_repo.save_picture(
                 conn, page_id=article.page_id, picture=article.picture
             )
-            await conn.commit()
         outline = await _load_section_outline(deps, article.page_id)
         await emit_run_event(
             deps,

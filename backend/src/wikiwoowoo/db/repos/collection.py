@@ -6,15 +6,17 @@ import asyncio
 import gzip
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
 from pgvector import HalfVector
 from psycopg import AsyncConnection
+from psycopg.rows import class_row
 from psycopg.types.json import Jsonb
 
-from wikiwoowoo.sources.extractor import ExtractedArticle, ExtractedSection
+from wikiwoowoo.indexing.chunker import ChunkingOutput
+from wikiwoowoo.sources.extractor import ExtractedArticle
 
 ACTIVE_RUN_STATUSES = ("queued", "running", "awaiting_clarification")
 
@@ -26,62 +28,24 @@ class ArticleStatus:
     canonical_url: str
     rev_id: int | None
     status: str
-    ingested_at: datetime | None
-    expires_at: datetime | None
-    purged_at: datetime | None
     last_error: str | None
     truncated: bool
     chunk_count: int | None
-    embedding_model: str | None
-    extraction_source: str | None
-    lease_lapsed: bool = False
+    lease_lapsed: bool
 
 
-@dataclass(frozen=True, slots=True)
-class ChunkWrite:
-    section_index: int
-    ordinal: int
-    context_prefix: str
-    text: str
-    token_count: int
-    embedding: Sequence[float]
+_ARTICLE_SQL = """
+    SELECT page_id, title, canonical_url, rev_id, status, last_error, truncated, chunk_count,
+           COALESCE(ingest_lease_expires_at < now(), false) AS lease_lapsed
+    FROM articles
+    WHERE page_id = %s
+"""
 
 
-def _row_to_article_status(row: dict[str, Any]) -> ArticleStatus:
-    return ArticleStatus(
-        page_id=int(row["page_id"]),
-        title=str(row["title"]),
-        canonical_url=str(row["canonical_url"]),
-        rev_id=int(row["rev_id"]) if row.get("rev_id") is not None else None,
-        status=str(row["status"]),
-        ingested_at=row.get("ingested_at"),
-        expires_at=row.get("expires_at"),
-        purged_at=row.get("purged_at"),
-        last_error=row.get("last_error"),
-        truncated=bool(row.get("truncated", False)),
-        chunk_count=int(row["chunk_count"]) if row.get("chunk_count") is not None else None,
-        embedding_model=row.get("embedding_model"),
-        extraction_source=row.get("extraction_source"),
-        lease_lapsed=bool(row.get("lease_lapsed")),
-    )
-
-
-async def get_article_status(
-    conn: AsyncConnection[Any],
-    page_id: int,
-) -> ArticleStatus | None:
-    cur = await conn.execute(
-        """
-        SELECT page_id, title, canonical_url, rev_id, status, ingested_at, expires_at,
-               purged_at, last_error, truncated, chunk_count, embedding_model, extraction_source,
-               ingest_lease_expires_at < now() AS lease_lapsed
-        FROM articles
-        WHERE page_id = %s
-        """,
-        (page_id,),
-    )
-    row = await cur.fetchone()
-    return _row_to_article_status(row) if row is not None else None
+async def get_article_status(conn: AsyncConnection[Any], page_id: int) -> ArticleStatus | None:
+    async with conn.cursor(row_factory=class_row(ArticleStatus)) as cur:
+        await cur.execute(_ARTICLE_SQL, (page_id,))
+        return await cur.fetchone()
 
 
 async def lookup_collection_status(
@@ -89,29 +53,23 @@ async def lookup_collection_status(
     page_ids: Sequence[int],
 ) -> dict[int, dict[str, Any]]:
     """Tell for each page id whether the collection already holds the article."""
-    ids = [int(pid) for pid in page_ids]
-    if not ids:
-        return {}
     cur = await conn.execute(
         """
-        SELECT page_id, rev_id, ingested_at, expires_at,
-               (status = 'ready' AND expires_at > now()) AS reusable
+        SELECT page_id, rev_id, ingested_at, COALESCE(expires_at > now(), false) AS reusable
         FROM articles
         WHERE page_id = ANY(%s)
           AND status = 'ready'
         """,
-        (ids,),
+        (list(page_ids),),
     )
-    rows = await cur.fetchall()
-    out: dict[int, dict[str, Any]] = {}
-    for row in rows:
-        ingested_at: datetime | None = row.get("ingested_at")
-        out[int(row["page_id"])] = {
-            "rev_id": int(row["rev_id"]) if row.get("rev_id") is not None else None,
-            "ingested_at": ingested_at.isoformat() if ingested_at else None,
-            "reusable": bool(row.get("reusable", False)),
+    return {
+        row["page_id"]: {
+            "rev_id": row["rev_id"],
+            "ingested_at": row["ingested_at"].isoformat() if row["ingested_at"] else None,
+            "reusable": row["reusable"],
         }
-    return out
+        for row in await cur.fetchall()
+    }
 
 
 async def link_run_article(
@@ -147,33 +105,22 @@ async def get_reusable_article(
     With ``run_id`` it is locked and linked to the run in the same transaction, so the purge job
     cannot delete it between the check and the link.
     """
-    cur = await conn.execute(
-        """
-        SELECT page_id, title, canonical_url, rev_id, status, ingested_at, expires_at,
-               purged_at, last_error, truncated, chunk_count, embedding_model, extraction_source
-        FROM articles
-        WHERE page_id = %s
-          AND status = 'ready'
-          AND expires_at > now()
-        FOR SHARE
-        """,
-        (page_id,),
-    )
-    row = await cur.fetchone()
-    if row is None:
-        return None
-    status = _row_to_article_status(row)
-    if run_id is not None:
+    async with conn.cursor(row_factory=class_row(ArticleStatus)) as cur:
+        await cur.execute(
+            f"{_ARTICLE_SQL} AND status = 'ready' AND expires_at > now() FOR SHARE", (page_id,)
+        )
+        article = await cur.fetchone()
+    if article is not None and run_id is not None:
         await link_run_article(
             conn,
             run_id=run_id,
-            page_id=status.page_id,
+            page_id=page_id,
             relation="reused",
-            title=status.title,
-            url=status.canonical_url,
-            rev_id=status.rev_id,
+            title=article.title,
+            url=article.canonical_url,
+            rev_id=article.rev_id,
         )
-    return status
+    return article
 
 
 async def try_claim_article(
@@ -196,15 +143,15 @@ async def try_claim_article(
             SET status = 'ingesting',
                 title = EXCLUDED.title,
                 canonical_url = EXCLUDED.canonical_url,
-                ingest_owner_run = %s,
-                ingest_lease_expires_at = now() + (%s * interval '1 second'),
+                ingest_owner_run = EXCLUDED.ingest_owner_run,
+                ingest_lease_expires_at = EXCLUDED.ingest_lease_expires_at,
                 last_error = NULL
             WHERE articles.status IN ('failed', 'purged')
                OR (articles.status = 'ready' AND articles.expires_at <= now())
                OR (articles.status = 'ingesting' AND articles.ingest_lease_expires_at < now())
         RETURNING page_id
         """,
-        (page_id, title, canonical_url, run_id, lease_seconds, run_id, lease_seconds),
+        (page_id, title, canonical_url, run_id, lease_seconds),
     )
     return (await cur.fetchone()) is not None
 
@@ -234,13 +181,12 @@ async def publish_article(
     conn: AsyncConnection[Any],
     *,
     article: ExtractedArticle,
-    sections: Sequence[ExtractedSection],
-    chunks: Sequence[ChunkWrite],
+    chunked: ChunkingOutput,
+    vectors: Sequence[Sequence[float]],
     raw_html: bytes | None,
     embedding_model: str,
     run_id: UUID,
     index_ttl: timedelta = timedelta(days=7),
-    truncated: bool = False,
 ) -> bool:
     """Save the article with its sections and chunks in one transaction.
 
@@ -248,7 +194,7 @@ async def publish_article(
     """
     # Megabytes of HTML: off the event loop, and before the row lock is taken.
     raw_gz = await asyncio.to_thread(gzip.compress, raw_html, 6) if raw_html is not None else None
-    owner_cur = await conn.execute(
+    cur = await conn.execute(
         """
         SELECT 1
         FROM articles
@@ -259,23 +205,15 @@ async def publish_article(
         """,
         (article.page_id, run_id),
     )
-    if await owner_cur.fetchone() is None:
+    if await cur.fetchone() is None:
         return False
-
-    ttl_seconds = max(1, int(index_ttl.total_seconds()))
-    exp_cur = await conn.execute(
-        "SELECT now() + (%s * interval '1 second') AS expires_at",
-        (ttl_seconds,),
-    )
-    exp_row = await exp_cur.fetchone()
-    expires_at = exp_row["expires_at"] if exp_row else None
 
     await conn.execute("DELETE FROM chunks WHERE page_id = %s", (article.page_id,))
     await conn.execute("DELETE FROM sections WHERE page_id = %s", (article.page_id,))
 
     section_ids: list[int] = []
-    for ord_idx, sec in enumerate(sections):
-        scur = await conn.execute(
+    for ordinal, section in enumerate(article.sections):
+        cur = await conn.execute(
             """
             INSERT INTO sections (
                 page_id, rev_id, ordinal, path, anchor, anchor_verified, level, has_table
@@ -286,42 +224,41 @@ async def publish_article(
             (
                 article.page_id,
                 article.rev_id,
-                ord_idx,
-                list(sec.path),
-                sec.anchor,
-                sec.anchor_verified,
-                sec.level,
-                sec.has_table,
+                ordinal,
+                list(section.path),
+                section.anchor,
+                section.anchor_verified,
+                section.level,
+                section.has_table,
             ),
         )
-        srow = await scur.fetchone()
-        assert srow is not None
-        section_ids.append(int(srow["id"]))
+        section_row = await cur.fetchone()
+        assert section_row is not None
+        section_ids.append(section_row["id"])
 
-    for ch in chunks:
-        sec_id = section_ids[ch.section_index]
+    for chunk, vector in zip(chunked.chunks, vectors, strict=True):
         await conn.execute(
             """
             INSERT INTO chunks (
                 page_id, rev_id, section_id, ordinal, context_prefix,
                 text, token_count, embedding, expires_at
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now() + %s)
             """,
             (
                 article.page_id,
                 article.rev_id,
-                sec_id,
-                ch.ordinal,
-                ch.context_prefix,
-                ch.text,
-                ch.token_count,
-                HalfVector(ch.embedding),
-                expires_at,
+                section_ids[chunk.section_index],
+                chunk.ordinal,
+                chunk.context_prefix,
+                chunk.text,
+                chunk.token_count,
+                HalfVector(vector),
+                index_ttl,
             ),
         )
 
-    if raw_gz is not None and raw_html is not None:
+    if raw_html is not None:
         await conn.execute(
             """
             INSERT INTO article_sources (page_id, rev_id, raw_html_gz, raw_bytes, fetched_at)
@@ -355,7 +292,7 @@ async def publish_article(
             ingest_lease_expires_at = NULL,
             last_error = NULL,
             ingested_at = now(),
-            expires_at = %s,
+            expires_at = now() + %s,
             purged_at = NULL
         WHERE page_id = %s
         """,
@@ -367,10 +304,10 @@ async def publish_article(
             article.extraction_source,
             article.extractor_version,
             article.content_sha256,
-            bool(truncated or article.truncated),
+            chunked.truncated or article.truncated,
             embedding_model,
-            len(chunks),
-            expires_at,
+            len(chunked.chunks),
+            index_ttl,
             article.page_id,
         ),
     )
@@ -391,9 +328,10 @@ async def publish_article(
 async def save_picture(
     conn: AsyncConnection[Any], *, page_id: int, picture: dict[str, Any] | None
 ) -> None:
+    value = Jsonb(picture) if picture else None
     await conn.execute(
         "UPDATE articles SET picture = %s WHERE page_id = %s AND picture IS DISTINCT FROM %s",
-        (Jsonb(picture) if picture else None, page_id, Jsonb(picture) if picture else None),
+        (value, page_id, value),
     )
 
 
@@ -434,7 +372,7 @@ async def purge_expired_batch(
 
     A failed or abandoned re-fetch keeps the old rows and their ``expires_at``, so those count too.
     """
-    vcur = await conn.execute(
+    cur = await conn.execute(
         """
         SELECT a.page_id
         FROM articles a
@@ -454,10 +392,9 @@ async def purge_expired_batch(
         """,
         (list(ACTIVE_RUN_STATUSES), batch_size),
     )
-    rows = await vcur.fetchall()
-    if not rows:
+    victim_ids = [row["page_id"] for row in await cur.fetchall()]
+    if not victim_ids:
         return 0
-    victim_ids = [int(r["page_id"]) for r in rows]
 
     await conn.execute("DELETE FROM chunks WHERE page_id = ANY(%s)", (victim_ids,))
     await conn.execute("DELETE FROM sections WHERE page_id = ANY(%s)", (victim_ids,))

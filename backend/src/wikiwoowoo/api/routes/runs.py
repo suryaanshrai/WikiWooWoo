@@ -33,7 +33,6 @@ from wikiwoowoo.db.repos import limits as limits_repo
 from wikiwoowoo.db.repos import run_clarifications, run_endings, run_submission
 from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.db.repos import users as users_repo
-from wikiwoowoo.db.repos.service_flags import get_service_flags
 from wikiwoowoo.llm.presets import drop_models_without_key, load_presets_config
 
 logger = structlog.get_logger(__name__)
@@ -122,7 +121,6 @@ async def submit_run(
             global_daily_cap_usd=state.settings.GLOBAL_DAILY_SPEND_CAP_USD,
             per_user_max_active_runs=state.settings.PER_USER_MAX_ACTIVE_RUNS,
         )
-        await conn.commit()
 
     wk_runs_submitted_total.labels(
         mode=mode,
@@ -161,7 +159,6 @@ async def list_runs(
             limit=limit,
             cursor=cursor,
         )
-        await conn.commit()
     return PaginatedRunsResponse(
         items=[RunSummaryItem(**r) for r in rows],
         next_cursor=next_cursor,
@@ -177,16 +174,13 @@ async def get_run_detail(
     include_events: Annotated[bool, Query()] = True,
 ) -> RunDetailResponse:
     async with state.pools.app_pool.connection() as conn:
-        flags = await get_service_flags(conn)
         detail = await runs_repo.get_run_detail(
             conn,
             ctx,
             run_id,
             include_events=include_events,
             per_user_max_active_runs=state.settings.PER_USER_MAX_ACTIVE_RUNS,
-            spend_capped=flags.spend_capped,
         )
-        await conn.commit()
     return RunDetailResponse(**detail)
 
 
@@ -215,7 +209,6 @@ async def reply_clarification(
             message="Too many run control requests.",
         )
 
-        flags = await get_service_flags(conn)
         result, first_accept = await run_clarifications.reply_clarification(
             conn,
             ctx,
@@ -223,9 +216,7 @@ async def reply_clarification(
             option_id=body.option_id,
             free_text=body.free_text,
             per_user_max_active_runs=state.settings.PER_USER_MAX_ACTIVE_RUNS,
-            spend_capped=flags.spend_capped,
         )
-        await conn.commit()
 
     payload = ClarificationReplyResponse(**result)
     if first_accept:
@@ -261,7 +252,6 @@ async def cancel_run(
         )
 
         result, http_status = await run_endings.cancel_run(conn, ctx, run_id)
-        await conn.commit()
 
     payload = CancelRunResponse(**result)
     return JSONResponse(
