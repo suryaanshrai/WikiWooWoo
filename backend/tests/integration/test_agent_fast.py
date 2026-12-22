@@ -11,7 +11,6 @@ from evals.fakes import (
     FakeGateway,
     FakeWikimedia,
     ScriptedModel,
-    make_agent_settings,
     make_analysis,
     make_answer,
     make_article,
@@ -99,15 +98,6 @@ async def test_fast_answer_survives_the_purge_of_its_article(agent_env: dict[str
                 "gaps": [],
                 "summary": "Python was created in 1991. Guido van Rossum designed it.",
                 "topics": ["Python", "Programming Languages"],
-            }
-        if stage == "judge":
-            return {
-                "verdict": "pass",
-                "claim_judgments": [{"claim_no": 1, "verdict": "supported", "note": "ok"}],
-                "sub_question_coverage": [],
-                "missing_aspects": [],
-                "suggested_queries": [],
-                "summary": "Grounded.",
             }
         raise AssertionError(f"Unexpected call {stage}/{call_key}")
 
@@ -346,7 +336,6 @@ async def test_crash_while_writing_does_not_repeat_searches_lookups_or_fetches(
         agent_env,
         wiki=wiki,
         gateway=FakeGateway(script),
-        settings=make_agent_settings(FAST_LIGHT_JUDGE_ENABLED=False),
     )
     row = await submit_and_admit(
         agent_env["app_pool"], agent_env["ctx"], question=_HEIGHTS, mode="fast", interactive=False
@@ -442,7 +431,6 @@ async def test_follow_up_is_rewritten_once_from_the_chat_also_after_a_crash(
         agent_env,
         wiki=go_wiki(),
         gateway=FakeGateway(script),
-        settings=make_agent_settings(FAST_LIGHT_JUDGE_ENABLED=False),
     )
     row = await submit_and_admit(
         agent_env["app_pool"],

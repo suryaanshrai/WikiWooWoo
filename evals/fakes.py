@@ -173,9 +173,6 @@ def make_agent_settings(**overrides: Any) -> Settings:
         "SMTP_PORT": 1025,
         "SMTP_FROM": "noreply@example.com",
         "RUN_COST_CAP_USD": Decimal("0.50"),
-        "FAST_CLARIFY_POSITION": "before_search",
-        "FAST_VALIDATOR_ENABLED": True,
-        "FAST_LIGHT_JUDGE_ENABLED": True,
     }
     base.update(overrides)
     return Settings(**base)

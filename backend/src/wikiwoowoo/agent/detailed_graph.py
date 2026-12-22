@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
@@ -38,7 +39,6 @@ from wikiwoowoo.agent.shared_nodes import (
     call_model,
     make_shared_nodes,
     needs_clarification,
-    support_by_claim_text,
 )
 from wikiwoowoo.agent.state import ResearchState
 from wikiwoowoo.core.logging import get_logger
@@ -54,6 +54,16 @@ DETAILED_EVIDENCE_LIMIT = 24
 MAX_RESEARCH_TURNS = 10
 MIN_REMAINING_STEPS_TO_CONTINUE = 12
 MIN_REMAINING_STEPS_FOR_REVISION = 16
+
+
+def _support_by_claim_text(draft: Mapping[str, Any], verdict: JudgeVerdict) -> dict[str, str]:
+    """Judge verdicts keyed by claim text, because claim numbers change after a rewrite."""
+    texts = [str(cl["text"]) for sec in draft["sections"] for cl in sec["claims"]]
+    return {
+        texts[cj.claim_no - 1]: cj.verdict
+        for cj in verdict.claim_judgments
+        if 1 <= cj.claim_no <= len(texts)
+    }
 
 
 def _unsupported_texts(state: ResearchState) -> set[str]:
@@ -260,7 +270,6 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
                     searches_left=budget.searches_left,
                     fetches_left=budget.fetches_left,
                     revision_round=revision_round,
-                    light=False,
                 ),
                 call_key=f"judge:{revision_round}",
                 answering=True,
@@ -285,7 +294,7 @@ def build_detailed_graph(deps: AgentDeps, *, checkpointer: Any) -> Any:
         )
         updates: dict[str, Any] = {
             "judge_verdict": verdict.model_dump(),
-            "claim_support": support_by_claim_text(draft, verdict),
+            "claim_support": _support_by_claim_text(draft, verdict),
             "revision_triggered": False,
             **budget.counters(),
         }

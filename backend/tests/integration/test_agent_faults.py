@@ -5,13 +5,13 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+import psycopg
 import pytest
 from evals.fakes import (
     FakeEmbeddings,
     FakeGateway,
     FakeWikimedia,
     ScriptedModel,
-    make_agent_settings,
     make_analysis,
     make_answer,
     make_article,
@@ -22,6 +22,7 @@ from evals.fakes import (
 )
 from langchain_core.exceptions import ModelAuthenticationError
 from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from tests.integration.agent_helpers import (
     GO,
@@ -250,7 +251,6 @@ async def test_shipped_fast_preset_serves_every_stage_the_graph_calls(
     )
     await runner(execution_context(agent_env, row))
     assert sorted(wiki.fetch_calls) == [600, 601, 602]
-    assert len(script.prompts["judge"]) == 1
     assert (await load_detail(agent_env, row["id"]))["status"] == "completed"
 
 
@@ -337,6 +337,22 @@ async def test_failed_search_is_a_headline(agent_env: dict[str, Any]) -> None:
     ]
 
 
+async def _admit_after_clarification(
+    env: dict[str, Any], wiki: FakeWikimedia, script: ScriptedModel
+) -> dict[str, Any]:
+    paused = await run_question(
+        env, wiki, script, question="Tell me about Apple", mode="fast", interactive=True
+    )
+    async with env["app_pool"].connection() as conn:
+        await run_clarifications.reply_clarification(
+            conn, env["ctx"], paused["run_id"], option_id="m2"
+        )
+        row = await run_queue.admit_next_run(conn, worker_id="w-test")
+        await conn.commit()
+    assert row is not None
+    return row
+
+
 async def test_error_inside_the_graph_does_not_restart_a_resumed_run(
     agent_env: dict[str, Any],
 ) -> None:
@@ -346,25 +362,71 @@ async def test_error_inside_the_graph_does_not_restart_a_resumed_run(
         write=ValueError("a bug, not an old checkpoint"),
     )
     wiki = apple_wiki()
-    paused = await run_question(
-        agent_env, wiki, script, question="Tell me about Apple", mode="fast", interactive=True
-    )
-    async with agent_env["app_pool"].connection() as conn:
-        await run_clarifications.reply_clarification(
-            conn, agent_env["ctx"], paused["run_id"], option_id="m2"
-        )
-        row = await run_queue.admit_next_run(conn, worker_id="w-test")
-        await conn.commit()
-    assert row is not None
+    row = await _admit_after_clarification(agent_env, wiki, script)
     runner = make_runner(
         agent_env,
         wiki=wiki,
         gateway=FakeGateway(script),
-        settings=make_agent_settings(FAST_LIGHT_JUDGE_ENABLED=False),
     )
     with pytest.raises(ValueError, match="a bug"):
         await runner(execution_context(agent_env, row))
     assert len(script.prompts["analyze"]) == 1
+
+
+def _apple_script() -> ScriptedModel:
+    return ScriptedModel(
+        analyze=make_analysis(ambiguity_suspected=True, subject_term="Apple"),
+        score=make_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, 0.4)),
+        write=make_answer(("An apple is an edible fruit.", "E1")),
+    )
+
+
+@pytest.mark.parametrize(("kind", "blob"), [("msgpack", b"\xc1"), ("a-newer-format", b"")])
+async def test_unreadable_checkpoint_starts_the_run_again(
+    agent_env: dict[str, Any], kind: str, blob: bytes
+) -> None:
+    wiki, script = apple_wiki(), _apple_script()
+    row = await _admit_after_clarification(agent_env, wiki, script)
+    async with agent_env["app_pool"].connection() as conn:
+        cur = await conn.execute(
+            "UPDATE checkpoint_blobs SET type = %s, blob = %s "
+            "WHERE thread_id = %s AND type = 'msgpack'",
+            (kind, blob, str(row["id"])),
+        )
+        await conn.commit()
+        assert cur.rowcount > 0
+    runner = make_runner(agent_env, wiki=wiki, gateway=FakeGateway(script))
+    await runner(execution_context(agent_env, row))
+    assert len(script.prompts["analyze"]) == 2
+    detail = await load_detail(agent_env, row["id"])
+    assert detail["status"] == "completed"
+    assert detail["answer"]["interpretation"] == "Apple (fruit)"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        psycopg.errors.UndefinedTable('relation "checkpoints" does not exist'),
+        psycopg.OperationalError("the connection is lost while reading a checkpoint"),
+    ],
+)
+async def test_database_error_on_resume_keeps_the_saved_work(
+    agent_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    wiki, script = apple_wiki(), _apple_script()
+    row = await _admit_after_clarification(agent_env, wiki, script)
+    runner = make_runner(agent_env, wiki=wiki, gateway=FakeGateway(script))
+
+    async def broken_read(*_args: Any) -> Any:
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncPostgresSaver, "aget_tuple", broken_read)
+        with pytest.raises(type(error)):
+            await runner(execution_context(agent_env, row))
+    await runner(execution_context(agent_env, row))
+    assert len(script.prompts["analyze"]) == 1
+    assert (await load_detail(agent_env, row["id"]))["status"] == "completed"
 
 
 async def test_unexpected_search_error_is_settled_and_the_run_goes_on(
@@ -415,7 +477,6 @@ async def test_query_embedding_holds_no_connection_and_may_fail(
         agent_env,
         wiki=go_wiki(),
         gateway=FakeGateway(script),
-        settings=make_agent_settings(FAST_LIGHT_JUDGE_ENABLED=False),
     )
     backend = _WatchedBackend(agent_env["app_pool"], broken=broken)
     runner._deps.embeddings._backend = backend

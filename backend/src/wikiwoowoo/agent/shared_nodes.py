@@ -35,7 +35,6 @@ from wikiwoowoo.agent.schemas import (
     AnalyzeInitialOutput,
     AnswerDraft,
     ClarificationReply,
-    JudgeVerdict,
 )
 from wikiwoowoo.agent.search_tools import lookup_candidates, lookup_titles
 from wikiwoowoo.agent.state import FLOW_VERSION, ResearchState
@@ -116,16 +115,6 @@ def _attempt_key(state: ResearchState) -> str:
     retries = int(state.get("writer_retries") or 0)
     revision = int(state.get("revision_round") or 0)
     return f"r{revision}:{retries}" if revision else str(retries)
-
-
-def support_by_claim_text(draft: Mapping[str, Any], verdict: JudgeVerdict) -> dict[str, str]:
-    """Judge verdicts keyed by claim text, because claim numbers change after a rewrite."""
-    texts = [str(cl["text"]) for sec in draft["sections"] for cl in sec["claims"]]
-    return {
-        texts[cj.claim_no - 1]: cj.verdict
-        for cj in verdict.claim_judgments
-        if 1 <= cj.claim_no <= len(texts)
-    }
 
 
 def _claim_rows(
@@ -209,11 +198,8 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
             entries,
             several_subjects=subjects is not None,
         )
-        may_ask = state["interactive"] and (
-            mode == "detailed" or deps.settings.FAST_CLARIFY_POSITION != "off"
-        )
         updates: dict[str, Any] = {"ambiguity_options": options} if is_ambiguous else {}
-        if len(options) >= 2 and not resolved and not (is_ambiguous and may_ask):
+        if len(options) >= 2 and not resolved and not (is_ambiguous and state["interactive"]):
             updates |= assume_meaning(options)
             updates["pinned_page_ids"] += other_subjects(subjects or [], options)
         return updates
@@ -458,7 +444,6 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
         evidence = await load_evidence_by_label(deps, run_id)
         retries = int(state.get("writer_retries") or 0)
         attempt = _attempt_key(state)
-        enforce = True if mode == "detailed" else bool(deps.settings.FAST_VALIDATOR_ENABLED)
         has_budget = (not state.get("cost_cap_hit", False)) and state.get("remaining_steps", 20) > 6
         with observe("check_citations", "evaluator", input=raw_draft) as step:
             result = validate_citations(
@@ -466,7 +451,6 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
                 evidence,
                 retry_count=retries,
                 has_retry_budget=has_budget,
-                enforce_rejection=enforce,
                 question=" ".join(
                     [retrieval_query(state), *(state.get("other_interpretations") or [])]
                 ),

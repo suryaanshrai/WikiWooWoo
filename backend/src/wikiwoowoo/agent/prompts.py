@@ -376,14 +376,12 @@ def build_judge_messages(
     searches_left: int,
     fetches_left: int,
     revision_round: int,
-    light: bool = False,
 ) -> list[BaseMessage]:
-    role = "light annotate-only groundedness checker" if light else "independent groundedness judge"
     system = (
-        f"You are an {role}. For each numbered claim, check whether its cited <passage> "
-        "blocks entail it (supported, partial, or unsupported). Score each sub-question "
-        "(covered, partial, or missing). Set verdict='revise' only when material claims "
-        "are unsupported or important sub-questions are missing coverage and Wikipedia "
+        "You are an independent groundedness judge. For each numbered claim, check whether its "
+        "cited <passage> blocks entail it (supported, partial, or unsupported). Score each "
+        "sub-question (covered, partial, or missing). Set verdict='revise' only when material "
+        "claims are unsupported or important sub-questions are missing coverage and Wikipedia "
         "could supply the missing evidence; otherwise verdict='pass'.\n\n" + UNTRUSTED_DATA_CLAUSE
     )
     claim_lines: list[str] = []

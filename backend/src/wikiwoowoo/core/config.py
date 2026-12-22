@@ -165,9 +165,6 @@ class Settings(BaseSettings):
     EMBEDDING_DIMENSIONS: int = Field(default=1536, ge=1536, le=1536)
     RETRIEVAL_STRATEGY_FAST: str = "R3"
     RETRIEVAL_STRATEGY_DETAILED: str = "R3"
-    FAST_CLARIFY_POSITION: Literal["before_search", "after_search", "off"] = "before_search"
-    FAST_VALIDATOR_ENABLED: bool = True
-    FAST_LIGHT_JUDGE_ENABLED: bool = False
 
     WIKIMEDIA_RATE_PER_MIN: int = Field(default=150, ge=1)
     SEARCH_CANDIDATES: int = Field(default=10, ge=1)

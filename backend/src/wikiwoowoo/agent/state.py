@@ -7,7 +7,8 @@ from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from langgraph.managed import RemainingSteps
 
-FLOW_VERSION = 3
+# A saved run of another version starts over, so raise this when a graph or its state changes.
+FLOW_VERSION = 4
 
 
 class ResearchState(TypedDict):

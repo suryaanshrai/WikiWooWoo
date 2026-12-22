@@ -268,13 +268,12 @@ SEARCH_READ_FINISH = [
 ]
 
 
-@pytest.mark.parametrize("mode", ["fast", "detailed"])
 @pytest.mark.parametrize(
     "error",
     [ProviderUnavailableError("down"), InvalidModelOutputError("bad"), CostReserveReachedError("")],
 )
 async def test_answer_is_kept_when_the_judge_call_fails(
-    agent_env: dict[str, Any], mode: str, error: Exception
+    agent_env: dict[str, Any], error: Exception
 ) -> None:
     script = ScriptedModel(
         analyze=make_analysis(),
@@ -287,8 +286,7 @@ async def test_answer_is_kept_when_the_judge_call_fails(
         go_wiki(),
         script,
         question="Who designed Go?",
-        mode=mode,
-        FAST_LIGHT_JUDGE_ENABLED=True,
+        mode="detailed",
     )
     assert detail["status"] in ("completed", "completed_with_gaps")
     assert len(detail["answer"]["citations"]) == 1

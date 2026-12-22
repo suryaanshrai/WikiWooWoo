@@ -30,15 +30,9 @@ async def run_question(
     mode: str,
     interactive: bool = False,
     chat_id: uuid.UUID | None = None,
-    **settings: Any,
 ) -> dict[str, Any]:
     """Run one question to its end (or its clarification pause) and return the run detail."""
-    runner = make_runner(
-        env,
-        wiki=wiki,
-        gateway=FakeGateway(script),
-        settings=make_agent_settings(**({"FAST_LIGHT_JUDGE_ENABLED": False} | settings)),
-    )
+    runner = make_runner(env, wiki=wiki, gateway=FakeGateway(script))
     row = await submit_and_admit(
         env["app_pool"],
         env["ctx"],

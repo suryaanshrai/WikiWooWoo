@@ -145,7 +145,7 @@ class ClaimJudgment(StrictLLMOutput):
 
 
 class JudgeVerdict(StrictLLMOutput):
-    """Independent groundedness & coverage audit produced by ``judge`` / ``light_judge``."""
+    """Independent groundedness & coverage audit produced by ``judge``."""
 
     verdict: Literal["pass", "revise"]
     claim_judgments: list[ClaimJudgment]

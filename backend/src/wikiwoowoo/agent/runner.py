@@ -11,6 +11,7 @@ from typing import Any
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
+from ormsgpack import MsgpackDecodeError
 
 from wikiwoowoo.agent.deps import AgentDeps
 from wikiwoowoo.agent.detailed_graph import build_detailed_graph
@@ -41,6 +42,9 @@ RECURSION_LIMIT = 60
 # Earlier questions of the chat: the newest with answer and gaps, older ones with a summary only.
 HISTORY_QUESTIONS = 10
 HISTORY_FULL_ANSWERS = 2
+
+# Damaged data, or a storage format of another LangGraph version. Never a database error.
+UNREADABLE_CHECKPOINT = (MsgpackDecodeError, NotImplementedError)
 
 
 def _build_initial_state(
@@ -109,23 +113,6 @@ def _extract_interrupt_payload(part: Any) -> dict[str, Any] | None:
     return None
 
 
-def _is_checkpoint_compat_error(exc: BaseException) -> bool:
-    """Whether the saved state was written by an older version that this one cannot read."""
-    name = type(exc).__name__.lower()
-    msg = str(exc).lower()
-    if any(
-        token in name
-        for token in ("msgpack", "unpickl", "deserial", "typed", "decode", "valueerror")
-    ):
-        return True
-    if any(
-        token in msg
-        for token in ("not allowed", "strict msgpack", "checkpoint", "flow_version", "missing key")
-    ):
-        return True
-    return False
-
-
 class AgentRunner:
     def __init__(
         self,
@@ -180,11 +167,9 @@ class AgentRunner:
         """The saved graph state, or None when this version of the code cannot continue it."""
         try:
             snap = await graph.aget_state(config)
-        except Exception as exc:
-            if not _is_checkpoint_compat_error(exc):
-                raise
+        except UNREADABLE_CHECKPOINT as exc:
             logger.warning(
-                "resume_checkpoint_incompatible",
+                "resume_checkpoint_unreadable",
                 run_id=str(run_id),
                 error_type=type(exc).__name__,
             )

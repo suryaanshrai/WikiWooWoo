@@ -145,7 +145,6 @@ def test_untrusted_text_is_escaped_in_every_prompt() -> None:
             searches_left=1,
             fetches_left=1,
             revision_round=0,
-            light=True,
         ),
         build_rewrite_messages(
             question="Q",

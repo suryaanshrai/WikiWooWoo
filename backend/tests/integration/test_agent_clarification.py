@@ -9,7 +9,6 @@ from evals.fakes import (
     FakeGateway,
     FakeWikimedia,
     ScriptedModel,
-    make_agent_settings,
     make_analysis,
     make_answer,
     make_article,
@@ -499,7 +498,6 @@ async def test_clarified_meaning_decides_what_is_searched_read_and_retrieved(
         agent_env,
         wiki=wiki,
         gateway=FakeGateway(script),
-        settings=make_agent_settings(FAST_LIGHT_JUDGE_ENABLED=False),
     )
     await runner(execution_context(agent_env, row))
 
@@ -539,7 +537,6 @@ async def test_answered_clarification_survives_a_crash_before_the_resume(
         agent_env,
         wiki=wiki,
         gateway=FakeGateway(script),
-        settings=make_agent_settings(FAST_LIGHT_JUDGE_ENABLED=False),
     )
     await runner(execution_context(agent_env, row))
     detail = await load_detail(agent_env, row["id"])
@@ -590,7 +587,6 @@ async def test_second_compared_subject_is_not_a_meaning_of_the_ambiguous_one(
             agent_env,
             wiki=wiki,
             gateway=FakeGateway(script),
-            settings=make_agent_settings(FAST_LIGHT_JUDGE_ENABLED=False),
         )(execution_context(agent_env, row))
     else:
         assert detail["answer"]["other_interpretations"] == ["Apple (fruit)"]

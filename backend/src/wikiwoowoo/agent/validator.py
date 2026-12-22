@@ -236,10 +236,11 @@ def validate_citations(
 ) -> ValidationResult:
     """Turn evidence labels into citations and reject facts that cite nothing.
 
-    With ``enforce_rejection=False`` (used by one evaluation arm) uncited facts are kept, but
-    unknown labels are still dropped. With ``judged=False`` no model reviews the draft
-    after this: a number that the cited passages lack is reported as a gap, and an unsupported
-    summary sentence is removed without asking the writer again.
+    With ``enforce_rejection=False`` uncited facts are kept, but unknown labels are still dropped:
+    the last step only numbers the citations of a draft that was already checked. With
+    ``judged=False`` no model reviews the draft after this: a number that the cited passages lack
+    is reported as a gap, and an unsupported summary sentence is removed without asking the writer
+    again.
     """
     checked = draft.model_copy(deep=True)
     checked.gaps = [gap for gap in checked.gaps if gap.detail.strip()]
