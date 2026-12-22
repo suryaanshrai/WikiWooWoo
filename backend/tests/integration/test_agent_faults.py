@@ -8,28 +8,30 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from evals.fakes import (
+    FakeEmbeddings,
+    FakeGateway,
+    FakeWikimedia,
+    ScriptedModel,
+    make_agent_settings,
+    make_analysis,
+    make_answer,
+    make_article,
+    make_meanings,
+    make_page,
+    make_runner,
+)
 from langchain_core.exceptions import ModelAuthenticationError
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableLambda
 
 from tests.integration.agent_helpers import (
     GO,
-    FakeGateway,
-    FakeWikimedia,
-    HashEmbeddingBackend,
-    ScriptedModel,
-    _meanings,
     apple_wiki,
     execution_context,
     go_wiki,
     load_detail,
     load_events,
-    make_agent_settings,
-    make_analysis,
-    make_answer,
-    make_article,
-    make_page,
-    make_runner,
     run_question,
     submit_and_admit,
 )
@@ -388,7 +390,7 @@ async def test_error_inside_the_graph_does_not_restart_a_resumed_run(
 ) -> None:
     script = ScriptedModel(
         analyze=make_analysis(ambiguity_suspected=True, subject_term="Apple"),
-        score=_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, 0.4)),
+        score=make_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, 0.4)),
         write=ValueError("a bug, not an old checkpoint"),
     )
     wiki = apple_wiki()
@@ -433,7 +435,7 @@ async def test_unexpected_search_error_is_settled_and_the_run_goes_on(
         assert [r["state"] for r in await cur.fetchall()] == ["failed"]
 
 
-class _WatchedBackend(HashEmbeddingBackend):
+class _WatchedBackend(FakeEmbeddings):
     """Notes how many pooled connections are in use during a query embedding."""
 
     def __init__(self, pool: Any, *, broken: bool = False) -> None:
