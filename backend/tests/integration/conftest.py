@@ -11,6 +11,7 @@ import httpx
 import psycopg
 import pytest
 import pytest_asyncio
+from evals.run import require_eval_db
 from psycopg.rows import dict_row
 
 from tests.integration.helpers import Env, make_settings, reset_tables
@@ -40,20 +41,14 @@ def test_db_url() -> Iterator[str]:
     target_db = os.environ.get("WK_TEST_DB", "wikiwoowoo_test")
     target_url = _swap_db_name(admin_url, target_db)
 
-    with psycopg.connect(admin_url, autocommit=True) as conn:
-        conn.execute(
-            """
-            SELECT pg_terminate_backend(pid)
-            FROM pg_stat_activity
-            WHERE datname = %s AND pid <> pg_backend_pid()
-            """,
-            (target_db,),
-        )
-        conn.execute(f"DROP DATABASE IF EXISTS {target_db}")
-        conn.execute(f"CREATE DATABASE {target_db} ENCODING 'UTF8' TEMPLATE template0")
+    require_eval_db(target_url)
 
-    run_migrations(target_url)
-    yield target_url
+    with psycopg.connect(admin_url, autocommit=True) as conn:
+        conn.execute(f"DROP DATABASE IF EXISTS {target_db} WITH (FORCE)")
+        conn.execute(f"CREATE DATABASE {target_db} ENCODING 'UTF8' TEMPLATE template0")
+        run_migrations(target_url)
+        yield target_url
+        conn.execute(f"DROP DATABASE {target_db} WITH (FORCE)")
 
 
 @pytest.fixture()

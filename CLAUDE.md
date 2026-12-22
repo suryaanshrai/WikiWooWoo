@@ -24,4 +24,4 @@ MYPYPATH="src:.." uv run mypy --explicit-package-bases src tests ../evals   # us
 cd ../frontend && npm test && npm run build && npm run e2e
 ```
 
-Integration tests need their own database per parallel run: set `WK_TEST_DB`.
+Integration tests need their own database per parallel run: set `WK_TEST_DB` to a name with `test` in it. It is dropped after the run.
