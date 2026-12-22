@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "sequence",
   "meta": {
-    "title": "How does the browser learn what happens, and what if nobody is watching?",
+    "title": "Live Updates and Notifications",
     "output": "live.html",
     "locale": "en",
     "quality_profile": "showcase",
