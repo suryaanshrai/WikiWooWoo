@@ -229,17 +229,13 @@ _FULL_ANSWER = make_answer(
 
 def _heights_wiki(**over: Any) -> FakeWikimedia:
     """The first search finds K2 only; searching for "Mount Everest" finds Everest too."""
-    return FakeWikimedia(
-        **(
-            {
-                "search_candidates": [_K2[0]],
-                "results": {"Mount Everest": [_K2[0], _EVEREST[0]]},
-                "lookup_entries": [_K2[1], _EVEREST[1]],
-                "articles": {11: _K2[2], 12: _EVEREST[2]},
-            }
-            | over
-        )
-    )
+    script: dict[str, Any] = {
+        "search_candidates": [_K2[0]],
+        "results": {"Mount Everest": [_K2[0], _EVEREST[0]]},
+        "lookup_entries": [_K2[1], _EVEREST[1]],
+        "articles": {11: _K2[2], 12: _EVEREST[2]},
+    }
+    return FakeWikimedia(**(script | over))
 
 
 async def test_unsupported_summary_sentence_costs_no_second_draft(

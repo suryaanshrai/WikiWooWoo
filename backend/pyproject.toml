@@ -28,13 +28,13 @@ dependencies = [
     "tiktoken>=0.9,<1",
     "argon2-cffi>=23.1,<26",
     "pyjwt[crypto]>=2.10,<3",
-    "aiosmtplib>=3.0,<5",
+    "aiosmtplib>=5.1.2,<6",
     "jinja2>=3.1,<4",
-    "structlog>=25.1,<26",
+    "structlog>=25.1,<27",
     "prometheus-client>=0.21,<1",
     "typer>=0.15,<1",
     "pyyaml>=6.0,<7",
-    "uuid-utils>=0.10,<1",
+    "uuid-utils>=1.3,<2",
     "langfuse>=5.3,<6",
 ]
 
@@ -43,15 +43,15 @@ wikiwoowoo = "wikiwoowoo.cli.main:app"
 
 [dependency-groups]
 dev = [
-    "pytest>=8.3,<9",
-    "pytest-asyncio>=0.25,<1",
+    "pytest>=9.2,<10",
+    "pytest-asyncio>=1.5,<2",
     "pytest-cov>=6,<8",
     "hypothesis>=6.120,<7",
     "testcontainers[postgres]>=4.9,<5",
     "respx>=0.22,<1",
     "schemathesis>=3.39,<5",
     "ruff>=0.9,<1",
-    "mypy>=1.14,<2",
+    "mypy>=2.5,<3",
     "types-PyYAML>=6.0,<7",
     "locust>=2.32,<3",
 ]

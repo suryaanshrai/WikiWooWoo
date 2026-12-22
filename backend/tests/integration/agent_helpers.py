@@ -134,7 +134,8 @@ GO = make_page(501, "Go", "Go is a programming language designed at Google in 20
 
 
 def go_wiki(**over: Any) -> FakeWikimedia:
-    return FakeWikimedia(**({"search_candidates": [GO[0]], "articles": {501: GO[2]}} | over))
+    script: dict[str, Any] = {"search_candidates": [GO[0]], "articles": {501: GO[2]}}
+    return FakeWikimedia(**(script | over))
 
 
 WRITTEN = (("Go was designed at Google.", "E1"), ("Go is from 1995.", "E1"))
