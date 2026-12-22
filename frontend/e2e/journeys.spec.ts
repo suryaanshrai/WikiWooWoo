@@ -60,6 +60,30 @@ test('register, verify, ask, live timeline, answer with citations and gaps', asy
   await expect(page.getByRole('heading', { name: 'Who was Alan Turing?', level: 1 })).toBeVisible()
 })
 
+test('a long question is easy to read, shows its parts and the picture of the cited article', async ({ page }) => {
+  await page.route('https://upload.wikimedia.org/**', (r) => r.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="250" height="333"><rect width="250" height="333" fill="#789"/></svg>' }))
+  await registerUser(page)
+  const question = 'Can you check these claims? Be slow.\n\n' + 'Alan Turing was born in London and wrote On Computable Numbers in 1936.\n\n'.repeat(16)
+  await ask(page, question)
+  const progress = page.getByLabel('Research progress')
+  await expect(progress.getByText('Split into 3 parts')).toBeVisible({ timeout: 15_000 })
+  await expect(progress.getByText('Where was Alan Turing born?')).toBeVisible()
+  await expect(page.getByText('Alan Turing was an English mathematician.')).toBeVisible({ timeout: 40_000 })
+
+  // The answer starts on the first screen, also under a long question.
+  const answer = await page.locator('.answer').boundingBox()
+  expect(answer!.y).toBeLessThan(page.viewportSize()!.height)
+  const heading = page.locator('.question-long h2')
+  const short = (await heading.boundingBox())!.height
+  await page.getByRole('button', { name: 'Show full question' }).press('Enter')
+  expect((await heading.boundingBox())!.height).toBeGreaterThan(short * 2)
+  await expect(page.getByRole('button', { name: 'Show less' })).toHaveAttribute('aria-expanded', 'true')
+
+  const picture = page.getByRole('img', { name: 'Lead image of the Wikipedia article Alan Turing' })
+  await expect(picture).toBeVisible()
+  await axe(page)
+})
+
 test('reload mid-run resumes the stream without duplicate events', async ({ page }) => {
   await registerUser(page)
   await ask(page, 'slow question about Turing')

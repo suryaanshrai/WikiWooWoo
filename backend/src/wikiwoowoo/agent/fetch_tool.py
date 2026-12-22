@@ -28,6 +28,7 @@ class _Article:
     rev_id: int
     length_bytes: int | None
     is_disambiguation: bool
+    picture: dict[str, Any] | None
 
 
 def find_candidate(
@@ -80,6 +81,7 @@ async def fetch_article(
                 rev_id=candidate["latest_rev_id"],
                 length_bytes=candidate.get("length_bytes"),
                 is_disambiguation=bool(candidate.get("is_disambiguation")),
+                picture=candidate.get("picture"),
             )
         else:
             try:
@@ -118,6 +120,7 @@ async def _look_up(deps: AgentDeps, run_id: uuid.UUID, title: str, url: str) -> 
         rev_id=entry.latest_rev_id or 0,
         length_bytes=entry.length_bytes,
         is_disambiguation=entry.is_disambiguation,
+        picture=entry.picture,
     )
 
 
@@ -147,6 +150,12 @@ async def _read(deps: AgentDeps, run_id: uuid.UUID, article: _Article) -> dict[s
     await set_run_phase(deps, run_id, "reading")
     ingested = await _ingest_within_budget(deps, run_id, article)
     if ingested.status in ("added", "reused"):
+        async with deps.pool.connection() as conn:
+            # Also for a reused article: it may be older than its picture on Wikipedia.
+            await collection_repo.save_picture(
+                conn, page_id=article.page_id, picture=article.picture
+            )
+            await conn.commit()
         outline = await _load_section_outline(deps, article.page_id)
         await emit_run_event(
             deps,

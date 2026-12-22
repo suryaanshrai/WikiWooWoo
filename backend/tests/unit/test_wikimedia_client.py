@@ -337,3 +337,42 @@ async def test_every_request_takes_a_token_and_every_permit_its_own_holder() -> 
         assert respx.calls.call_count == limiter.tokens == 5
     # A late release by one holder must not free a permit that another one took over.
     assert len(set(limiter.holders)) == 2
+
+
+@respx.mock
+async def test_picture_comes_from_the_wikimedia_host_only() -> None:
+    thumbnails: list[Any] = [
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/ce/T.jpg/250px-T.jpg?utm_source=x",
+        "https://upload.wikimedia.org.evil.example/T.jpg",
+        "https://upload.wikimedia.org@evil.example/T.jpg",
+        "http://upload.wikimedia.org/T.jpg",
+        "javascript:alert(1)",
+        "https://[broken",
+        None,
+    ]
+    pages = [
+        {
+            "pageid": n,
+            "ns": 0,
+            "title": f"Page {n}",
+            "pageimage": "T_(1912).jpg",
+            "thumbnail": {"source": source, "width": 250, "height": 333},
+        }
+        for n, source in enumerate(thumbnails)
+    ] + [{"pageid": 90, "ns": 0, "title": "Plain"}]
+    route = respx.get(ACTION_API_URL).mock(
+        return_value=httpx.Response(200, json={"query": {"pages": pages}})
+    )
+    client = WikimediaClient(user_agent_contact="https://example.com")
+    entries = await client.lookup_titles([str(page["title"]) for page in pages])
+    await client.aclose()
+    assert entries[0].picture == {
+        "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/ce/T.jpg/250px-T.jpg",
+        "width": 250,
+        "height": 333,
+        "page_url": "https://en.wikipedia.org/wiki/File:T_(1912).jpg",
+    }
+    assert [entry.picture for entry in entries[1:]] == [None] * len(entries[1:])
+    assert not any(entry.missing for entry in entries)
+    params = route.calls[0].request.url.params
+    assert (params["pithumbsize"], params["pilicense"]) == ("250", "free")

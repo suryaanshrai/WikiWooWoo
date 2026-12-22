@@ -17,7 +17,7 @@ CSP_POLICY = (
     "default-src 'self'; "
     "script-src 'self' https://challenges.cloudflare.com; "
     "style-src 'self'; "
-    "img-src 'self' data:; "
+    "img-src 'self' data: https://upload.wikimedia.org; "
     "font-src 'self'; "
     "connect-src 'self' https://challenges.cloudflare.com; "
     "frame-src https://challenges.cloudflare.com; "

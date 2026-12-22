@@ -10,6 +10,22 @@ const tidy = (s: string) => s.replace(/\s+([.,;:!?)\]]|['’]s\b)/g, '$1').repla
 
 const sectionLabel = (c: Citation) => c.section_path.filter((p) => p !== c.title).join(' › ')
 
+/** The article's own lead image, linked to the page that names its author and licence. */
+function LeadPicture({ c }: { c: Citation }) {
+  const [broken, setBroken] = useState(false)
+  if (!c.picture?.url.startsWith('https://upload.wikimedia.org/') || !safe(c.picture.page_url) || broken) return null
+  const { url, width, height, page_url } = c.picture
+  return (
+    <a className="lead-picture" href={page_url} target="_blank" rel="noopener noreferrer">
+      <img
+        src={url} width={width} height={height} alt={`Lead image of the Wikipedia article ${c.title}`}
+        loading="lazy" referrerPolicy="no-referrer" onError={() => setBroken(true)}
+      />
+      Author and licence
+    </a>
+  )
+}
+
 /** The citation being traced, and the chip the thread starts from. */
 interface Hot { no: number; claim: string; chip: HTMLElement }
 
@@ -90,6 +106,7 @@ function CitationChip({ c, claim, onActive, onPinned }: ChipProps) {
         // spans, not divs: this sits inside the answer's <p>
         <span className="popover" role="dialog" aria-label={`Source ${c.citation_no}`} ref={pop}>
           <strong>{c.title}</strong>
+          <LeadPicture c={c} />
           {sectionLabel(c) && <span className="section">{sectionLabel(c)}</span>}
           <span className="passage" id={passageId} role="region" aria-label="Passage" tabIndex={0}>{tidy(c.passage_text)}</span>
           <span className="links">
@@ -107,12 +124,13 @@ function SourcesRail({ citations, hot }: { citations: Citation[]; hot: number | 
   return (
     <aside className="rail" aria-label="Sources">
       <h3>Sources</h3>
-      {citations.map((c) => (
+      {citations.map((c, i) => (
         <div key={c.citation_no} className={'source' + (hot === c.citation_no ? ' trace' : '')} data-no={c.citation_no} data-trace={hot === c.citation_no}>
           <strong>[{c.citation_no}] {c.title}</strong>
           {sectionLabel(c) && <span className="section">{sectionLabel(c)}</span>}
           <blockquote>{tidy(c.passage_text)}</blockquote>
           {safe(c.permalink) && <a href={c.permalink} target="_blank" rel="noopener noreferrer">Revision permalink</a>}
+          {citations.findIndex((other) => other.page_id === c.page_id) === i && <LeadPicture c={c} />}
         </div>
       ))}
     </aside>

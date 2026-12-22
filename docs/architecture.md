@@ -74,6 +74,7 @@ At most 3 searches and 3 articles. Each is reserved in the `budget_ledger` table
 - Sections are split into passages of up to 512 tokens. A passage keeps its article title, section and source URL.
 - Search over passages combines meaning (vectors) and exact words (Postgres full text), merged by rank.
 - Articles expire after 7 days. An answer keeps its own copy of every cited passage, so old answers stay complete.
+- The search request also brings the free lead image that Wikipedia shows for an article. Its address is stored with the article, also when a stored article is used again, and the browser loads it from `upload.wikimedia.org`. The picture links to its file page, which names the author and the licence.
 
 ### Citations
 

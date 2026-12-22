@@ -22,6 +22,7 @@ from wikiwoowoo.api.app import create_app
 from wikiwoowoo.core.config import SecretsBundle, Settings
 from wikiwoowoo.db.migrate import run_migrations
 from wikiwoowoo.db.pools import DatabasePools, configure_windows_event_loop, create_app_pool
+from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.db.repos import events as events_repo
 from wikiwoowoo.db.repos import run_endings
 from wikiwoowoo.worker.emails import EmailDispatcher
@@ -74,7 +75,10 @@ def reset_db() -> None:
 
 
 async def fake_executor(ctx: RunExecutionContext) -> None:
-    """Scripted run. Question keywords: 'slow' (paced), 'fail' (failed run)."""
+    """Scripted run. Question keywords: 'slow' (paced), 'fail' (failed run).
+
+    A question of more than 300 characters is split into parts, as the real graphs do.
+    """
     q = str(ctx.run_row["question"])
     rid = ctx.run_id
     pace = 2.5 if "slow" in q.lower() else 0.25
@@ -97,6 +101,14 @@ async def fake_executor(ctx: RunExecutionContext) -> None:
              {"page_id": 1, "rev_id": 11, "title": "Alan Turing",
               "url": "https://en.wikipedia.org/wiki/Alan_Turing", "chunk_count": 12},
              phase="reading")
+    if len(q) > 300:
+        parts = ["When did Alan Turing publish On Computable Numbers?",
+                 "Where was Alan Turing born?",
+                 "Which machine did Alan Turing design at Bletchley Park?"]
+        await ev("p1", "question.split", f"Split into {len(parts)} parts", {"parts": parts})
+        for n, part in enumerate(parts):
+            await ev(f"r{n}", "retrieval.completed", "",
+                     {"query": part, "k": 8, "returned": 8}, vis="detail")
     if "fail" in q.lower():
         async with ctx.pool.connection() as conn:
             await run_endings.fail_run(
@@ -132,6 +144,13 @@ async def fake_executor(ctx: RunExecutionContext) -> None:
         "passage_text": "Turing was born in Maida Vale, London. He was an English mathematician.",
         "evidence_label": "E1"}]
     async with ctx.pool.connection() as conn:
+        await collection_repo.try_claim_article(
+            conn, page_id=1, title="Alan Turing", run_id=rid,
+            canonical_url="https://en.wikipedia.org/wiki/Alan_Turing",
+        )
+        await collection_repo.save_picture(conn, page_id=1, picture={
+            "url": "https://upload.wikimedia.org/alan-turing.jpg", "width": 250, "height": 333,
+            "page_url": "https://en.wikipedia.org/wiki/File:Alan_turing_header.jpg"})
         ok = await run_endings.complete_run(
             conn, run_id=rid, end_reason="gaps_reported", answer_payload=answer,
             claims=claims, citations=cits, worker_id=ctx.worker_id,

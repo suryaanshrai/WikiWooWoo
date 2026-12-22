@@ -200,11 +200,12 @@ async def _get_answer(conn: AsyncConnection[Any], run_id: uuid.UUID) -> dict[str
         return None
     citations_cur = await conn.execute(
         """
-        SELECT citation_no, page_id, rev_id, title, url, permalink,
-               section_path, passage_text, evidence_label
-        FROM citations
-        WHERE run_id = %s
-        ORDER BY citation_no ASC
+        SELECT c.citation_no, c.page_id, c.rev_id, c.title, c.url, c.permalink,
+               c.section_path, c.passage_text, c.evidence_label, a.picture
+        FROM citations c
+        LEFT JOIN articles a ON a.page_id = c.page_id
+        WHERE c.run_id = %s
+        ORDER BY c.citation_no ASC
         """,
         (run_id,),
     )
