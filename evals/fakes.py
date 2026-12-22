@@ -6,21 +6,38 @@ import hashlib
 import re
 from collections.abc import Callable
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
+from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableLambda
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from wikiwoowoo.agent.deps import AgentDeps
+from wikiwoowoo.agent.overview import OverviewOutput
 from wikiwoowoo.agent.runner import AgentRunner
+from wikiwoowoo.agent.schemas import (
+    AmbiguityScoreOutput,
+    AnalyzeInitialOutput,
+    AnswerDraft,
+    DecideActionOutput,
+    DecomposeOutput,
+    JudgeVerdict,
+    PickArticlesOutput,
+)
 from wikiwoowoo.core.config import Settings
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.llm.embeddings import DEFAULT_EMBEDDING_DIMENSIONS, EmbeddingClient, l2_normalize
-from wikiwoowoo.llm.gateway import GatewayResult
+from wikiwoowoo.llm.gateway import GatewayResult, ModelGateway
+from wikiwoowoo.llm.presets import load_presets_config
+from wikiwoowoo.llm.pricing import load_pricing_config
 from wikiwoowoo.llm.usage import TokenUsage
 from wikiwoowoo.retrieval.strategies import HybridRrfRetriever
 from wikiwoowoo.sources.extractor import ExtractedArticle, ExtractedSection
 from wikiwoowoo.sources.wiki_http import WikimediaError
 from wikiwoowoo.sources.wikimedia import FetchResult, LookupEntry, SearchCandidate, SearchResult
+
+CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 
 
 class FakeEmbeddings:
@@ -305,11 +322,48 @@ class ScriptedModel:
         return reply(self.prompts[name][-1]) if callable(reply) else reply
 
 
+_STAGE_OF_SCHEMA: dict[type[Any], str] = {
+    AnalyzeInitialOutput: "analyze",
+    AmbiguityScoreOutput: "score",
+    PickArticlesOutput: "pick_articles",
+    DecomposeOutput: "decompose",
+    DecideActionOutput: "decide",
+    AnswerDraft: "write",
+    JudgeVerdict: "judge",
+    OverviewOutput: "overview",
+}
+
+
+def scripted_provider_gateway(
+    app_pool: Any, script: Callable[[str, str, list[Any]], Any]
+) -> ModelGateway:
+    """The production gateway and its cost ledger; only the provider call is scripted."""
+
+    class _Model:
+        def with_structured_output(self, schema: type[Any], **_kwargs: Any) -> Any:
+            async def reply(messages: list[Any]) -> dict[str, Any]:
+                usage = {"input_tokens": 1000, "output_tokens": 1000, "total_tokens": 2000}
+                return {
+                    "raw": AIMessage(content="", usage_metadata=usage),
+                    "parsed": schema.model_validate(script(_STAGE_OF_SCHEMA[schema], "", messages)),
+                    "parsing_error": None,
+                }
+
+            return RunnableLambda(reply)
+
+    return ModelGateway(
+        presets=load_presets_config(CONFIG_DIR / "model-presets.yaml"),
+        pricing=load_pricing_config(CONFIG_DIR / "pricing.yaml"),
+        db_pool=app_pool,
+        model_builder=lambda *_a, **_k: _Model(),
+    )
+
+
 def make_runner(
     env: dict[str, Any],
     *,
     wiki: FakeWikimedia,
-    gateway: FakeGateway,
+    gateway: FakeGateway | ModelGateway,
     settings: Settings | None = None,
 ) -> AgentRunner:
     cfg = settings or make_agent_settings()

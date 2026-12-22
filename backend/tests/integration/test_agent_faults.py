@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -20,10 +19,10 @@ from evals.fakes import (
     make_meanings,
     make_page,
     make_runner,
+    scripted_provider_gateway,
 )
 from langchain_core.exceptions import ModelAuthenticationError
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_core.runnables import RunnableLambda
+from langchain_core.messages import HumanMessage, SystemMessage
 
 from tests.integration.agent_helpers import (
     GO,
@@ -37,17 +36,10 @@ from tests.integration.agent_helpers import (
 )
 from wikiwoowoo.agent.fetch_tool import fetch_article
 from wikiwoowoo.agent.schemas import (
-    AmbiguityScoreOutput,
     AnalyzeInitialOutput,
-    AnswerDraft,
-    JudgeVerdict,
-    PickArticlesOutput,
 )
 from wikiwoowoo.db.repos import run_clarifications, run_queue
 from wikiwoowoo.db.repos import runs as runs_repo
-from wikiwoowoo.llm.gateway import ModelGateway
-from wikiwoowoo.llm.presets import load_presets_config
-from wikiwoowoo.llm.pricing import load_pricing_config
 from wikiwoowoo.sources.wiki_http import WikimediaError
 from wikiwoowoo.sources.wikimedia import LookupEntry, SearchCandidate, SearchResult
 
@@ -247,40 +239,6 @@ async def test_failed_fetch_is_a_headline_even_when_the_title_lookup_fails(
     assert {e["visibility"] for e in failed} == {"headline"}
 
 
-def _real_gateway(env: dict[str, Any], script: ScriptedModel) -> ModelGateway:
-    """The production gateway and ledger; only the provider call is scripted."""
-    config = Path(__file__).resolve().parents[3] / "config"
-
-    class _Model:
-        def with_structured_output(self, schema: type[Any], **_kwargs: Any) -> Any:
-            async def reply(messages: list[Any]) -> dict[str, Any]:
-                stage = next(n for n, model in _STAGE_SCHEMAS.items() if model is schema)
-                usage = {"input_tokens": 1000, "output_tokens": 1000, "total_tokens": 2000}
-                return {
-                    "raw": AIMessage(content="", usage_metadata=usage),
-                    "parsed": schema.model_validate(script(stage, "", messages)),
-                    "parsing_error": None,
-                }
-
-            return RunnableLambda(reply)
-
-    return ModelGateway(
-        presets=load_presets_config(config / "model-presets.yaml"),
-        pricing=load_pricing_config(config / "pricing.yaml"),
-        db_pool=env["app_pool"],
-        model_builder=lambda *_a, **_k: _Model(),
-    )
-
-
-_STAGE_SCHEMAS: dict[str, type[Any]] = {
-    "analyze": AnalyzeInitialOutput,
-    "score": AmbiguityScoreOutput,
-    "pick_articles": PickArticlesOutput,
-    "write": AnswerDraft,
-    "judge": JudgeVerdict,
-}
-
-
 async def test_shipped_fast_preset_serves_every_stage_the_graph_calls(
     agent_env: dict[str, Any],
 ) -> None:
@@ -294,7 +252,8 @@ async def test_shipped_fast_preset_serves_every_stage_the_graph_calls(
         pick_articles={"page_ids": [604], "reason": ""},
         write=make_answer(("Go 4 is a thing.", "E1")),
     )
-    runner = make_runner(agent_env, wiki=wiki, gateway=_real_gateway(agent_env, script))  # type: ignore[arg-type]
+    gateway = scripted_provider_gateway(agent_env["app_pool"], script)
+    runner = make_runner(agent_env, wiki=wiki, gateway=gateway)
     row = await submit_and_admit(
         agent_env["app_pool"], agent_env["ctx"], question="Go?", mode="fast"
     )
@@ -310,8 +269,8 @@ async def test_rejected_provider_keys_end_the_run_with_a_clear_message(
     def rejected(*_args: Any) -> Any:
         raise ModelAuthenticationError("401 invalid key")
 
-    gateway = _real_gateway(agent_env, rejected)  # type: ignore[arg-type]
-    runner = make_runner(agent_env, wiki=go_wiki(), gateway=gateway)  # type: ignore[arg-type]
+    gateway = scripted_provider_gateway(agent_env["app_pool"], rejected)
+    runner = make_runner(agent_env, wiki=go_wiki(), gateway=gateway)
     row = await submit_and_admit(
         agent_env["app_pool"], agent_env["ctx"], question="Go?", mode="fast"
     )
@@ -323,7 +282,9 @@ async def test_rejected_provider_keys_end_the_run_with_a_clear_message(
 
 
 async def test_replayed_llm_call_is_charged_again(agent_env: dict[str, Any]) -> None:
-    gateway = _real_gateway(agent_env, ScriptedModel(analyze=make_analysis()))
+    gateway = scripted_provider_gateway(
+        agent_env["app_pool"], ScriptedModel(analyze=make_analysis())
+    )
     row = await submit_and_admit(
         agent_env["app_pool"], agent_env["ctx"], question="Go?", mode="fast"
     )

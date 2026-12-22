@@ -21,7 +21,7 @@ test('register, verify, ask, live timeline, answer with citations and gaps', asy
 
   await ask(page, 'Who was Alan Turing?')
   await expect(page).toHaveURL(/\/chats\/.+\?run=/)
-  await expect(page.getByLabel('Research progress').getByText('Searching Wikipedia')).toBeVisible()
+  await expect(page.getByLabel('Research progress').getByText(/^Searched Wikipedia for/).first()).toBeVisible()
   await expect(page.getByText('Alan Turing was an English mathematician.')).toBeVisible({ timeout: 30_000 })
   await expect(page.getByText('Gaps and limitations')).toBeVisible()
 
@@ -90,7 +90,7 @@ test('reload mid-run resumes the stream without duplicate events', async ({ page
   const steps = page.getByLabel('Research progress').getByRole('listitem')
   await expect(steps.first()).toBeVisible()
   await page.reload()
-  await expect(page.getByLabel('Research progress').getByText('Searching Wikipedia')).toBeVisible()
+  await expect(page.getByLabel('Research progress').getByText(/^Searched Wikipedia for/).first()).toBeVisible()
   await expect(page.getByText('Alan Turing was an English mathematician.')).toBeVisible({ timeout: 40_000 })
   const texts = await page.getByLabel('Research progress').getByRole('listitem').allTextContents().catch(() => [])
   expect(new Set(texts).size).toBe(texts.length)
@@ -154,7 +154,7 @@ test('research map: open it from the prompt bar, explore the graph, read an over
   await expect(page.locator('.map-preview')).toContainText('1 source, 1 open gap')
   await expect(page.getByRole('button', { name: 'article: Enigma machine' })).toHaveClass(/lit/)
   await expect(page.getByRole('button', { name: 'article: Alan Turing' })).not.toHaveClass(/lit/)
-  await expect(page.locator('.map-stage text')).toHaveText('100%')
+  await expect(page.locator('.map-stage text')).toHaveText('76%') // from the cited passages
   await page.getByRole('button', { name: 'Related in content' }).click()
   await expect(page.locator('.map-stage [data-kind="related"]')).toHaveCount(0)
 
