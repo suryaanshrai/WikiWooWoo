@@ -15,6 +15,8 @@ const PATHS = {
   copy: 'M9 9h11v11H9V9ZM5 15H4V4h11v1',
   eye: 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6ZM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z',
   eyeoff: 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6ZM4 4l16 16',
+  pause: 'M9 5v14M15 5v14',
+  play: 'M8 5l11 7-11 7V5Z',
 }
 export type IconName = keyof typeof PATHS
 

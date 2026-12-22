@@ -3,22 +3,8 @@ import { Link, useNavigate, useSearchParams } from 'react-router'
 import { api, post, ApiError } from '../../lib/api/client'
 import { setSession } from '../../lib/auth/authStore'
 import { Icon, Wordmark } from '../../app/Icon'
+import { Specimen } from '../facts/Specimen'
 import { Turnstile, loadConfig, useSiteKey } from './Turnstile'
-
-/** The signature in miniature: a claim, the thread, and the sentence that proves it. Decoration only. */
-const Specimen = () => (
-  <div className="specimen" aria-hidden="true">
-    <p className="specimen-claim"><span>A year on Mercury lasts about 88 Earth days.</span></p>
-    <svg width="360" height="120" viewBox="0 0 360 120">
-      <circle cx="12" cy="8" r="6" />
-      <path className="draw" pathLength="1" d="M 12 8 C 12 96 290 24 290 120" />
-    </svg>
-    <div className="specimen-source">
-      <strong>Mercury (planet)</strong>
-      <p>It takes 87.969 Earth days to complete an orbit.</p>
-    </div>
-  </div>
-)
 
 function Card({ title, children }: { title: string; children: ReactNode }) {
   return (
