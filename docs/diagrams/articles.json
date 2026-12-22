@@ -50,8 +50,8 @@
       "lane": "side",
       "col": 1,
       "type": "backend",
-      "label": "Wait",
-      "sublabel": "then use its result",
+      "label": "Wait for it",
+      "sublabel": "then reuse it",
       "sources": [
         {
           "path": "backend/src/wikiwoowoo/indexing/pipeline.py"
@@ -272,6 +272,11 @@
       "toSide": "bottom",
       "route": "straight",
       "label": "another run reads it"
+    },
+    {
+      "id": "a-waited",
+      "from": "wait",
+      "to": "find"
     },
     {
       "id": "a-reuse",
