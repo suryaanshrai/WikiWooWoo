@@ -1,16 +1,9 @@
 # Architecture
 
-An interactive version of the diagrams is served by the app itself at `/architecture`. After a change in `docs/diagrams/<name>.json`, make its page again with [archify](https://github.com/tt-a1i/archify):
+An interactive version of the diagrams is served by the app itself at `/architecture`. After a change in `docs/diagrams/`, make the pages again with a copy of [archify](https://github.com/tt-a1i/archify) 3.2:
 
 ```bash
-page=backend/src/wikiwoowoo/templates/architecture/<name>.html
-node <archify>/bin/archify.mjs render <type> docs/diagrams/<name>.json $page --repo-root .
-# Links follow main, rows are not numbered like steps, and the header links back to the index.
-sed -i -E \
-  -e 's#/(blob|tree)/[0-9a-f]{40}#/\1/main#g' \
-  -e 's#>0[1-9] / #>#g' \
-  -e 's#<div class="pulse-dot"></div>#<a href="/architecture" style="flex:none;color:inherit;font-size:0.875rem;padding:0.5rem 0;white-space:nowrap">← All diagrams</a>#' \
-  $page
+python docs/diagrams/build.py <folder of archify>
 ```
 
 ## Parts

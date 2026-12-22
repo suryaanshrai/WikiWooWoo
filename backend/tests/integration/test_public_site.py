@@ -57,6 +57,7 @@ async def test_architecture_pages_are_public(
             assert page.status_code == 200, url
             assert page.headers["content-type"].startswith("text/html")
             assert page.headers["cache-control"] == "no-cache"
+            assert not re.search(r"\[\[\w+\.\w+\]\]", page.text), f"{url}: viewer part missing"
             csp = page.headers["content-security-policy"]
             assert "default-src 'none'" in csp and "script-src 'unsafe-inline'" in csp
         assert (await c.get("/architecture/nope")).status_code == 404
@@ -90,7 +91,7 @@ def test_diagram_sources_name_real_files_and_are_on_the_index() -> None:
     for name, source in sources.items():
         paths = re.findall(r'"path":\s*"([^"]+)"', source)
         assert paths, name
-        # Both are edited into the generated page, so generating it again loses them.
+        # Both are added by docs/diagrams/build.py.
         page = (architecture.PAGES / f"{name}.html").read_text(encoding="utf-8")
         assert '<a href="/architecture"' in page, f"{name}: no link back to the index"
         assert not re.search(r">0\d / ", page), f"{name}: rows are numbered like steps"
