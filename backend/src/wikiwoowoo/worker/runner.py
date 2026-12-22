@@ -19,6 +19,7 @@ import structlog
 from wikiwoowoo.core.config import Settings
 from wikiwoowoo.core.tasks import stop_task, wait_for_event
 from wikiwoowoo.db.repos import run_endings, run_queue
+from wikiwoowoo.llm.tracing import trace_run
 
 logger = structlog.get_logger(__name__)
 
@@ -181,6 +182,22 @@ class RunWorker:
             "run_started", mode=run_row["mode"], attempt=attempt, question=run_row["question"]
         )
         started = time.monotonic()
+        try:
+            async with trace_run(self._pool, run_row):
+                await self._execute_and_record_end(run_id, run_row, cancel_event)
+        finally:
+            logger.info("run_ended", attempt=attempt, seconds=round(time.monotonic() - started, 1))
+            self._active_tasks.pop(run_id, None)
+            self._cancel_events.pop(run_id, None)
+            if not self._draining:
+                self._wake_event.set()
+
+    async def _execute_and_record_end(
+        self,
+        run_id: uuid.UUID,
+        run_row: dict[str, Any],
+        cancel_event: asyncio.Event,
+    ) -> None:
         hb_task = asyncio.create_task(
             self._run_lease_heartbeat(run_id, cancel_event),
             name=f"wk-lease-{run_id}",
@@ -232,11 +249,6 @@ class RunWorker:
                 )
         finally:
             await stop_task(hb_task)
-            logger.info("run_ended", attempt=attempt, seconds=round(time.monotonic() - started, 1))
-            self._active_tasks.pop(run_id, None)
-            self._cancel_events.pop(run_id, None)
-            if not self._draining:
-                self._wake_event.set()
 
     async def _run_lease_heartbeat(
         self,

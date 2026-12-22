@@ -13,6 +13,7 @@ from wikiwoowoo.agent.progress import emit_run_event, set_run_phase
 from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.core.text import one_line
 from wikiwoowoo.llm.embeddings import EmbeddingError
+from wikiwoowoo.llm.tracing import observe
 from wikiwoowoo.retrieval.snapshots import EvidenceItem, load_run_evidence, snapshot_evidence
 from wikiwoowoo.retrieval.strategies import FtsRetriever
 
@@ -51,9 +52,16 @@ async def look_up(
         retriever = deps.retriever_detailed if mode == "detailed" else deps.retriever_fast
         if vector is None:
             retriever = FtsRetriever()
-        async with deps.pool.connection() as conn, conn.transaction():
-            await conn.execute("SET TRANSACTION READ ONLY")
-            chunks = await retriever.retrieve(conn, query, k, vector)
+        with observe("retrieve_passages", "retriever", input={"query": query, "k": k}) as step:
+            async with deps.pool.connection() as conn, conn.transaction():
+                await conn.execute("SET TRANSACTION READ ONLY")
+                chunks = await retriever.retrieve(conn, query, k, vector)
+            step.update(
+                output=[
+                    {"title": c.title, "section": c.section_path, "score": c.score, "text": c.text}
+                    for c in chunks
+                ]
+            )
         async with deps.pool.connection() as conn, conn.transaction():
             items = await snapshot_evidence(conn, run_id=run_id, chunks=chunks, query=query)
         labels = [item.label for item in items]

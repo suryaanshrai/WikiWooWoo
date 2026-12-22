@@ -11,7 +11,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
-from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.messages import BaseMessage, HumanMessage, convert_to_openai_messages
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel
 
@@ -59,6 +59,7 @@ from wikiwoowoo.llm.responses import (
     parse_response,
     was_cut_off,
 )
+from wikiwoowoo.llm.tracing import observe, record_usage
 from wikiwoowoo.llm.usage import TokenUsage, normalize_usage_metadata
 
 logger = get_logger(__name__)
@@ -193,7 +194,9 @@ class ModelGateway:
             async with self._semaphores[provider]:
                 attempts = position + 1
                 try:
-                    response = await self._call_model(request, model_spec, schema, messages)
+                    response = await self._call_model(
+                        request, model_spec, schema, messages, fallback_from=fallback_from
+                    )
                 except Exception as exc:
                     await self._abandon(run_id, key)
                     reason = _fallback_reason(exc)
@@ -272,7 +275,9 @@ class ModelGateway:
             request, model_spec, f"{first_key}:parse_retry", messages, fallback_from
         )
         try:
-            response = await self._call_model(request, model_spec, schema, messages)
+            response = await self._call_model(
+                request, model_spec, schema, messages, fallback_from=fallback_from, repair=True
+            )
         except Exception as exc:
             await self._abandon(request.run_id, key)
             raise InvalidModelOutputError(
@@ -289,6 +294,35 @@ class ModelGateway:
         return response
 
     async def _call_model[T: BaseModel](
+        self,
+        request: _Request,
+        model_spec: str,
+        schema: type[T],
+        messages: Sequence[BaseMessage],
+        *,
+        fallback_from: str | None,
+        repair: bool = False,
+    ) -> _Response[T]:
+        """Make one call and show it in the trace of the run."""
+        with observe(
+            request.stage,
+            "generation",
+            model=parse_model_spec(model_spec)[1],
+            model_parameters={"max_tokens": request.config.max_output_tokens},
+            input=convert_to_openai_messages(messages),
+            metadata={"model_spec": model_spec, "fallback_from": fallback_from, "repair": repair},
+        ) as step:
+            response = await self._ask_model(request, model_spec, schema, messages)
+            raw = response.raw
+            if raw is not None:
+                extra = {k: v for k, v in raw.additional_kwargs.items() if k != "parsed"}
+                step.update(output={"role": "assistant", "content": raw.content, **extra})
+            if response.parsed is None:
+                step.update(level="WARNING", status_message=str(response.parse_error))
+            record_usage(parse_model_spec(model_spec)[1], response.tokens, response.cost_usd)
+            return response
+
+    async def _ask_model[T: BaseModel](
         self,
         request: _Request,
         model_spec: str,
@@ -316,7 +350,8 @@ class ModelGateway:
         start = time.monotonic()
         async with asyncio.timeout(time_limit):
             try:
-                answer = await runnable.ainvoke(prepared)
+                # Without callbacks: the trace already has this call, with our own cost.
+                answer = await runnable.ainvoke(prepared, {"callbacks": []})
             except Exception as exc:
                 if not is_sdk_parse_error(exc):
                     raise
@@ -558,6 +593,7 @@ def make_embedding_usage_recorder(
                     latency_ms=latency_ms,
                     global_daily_cap_usd=global_daily_cap_usd,
                 )
+        record_usage(model, tokens, actual_usd)
         _log_call(stage, model_spec, tokens, actual_usd, latency_ms)
 
     return _record

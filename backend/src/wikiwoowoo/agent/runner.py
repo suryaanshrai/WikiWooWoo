@@ -20,6 +20,7 @@ from wikiwoowoo.core.config import Settings, reveal
 from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.db.repos import run_clarifications, run_endings
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
+from wikiwoowoo.llm import tracing
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.llm.errors import InvalidModelOutputError, ProviderUnavailableError
 from wikiwoowoo.llm.gateway import ModelGateway, make_embedding_usage_recorder
@@ -185,6 +186,7 @@ class AgentRunner:
         ctx: RunExecutionContext,
     ) -> bool:
         """Run the graph until it finishes or pauses; true if it paused."""
+        question: dict[str, Any] | None = None
         async for part in graph.astream(
             graph_input,
             config,
@@ -194,20 +196,21 @@ class AgentRunner:
         ):
             if ctx.cancel_event.is_set():
                 raise asyncio.CancelledError()
-            intr = _extract_interrupt_payload(part)
-            if intr is not None:
-                async with self._deps.pool.connection() as conn:
-                    await run_clarifications.pause_for_clarification(
-                        conn,
-                        run_id=ctx.run_id,
-                        worker_id=ctx.worker_id,
-                        prompt=str(intr.get("prompt") or "Please clarify your question."),
-                        options=list(intr.get("options") or []),
-                        allow_free_text=bool(intr.get("allow_free_text", True)),
-                        ttl=self._deps.settings.CLARIFICATION_TTL,
-                    )
-                return True
-        return False
+            question = question or _extract_interrupt_payload(part)
+        # Only now: leaving the stream early would show the pause as an error in the trace.
+        if question is None:
+            return False
+        async with self._deps.pool.connection() as conn:
+            await run_clarifications.pause_for_clarification(
+                conn,
+                run_id=ctx.run_id,
+                worker_id=ctx.worker_id,
+                prompt=str(question.get("prompt") or "Please clarify your question."),
+                options=list(question.get("options") or []),
+                allow_free_text=bool(question.get("allow_free_text", True)),
+                ttl=self._deps.settings.CLARIFICATION_TTL,
+            )
+        return True
 
     async def _safe_fail(
         self,
@@ -238,6 +241,8 @@ class AgentRunner:
         config: dict[str, Any] = {
             "configurable": {"thread_id": str(ctx.run_id), "worker_id": ctx.worker_id},
             "recursion_limit": RECURSION_LIMIT,
+            "run_name": f"research_{mode}",
+            "callbacks": tracing.graph_callbacks(),
         }
 
         try:

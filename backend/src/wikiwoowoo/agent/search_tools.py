@@ -19,6 +19,7 @@ from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.core.text import one_line
 from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.db.repos import tool_budget
+from wikiwoowoo.llm.tracing import traced
 from wikiwoowoo.sources.wiki_http import WikimediaError
 from wikiwoowoo.sources.wikimedia import SearchResult
 
@@ -48,6 +49,7 @@ def validate_lookup_titles(titles: Sequence[str]) -> list[str]:
     return list(unique.values())[:MAX_LOOKUP_TITLES]
 
 
+@traced("search_wikipedia", "tool", "query")
 async def search_wikipedia(
     deps: AgentDeps, *, run_id: uuid.UUID, unit_key: str, query: str
 ) -> tuple[str, list[dict[str, Any]], RunBudget]:
@@ -159,6 +161,7 @@ async def _settle_search(
         )
 
 
+@traced("look_up_titles", "tool", "titles")
 async def lookup_titles(
     deps: AgentDeps, *, run_id: uuid.UUID, titles: Sequence[str]
 ) -> tuple[str, list[dict[str, Any]]]:

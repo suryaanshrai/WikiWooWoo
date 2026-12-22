@@ -9,6 +9,7 @@ from typing import Any, Literal, Protocol
 from uuid import UUID
 
 from wikiwoowoo.core.logging import get_logger
+from wikiwoowoo.llm.tracing import traced
 
 logger = get_logger(__name__)
 
@@ -155,6 +156,7 @@ class EmbeddingClient:
                 raise EmbeddingError(str(exc)) from exc
         return [float(x) for x in vec]
 
+    @traced("embed_chunks", "embedding", "titles", output=False)
     async def embed_documents(
         self,
         texts: Sequence[str],
@@ -209,6 +211,7 @@ class EmbeddingClient:
             )
         return all_vectors
 
+    @traced("embed_query", "embedding", "text", output=False)
     async def embed_query(
         self,
         text: str,
