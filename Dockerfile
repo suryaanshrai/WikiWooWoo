@@ -9,7 +9,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 2: Python dependency install with uv
-FROM python:3.12-slim AS python-builder
+FROM python:3.15-slim AS python-builder
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -21,7 +21,7 @@ COPY backend/src ./src
 RUN uv sync --frozen --no-dev --no-editable
 
 # Stage 3: Minimal unprivileged runtime
-FROM python:3.12-slim AS runtime
+FROM python:3.15-slim AS runtime
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     LANGGRAPH_STRICT_MSGPACK=true \
