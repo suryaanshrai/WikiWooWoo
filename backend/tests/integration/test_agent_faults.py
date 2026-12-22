@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from langchain_core.exceptions import ModelAuthenticationError
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableLambda
 
@@ -306,6 +307,24 @@ async def test_shipped_fast_preset_serves_every_stage_the_graph_calls(
     assert wiki.fetch_calls == [604]  # the model's choice, not the top three
     assert len(script.prompts["judge"]) == 1
     assert (await load_detail(agent_env, row["id"]))["status"] == "completed"
+
+
+async def test_rejected_provider_keys_end_the_run_with_a_clear_message(
+    agent_env: dict[str, Any],
+) -> None:
+    def rejected(*_args: Any) -> Any:
+        raise ModelAuthenticationError("401 invalid key")
+
+    gateway = _real_gateway(agent_env, rejected)  # type: ignore[arg-type]
+    runner = make_runner(agent_env, wiki=go_wiki(), gateway=gateway)  # type: ignore[arg-type]
+    row = await submit_and_admit(
+        agent_env["app_pool"], agent_env["ctx"], question="Go?", mode="fast"
+    )
+    await runner(execution_context(agent_env, row))
+    detail = await load_detail(agent_env, row["id"])
+    assert detail["status"] == "failed"
+    assert detail["error"]["code"] == "provider_unavailable"
+    assert detail["error"]["message"].startswith("None of the AI models could answer right now.")
 
 
 async def test_replayed_llm_call_is_charged_again(agent_env: dict[str, Any]) -> None:

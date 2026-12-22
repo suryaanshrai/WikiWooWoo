@@ -56,8 +56,7 @@ from wikiwoowoo.db.repos import run_clarifications, run_endings, run_queue, run_
 from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.llm.embeddings import EmbeddingClient
-from wikiwoowoo.llm.presets import load_presets_config, validate_presets_startup
-from wikiwoowoo.llm.pricing import load_pricing_config
+from wikiwoowoo.llm.presets import load_presets_config
 from wikiwoowoo.retrieval.strategies import HybridRrfRetriever
 from wikiwoowoo.worker.runner import RunExecutionContext
 
@@ -87,14 +86,17 @@ def apply_model_overrides(
     path = report_dir / "model-presets.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump(presets, sort_keys=False), encoding="utf-8")
-    validate_presets_startup(
-        load_presets_config(path),
-        load_pricing_config(settings.PRICING_CONFIG_PATH),
-        secrets=settings.secrets,
-        embedding_model=settings.EMBEDDING_MODEL,
-        run_cost_cap_usd=settings.RUN_COST_CAP_USD,
-    )
     return settings.model_copy(update={"MODEL_PRESETS_PATH": path})
+
+
+def check_live_models(settings: Settings, jobs: list[dict[str, Any]]) -> None:
+    """Stop before spending money if the models cannot run or a job names an unknown preset."""
+    settings.validate_models()
+    known = load_presets_config(settings.MODEL_PRESETS_PATH).presets
+    unknown = {job["preset"] for job in jobs if job["network_mode"] == "live"} - known.keys()
+    if unknown:
+        msg = f"Unknown preset(s): {', '.join(sorted(unknown))}"
+        raise ValueError(msg)
 
 
 def _make_settings() -> Settings:
@@ -576,6 +578,8 @@ async def run_plan(
     settings = load_settings() if any_live else _make_settings()
     if plan["args"].get("model_overrides"):
         settings = apply_model_overrides(settings, plan["args"]["model_overrides"], report_dir)
+    if any_live:
+        check_live_models(settings, plan["jobs"])
 
     app_pool = create_app_pool(target_db_url, max_size=6, min_size=1)
     cp_pool = create_checkpointer_pool(target_db_url, max_size=6, min_size=1)

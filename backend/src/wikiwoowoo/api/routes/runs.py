@@ -33,7 +33,7 @@ from wikiwoowoo.db.repos import run_clarifications, run_endings, run_submission
 from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.db.repos import users as users_repo
 from wikiwoowoo.db.repos.service_flags import get_service_flags
-from wikiwoowoo.llm.presets import load_presets_config
+from wikiwoowoo.llm.presets import drop_models_without_key, load_presets_config
 
 router = APIRouter(prefix="/v1/runs", tags=["runs"])
 
@@ -68,7 +68,7 @@ def _resolve_preset_snapshot(state: AppState, mode: str) -> tuple[str, dict[str,
     """Return the preset and its models, saved with the run so later edits do not change it."""
     path = state.settings.MODEL_PRESETS_PATH
     if path.exists():
-        cfg = load_presets_config(path)
+        cfg = drop_models_without_key(load_presets_config(path), state.settings.secrets)
         preset_id, preset = cfg.get_active_preset(mode)
         return preset_id, preset.freeze_models()
     return f"{mode}-p6-v1", {}

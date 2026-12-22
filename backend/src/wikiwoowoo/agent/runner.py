@@ -23,7 +23,7 @@ from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.llm.errors import InvalidModelOutputError, ProviderUnavailableError
 from wikiwoowoo.llm.gateway import ModelGateway, make_embedding_usage_recorder
-from wikiwoowoo.llm.presets import load_presets_config
+from wikiwoowoo.llm.presets import drop_models_without_key, load_presets_config
 from wikiwoowoo.llm.pricing import load_pricing_config
 from wikiwoowoo.llm.tracing import LangfuseTracer
 from wikiwoowoo.retrieval.strategies import build_retriever
@@ -299,12 +299,13 @@ class AgentRunner:
             await self._stream_graph(graph, graph_input, config, ctx)
         except asyncio.CancelledError:
             raise
-        except ProviderUnavailableError as exc:
+        except ProviderUnavailableError:
             await self._safe_fail(
                 ctx,
                 end_reason="provider_unavailable",
                 code="provider_unavailable",
-                message=str(exc) or "All configured AI providers are unavailable.",
+                message="None of the AI models could answer right now. Please try again later. "
+                "If this keeps happening, tell the operator of this site.",
             )
         except InvalidModelOutputError as exc:
             await self._safe_fail(
@@ -332,7 +333,9 @@ def build_default_agent_runner(
     db_url: str,
     settings: Settings,
 ) -> tuple[AgentRunner, WikimediaClient]:
-    presets = load_presets_config(settings.MODEL_PRESETS_PATH)
+    presets = drop_models_without_key(
+        load_presets_config(settings.MODEL_PRESETS_PATH), settings.secrets
+    )
     pricing = load_pricing_config(settings.PRICING_CONFIG_PATH)
 
     tavily_key = (

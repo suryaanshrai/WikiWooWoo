@@ -11,6 +11,7 @@ x-app: &app
     PUBLIC_BASE_URL: http://localhost:8080
     WIKIMEDIA_USER_AGENT_CONTACT: ${WIKIMEDIA_USER_AGENT_CONTACT:-local development}
     GLOBAL_DAILY_SPEND_CAP_USD: ${GLOBAL_DAILY_SPEND_CAP_USD:-5.00}
+    EMBEDDING_MODEL: ${EMBEDDING_MODEL:-openai:text-embedding-3-small}
     SMTP_HOST: mailpit
     SMTP_PORT: "1025"
     SMTP_FROM: noreply@example.com
@@ -47,7 +48,7 @@ services:
   secrets:
     image: python:3.12-slim
     profiles: ["app"]
-    environment:
+    environment: # one key is enough, see .env.example
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}

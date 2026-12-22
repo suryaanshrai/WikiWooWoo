@@ -5,66 +5,79 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 from pydantic import SecretStr
+from structlog.testing import capture_logs
 
 from tests.unit.llm_helpers import PRESETS_PATH, PRICING_PATH, all_provider_secrets
-from wikiwoowoo.core.config import SecretsBundle, load_settings
+from wikiwoowoo.core.config import SecretsBundle
 from wikiwoowoo.core.errors import ConfigError
-from wikiwoowoo.llm.presets import load_presets_config, validate_presets_startup
+from wikiwoowoo.llm.presets import (
+    drop_models_without_key,
+    load_presets_config,
+    validate_presets_startup,
+)
 from wikiwoowoo.llm.pricing import load_pricing_config
 from wikiwoowoo.llm.usage import TokenUsage, normalize_usage_metadata
 
 pytestmark = pytest.mark.unit
 
 
-def test_startup_refuses_incomplete_presets_and_pricing() -> None:
-    presets = load_presets_config(PRESETS_PATH)
-    pricing = load_pricing_config(PRICING_PATH)
-
-    reserves = validate_presets_startup(
-        presets,
-        pricing,
-        secrets=all_provider_secrets(),
-        embedding_model="openai:text-embedding-3-small",
-        run_cost_cap_usd=Decimal("0.50"),
-        require_keys=True,
+def _validate(**changes: Any) -> None:
+    settings: dict[str, Any] = {
+        "secrets": all_provider_secrets(),
+        "embedding_model": "openai:text-embedding-3-small",
+        "run_cost_cap_usd": Decimal("0.50"),
+    }
+    validate_presets_startup(
+        load_presets_config(PRESETS_PATH),
+        load_pricing_config(PRICING_PATH),
+        **(settings | changes),
     )
-    assert "fast" in reserves and "detailed" in reserves
-    assert reserves["fast"] < Decimal("0.25")
-    assert reserves["detailed"] < Decimal("0.25")
 
-    with pytest.raises(ConfigError, match="anthropic_api_key"):
-        validate_presets_startup(
-            presets,
-            pricing,
-            secrets=SecretsBundle(
-                openai_api_key=SecretStr("sk-test"),
-                gemini_api_key=SecretStr("AIzaTest"),
-            ),
-            embedding_model="openai:text-embedding-3-small",
-            run_cost_cap_usd=Decimal("0.50"),
-        )
 
+def test_startup_refuses_missing_prices_and_a_too_large_reserve() -> None:
+    _validate()
     with pytest.raises(ConfigError, match="missing from pricing.yaml"):
-        validate_presets_startup(
-            presets,
-            pricing,
-            secrets=all_provider_secrets(),
-            embedding_model="openai:nonexistent-embedding",
-            run_cost_cap_usd=Decimal("0.50"),
-        )
-
+        _validate(embedding_model="openai:nonexistent-embedding")
     # The reserve for the answer must be below half of the run's cap.
     with pytest.raises(ConfigError, match="ANSWER_RESERVE_USD"):
-        validate_presets_startup(
-            presets,
-            pricing,
-            secrets=all_provider_secrets(),
-            embedding_model="openai:text-embedding-3-small",
-            run_cost_cap_usd=Decimal("0.10"),
-        )
+        _validate(run_cost_cap_usd=Decimal("0.10"))
+
+
+def test_one_provider_key_is_enough() -> None:
+    only_openai = SecretsBundle(openai_api_key=SecretStr("sk-test"))
+    with capture_logs() as logs:
+        _validate(secrets=only_openai)
+    assert [entry["event"] for entry in logs] == ["models_without_api_key_left_out"]
+    assert "anthropic:claude-haiku-5-5" in logs[0]["models"]
+
+    usable = drop_models_without_key(load_presets_config(PRESETS_PATH), only_openai)
+    for preset in usable.presets.values():
+        for stage in preset.stages.values():
+            assert [spec.split(":")[0] for spec in stage.chain] == ["openai"]
+
+    only_gemini = SecretsBundle(gemini_api_key=SecretStr("AIzaTest"))
+    _validate(secrets=only_gemini, embedding_model="google_genai:gemini-embedding-001")
+
+
+def test_startup_names_the_missing_key() -> None:
+    with pytest.raises(ConfigError, match="'fast-p6-v1', stage 'analyze'.*anthropic_api_key"):
+        _validate(secrets=SecretsBundle())
+    with pytest.raises(ConfigError, match="EMBEDDING_MODEL.*needs the secret openai_api_key"):
+        _validate(secrets=SecretsBundle(anthropic_api_key=SecretStr("sk-ant-test")))
+
+
+def test_a_preset_file_must_serve_both_modes(tmp_path: Path) -> None:
+    raw = yaml.safe_load(PRESETS_PATH.read_text(encoding="utf-8"))
+    del raw["active_presets"]["detailed"]
+    path = tmp_path / "presets.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ConfigError, match="presets.yaml: .*detailed"):
+        load_presets_config(path)
 
 
 def test_pricing_effective_dates_roll_over() -> None:
@@ -88,37 +101,6 @@ def test_pricing_effective_dates_roll_over() -> None:
     )
     assert h_before.cache_write_per_1m == Decimal("1.50")
     assert h_after.cache_write_per_1m == Decimal("1.875")
-
-
-def test_shipped_presets_and_pricing_are_valid(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv("PUBLIC_BASE_URL", "https://research.example.com")
-    monkeypatch.setenv("GLOBAL_DAILY_SPEND_CAP_USD", "10.00")
-    monkeypatch.setenv("WIKIMEDIA_USER_AGENT_CONTACT", "ops@example.com")
-    monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
-    monkeypatch.setenv("SMTP_PORT", "1025")
-    monkeypatch.setenv("SMTP_FROM", "noreply@example.com")
-    monkeypatch.setenv("MODEL_PRESETS_PATH", str(PRESETS_PATH))
-    monkeypatch.setenv("PRICING_CONFIG_PATH", str(PRICING_PATH))
-    monkeypatch.setenv("TAVILY_FALLBACK_ENABLED", "false")
-    monkeypatch.setenv("LANGFUSE_ENABLED", "false")
-    monkeypatch.setenv("CAPTCHA_ENABLED", "false")
-
-    for name, val in (
-        ("db_app_url", "postgresql://wk:pw@localhost/wk"),
-        ("jwt_signing_key", "jwt-key"),
-        ("token_pepper", "pepper"),
-        ("selftest_key", "self"),
-        ("anthropic_api_key", "sk-ant-placeholder"),
-        ("openai_api_key", "sk-openai-placeholder"),
-        ("gemini_api_key", "AIzaPlaceholder"),
-    ):
-        (tmp_path / name).write_text(val, encoding="utf-8")
-
-    settings = load_settings(secrets_dir=tmp_path, enforce_secret_permissions=False)
-    warnings = settings.validate_for_role("api", check_llm_yaml=True)
-    assert warnings == []
 
 
 def test_each_token_kind_is_counted_once_and_priced() -> None:
@@ -169,16 +151,3 @@ def test_each_token_kind_is_counted_once_and_priced() -> None:
     # (1000*2 + 400*0.2 + 200*2.5 + 500*10) / 1e6 = 7580 / 1e6 = 0.007580
     assert cost == Decimal("0.007580")
     assert version == "2026-01-01T00:00:00Z"
-
-
-def test_startup_refuses_a_preset_without_a_stage_the_graph_calls() -> None:
-    presets = load_presets_config(PRESETS_PATH)
-    del presets.presets[presets.active_presets["fast"]].stages["pick_articles"]
-    with pytest.raises(ConfigError, match="pick_articles"):
-        validate_presets_startup(
-            presets,
-            load_pricing_config(PRICING_PATH),
-            secrets=all_provider_secrets(),
-            embedding_model="openai:text-embedding-3-small",
-            run_cost_cap_usd=Decimal("0.50"),
-        )

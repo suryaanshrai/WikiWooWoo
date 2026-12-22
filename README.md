@@ -6,10 +6,10 @@ The task is described in [problem_statement.md](problem_statement.md).
 
 ## Try it
 
-You need Docker and API keys for a model provider.
+You need Docker and one API key. An OpenAI key alone is enough. A Gemini key alone also works if you set `EMBEDDING_MODEL=google_genai:gemini-embedding-001` in `.env`. An Anthropic key needs one of the other two beside it, because Anthropic has no embedding model. With more keys, the models of one provider take over when another one fails.
 
 ```bash
-cp .env.example .env        # fill in the keys
+cp .env.example .env        # fill in at least one key
 docker compose -f compose.dev.yaml --profile app up --build
 ```
 

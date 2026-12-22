@@ -5,14 +5,17 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from wikiwoowoo.core.config import SecretsBundle, reveal
 from wikiwoowoo.core.errors import ConfigError
+from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.llm.pricing import PricingConfig, quantize_usd
+
+logger = get_logger(__name__)
 
 SUPPORTED_PROVIDERS: frozenset[str] = frozenset({"anthropic", "openai", "google_genai"})
 _PROVIDER_SECRET_FIELD: dict[str, str] = {
@@ -89,6 +92,13 @@ class PresetConfig(BaseModel):
     mode: Literal["fast", "detailed"]
     stages: dict[str, StageConfig] = Field(min_length=1)
 
+    @model_validator(mode="after")
+    def _has_every_stage(self) -> Self:
+        missing = REQUIRED_STAGES[self.mode] - self.stages.keys()
+        if missing:
+            raise ValueError(f"missing stage(s): {', '.join(sorted(missing))}")
+        return self
+
     def freeze_models(self) -> dict[str, list[str]]:
         """Return the models of each stage, to be saved with a run."""
         return {stage_name: list(cfg.chain) for stage_name, cfg in self.stages.items()}
@@ -100,20 +110,17 @@ class ModelPresetsConfig(BaseModel):
     active_presets: dict[str, str] = Field(min_length=1)
     presets: dict[str, PresetConfig] = Field(min_length=1)
 
-    def get_active_preset(self, mode: str) -> tuple[str, PresetConfig]:
-        preset_id = self.active_presets.get(mode)
-        if not preset_id:
-            raise ConfigError(f"No active preset configured for mode {mode!r}")
-        preset = self.presets.get(preset_id)
-        if preset is None:
-            raise ConfigError(f"Active preset {preset_id!r} for mode {mode!r} not found in presets")
-        return preset_id, preset
+    @model_validator(mode="after")
+    def _has_a_preset_for_every_mode(self) -> Self:
+        for mode in REQUIRED_STAGES:
+            preset = self.presets.get(self.active_presets.get(mode, ""))
+            if preset is None or preset.mode != mode:
+                raise ValueError(f"active_presets must name a {mode} preset from 'presets'")
+        return self
 
-    def get_preset(self, preset_id: str) -> PresetConfig:
-        preset = self.presets.get(preset_id)
-        if preset is None:
-            raise ConfigError(f"Preset {preset_id!r} not found in model-presets.yaml")
-        return preset
+    def get_active_preset(self, mode: str) -> tuple[str, PresetConfig]:
+        preset_id = self.active_presets[mode]
+        return preset_id, self.presets[preset_id]
 
 
 def load_presets_config(path: Path) -> ModelPresetsConfig:
@@ -127,8 +134,26 @@ def load_presets_config(path: Path) -> ModelPresetsConfig:
         raise ConfigError(f"{path} must parse to a YAML mapping")
     try:
         return ModelPresetsConfig.model_validate(raw)
-    except Exception as exc:
-        raise ConfigError(f"Invalid model-presets.yaml schema: {exc}") from exc
+    except ValidationError as exc:
+        problem = exc.errors()[0]
+        message = problem["msg"].removeprefix("Value error, ")
+        place = " > ".join(str(part) for part in problem["loc"])
+        raise ConfigError(f"{path}: {place or 'whole file'}: {message}") from exc
+
+
+def drop_models_without_key(
+    presets: ModelPresetsConfig, secrets: SecretsBundle | None
+) -> ModelPresetsConfig:
+    """Keep only the models we can call; a chain may end up empty."""
+    usable = presets.model_copy(deep=True)
+    for preset in usable.presets.values():
+        for stage in preset.stages.values():
+            stage.chain = [
+                spec
+                for spec in stage.chain
+                if provider_api_key(secrets, parse_model_spec(spec)[0]).strip()
+            ]
+    return usable
 
 
 def _stage_worst_case_usd(
@@ -176,37 +201,25 @@ def validate_presets_startup(
     secrets: SecretsBundle | None,
     embedding_model: str,
     run_cost_cap_usd: Decimal,
-    require_keys: bool = True,
-    at: datetime | None = None,
-) -> dict[str, Decimal]:
-    """Raise if a preset, price or key is missing, or the answer reserve is too large.
+) -> None:
+    """Raise if a stage has no model with a key, a price is missing or the reserve is too large."""
+    usable = drop_models_without_key(presets, secrets)
+    left_out: set[str] = set()
 
-    Returns the answer reserve of each mode.
-    """
-    reserves: dict[str, Decimal] = {}
-    referenced_providers: set[str] = set()
-    referenced_models: set[str] = set()
-
-    for mode, preset_id in presets.active_presets.items():
-        preset = presets.presets.get(preset_id)
-        if preset is None:
-            raise ConfigError(
-                f"Active preset {preset_id!r} for mode {mode!r} is missing from 'presets'"
-            )
-        missing_stages = REQUIRED_STAGES.get(mode, frozenset()) - preset.stages.keys()
-        if missing_stages:
-            raise ConfigError(
-                f"Preset {preset_id!r} for mode {mode!r} is missing stage(s): "
-                f"{', '.join(sorted(missing_stages))}"
-            )
-        for stage in preset.stages.values():
+    for preset_id, preset in usable.presets.items():
+        for stage_name, stage in preset.stages.items():
+            all_models = presets.presets[preset_id].stages[stage_name].chain
+            if not stage.chain:
+                providers = dict.fromkeys(parse_model_spec(spec)[0] for spec in all_models)
+                raise ConfigError(
+                    f"Preset {preset_id!r}, stage {stage_name!r}: no model has an API key; "
+                    f"set one of: {', '.join(_PROVIDER_SECRET_FIELD[p] for p in providers)}"
+                )
             for spec in stage.chain:
-                provider, _ = parse_model_spec(spec)
-                referenced_providers.add(provider)
-                referenced_models.add(spec)
+                pricing.get_rate(spec)
+            left_out.update(set(all_models) - set(stage.chain))
 
-        reserve = compute_answer_reserve_usd(preset, pricing, at=at)
-        reserves[mode] = reserve
+        reserve = compute_answer_reserve_usd(preset, pricing)
         if reserve >= run_cost_cap_usd * Decimal("0.50"):
             raise ConfigError(
                 f"ANSWER_RESERVE_USD (${reserve}) for preset {preset_id!r} must be "
@@ -214,21 +227,13 @@ def validate_presets_startup(
             )
 
     emb_key = normalize_embedding_pricing_key(embedding_model)
+    pricing.get_rate(emb_key)
     emb_provider, _ = parse_model_spec(emb_key)
-    referenced_providers.add(emb_provider)
-    referenced_models.add(emb_key)
+    if not provider_api_key(secrets, emb_provider).strip():
+        raise ConfigError(
+            f"EMBEDDING_MODEL {embedding_model!r} needs the secret "
+            f"{_PROVIDER_SECRET_FIELD[emb_provider]}"
+        )
 
-    for model_id in sorted(referenced_models):
-        pricing.get_rate(model_id, at=at)
-
-    if require_keys:
-        missing_keys: list[str] = []
-        for provider in sorted(referenced_providers):
-            if not provider_api_key(secrets, provider).strip():
-                missing_keys.append(_PROVIDER_SECRET_FIELD[provider])
-        if missing_keys:
-            raise ConfigError(
-                f"Missing required LLM provider API key secret(s): {', '.join(missing_keys)}"
-            )
-
-    return reserves
+    if left_out:
+        logger.warning("models_without_api_key_left_out", models=sorted(left_out))
