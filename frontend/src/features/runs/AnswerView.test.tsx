@@ -50,7 +50,7 @@ describe('AnswerView evidence trace', () => {
     ] }} />)
     const image = screen.getByRole('img', { name: 'Lead image of the Wikipedia article Alan Turing' })
     expect(image).toHaveAttribute('loading', 'lazy')
-    expect(image).toHaveAttribute('referrerpolicy', 'no-referrer')
+    expect(image).toHaveAttribute('referrerpolicy', 'origin')
     expect(image).toHaveAttribute('width', '250')
     expect(image.closest('a')).toHaveAttribute('href', picture.page_url)
     expect(image.closest('a')).toHaveTextContent('Author and licence')

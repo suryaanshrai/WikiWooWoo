@@ -18,9 +18,10 @@ export function LeadPicture({ c }: { c: Citation }) {
   const { url, width, height, page_url } = c.picture
   return (
     <a className="lead-picture" href={page_url} target="_blank" rel="noopener noreferrer">
+      {/* Wikimedia soon refuses requests that do not name a site. "origin" never sends the chat's address. */}
       <img
         src={url} width={width} height={height} alt={`Lead image of the Wikipedia article ${c.title}`}
-        loading="lazy" referrerPolicy="no-referrer" onError={() => setBroken(true)}
+        loading="lazy" referrerPolicy="origin" onError={() => setBroken(true)}
       />
       Author and licence
     </a>
