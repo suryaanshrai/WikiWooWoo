@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import re
 from collections.abc import Callable
 from decimal import Decimal
@@ -342,7 +343,10 @@ def scripted_provider_gateway(
         def with_structured_output(self, schema: type[Any], **_kwargs: Any) -> Any:
             async def reply(messages: list[Any]) -> dict[str, Any]:
                 usage = {"input_tokens": 1000, "output_tokens": 1000, "total_tokens": 2000}
-                parsed = schema.model_validate(script(_STAGE_OF_SCHEMA[schema], "", messages))
+                payload = script(_STAGE_OF_SCHEMA[schema], "", messages)
+                if inspect.isawaitable(payload):  # a scripted reply may take its time
+                    payload = await payload
+                parsed = schema.model_validate(payload)
                 return {
                     "raw": AIMessage(content=parsed.model_dump_json(), usage_metadata=usage),
                     "parsed": parsed,

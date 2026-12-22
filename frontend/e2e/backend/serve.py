@@ -107,18 +107,13 @@ PICTURE = {
 
 
 class PacedWikimedia(FakeWikimedia):
-    """Takes its time, so that a browser can see a run while it is going on."""
+    """Takes its time to search, so that a browser can see a run while it is going on."""
 
     seconds = 1.5
-    read_seconds = 0.0
 
     async def search(self, query: str, **kwargs: Any) -> Any:
         await asyncio.sleep(self.seconds)
         return await super().search(query, **kwargs)
-
-    async def fetch_article(self, *, page_id: int, **kwargs: Any) -> Any:
-        await asyncio.sleep(self.read_seconds)
-        return await super().fetch_article(page_id=page_id, **kwargs)
 
 
 def script_for(question: str) -> tuple[PacedWikimedia, ScriptedModel]:
@@ -129,8 +124,6 @@ def script_for(question: str) -> tuple[PacedWikimedia, ScriptedModel]:
         lookup_entries=[entry],
         articles={hit.page_id: article},
     )
-    if "slow" in question.lower():
-        wiki.seconds = wiki.read_seconds = 3
     answer = cite_by_title(
         ("Alan Turing was an English mathematician.", hit.title),
         ("He formalised the concept of the algorithm.", hit.title),
@@ -139,6 +132,16 @@ def script_for(question: str) -> tuple[PacedWikimedia, ScriptedModel]:
         summary="Turing was a pioneering mathematician.",
         topics=["Alan Turing"],
     )
+    write: Any = answer
+    if "slow" in question.lower():
+        wiki.seconds = 3
+
+        async def write(prompt: str) -> dict[str, Any]:
+            await asyncio.sleep(3)  # leaves time to see the steps after the only search
+            return answer(prompt)
+
+    elif "fail" in question.lower():
+        write = ModelAuthenticationError("scripted")
     model = ScriptedModel(
         analyze=make_analysis(first_query=hit.title, parts=[
             "When did Alan Turing publish On Computable Numbers?",
@@ -150,7 +153,7 @@ def script_for(question: str) -> tuple[PacedWikimedia, ScriptedModel]:
             make_decision("fetch", page_ids=[hit.page_id]),
             make_decision("finish"),
         ],
-        write=ModelAuthenticationError("scripted") if "fail" in question.lower() else answer,
+        write=write,
     )
     return wiki, model
 
