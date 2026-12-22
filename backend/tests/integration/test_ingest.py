@@ -14,9 +14,10 @@ import psycopg
 import pytest
 import pytest_asyncio
 import respx
+from evals.fakes import FakeEmbeddings
 from typer.testing import CliRunner
 
-from tests.integration.ingest_helpers import KeywordEmbeddingBackend, clean_collection, seed_run
+from tests.integration.ingest_helpers import clean_collection, seed_run
 from wikiwoowoo.cli.main import app as cli_app
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.pools import create_app_pool
@@ -123,7 +124,7 @@ async def test_concurrent_runs_download_an_article_once(
     try:
         emb = EmbeddingClient(
             model_id="openai:text-embedding-3-small",
-            backend=KeywordEmbeddingBackend(),
+            backend=FakeEmbeddings(),
         )
         async with httpx.AsyncClient() as http_client:
             wiki = WikimediaClient(
@@ -268,7 +269,7 @@ async def test_expired_articles_are_hidden_and_purged_but_evidence_stays(
     try:
         emb = EmbeddingClient(
             model_id="openai:text-embedding-3-small",
-            backend=KeywordEmbeddingBackend(),
+            backend=FakeEmbeddings(),
         )
         async with httpx.AsyncClient() as http_client:
             wiki = WikimediaClient(
@@ -398,7 +399,7 @@ class IngestEnv:
             pool=pool,
             wikimedia=self.wiki,  # type: ignore[arg-type]
             embeddings=EmbeddingClient(
-                model_id="openai:text-embedding-3-small", backend=KeywordEmbeddingBackend()
+                model_id="openai:text-embedding-3-small", backend=FakeEmbeddings()
             ),
             db_url=db_url,
             wait_timeout_seconds=5.0,

@@ -5,16 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-
-from tests.integration.agent_helpers import (
-    GO,
-    WRITTEN,
+from evals.fakes import (
     FakeGateway,
     FakeWikimedia,
     ScriptedModel,
-    execution_context,
-    go_wiki,
-    load_events,
     make_analysis,
     make_answer,
     make_article,
@@ -22,6 +16,14 @@ from tests.integration.agent_helpers import (
     make_page,
     make_runner,
     make_verdict,
+)
+
+from tests.integration.agent_helpers import (
+    GO,
+    WRITTEN,
+    execution_context,
+    go_wiki,
+    load_events,
     run_question,
     submit_and_admit,
 )

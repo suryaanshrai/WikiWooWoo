@@ -15,7 +15,6 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EVALS_DIR = REPO_ROOT / "evals"
 CASES_DIR = EVALS_DIR / "cases"
-CASSETTES_DIR = EVALS_DIR / "cassettes"
 REPORTS_DIR = EVALS_DIR / "reports"
 RUBRIC_PATH = EVALS_DIR / "rubric.md"
 DEFAULT_BASELINE_POINTER = REPORTS_DIR / "latest_baseline.txt"
@@ -24,9 +23,7 @@ DEFAULT_BASELINE_POINTER = REPORTS_DIR / "latest_baseline.txt"
 @dataclass(frozen=True)
 class EvalDataset:
     version: str
-    defaults: dict[str, Any]
     cases: list[dict[str, Any]]
-    source_files: list[str]
 
 
 def utc_now_iso() -> str:
@@ -68,7 +65,6 @@ def load_dataset(cases_dir: Path = CASES_DIR) -> EvalDataset:
         raise FileNotFoundError(msg)
 
     version = "0.0.0"
-    defaults: dict[str, Any] = {}
     cases: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
 
@@ -83,7 +79,6 @@ def load_dataset(cases_dir: Path = CASES_DIR) -> EvalDataset:
         if not isinstance(file_defaults, dict):
             msg = f"Invalid defaults block in {file_path}"
             raise ValueError(msg)
-        defaults = {**defaults, **file_defaults}
         raw_cases = raw.get("cases") or []
         if not isinstance(raw_cases, list):
             msg = f"Invalid cases list in {file_path}"
@@ -113,9 +108,7 @@ def load_dataset(cases_dir: Path = CASES_DIR) -> EvalDataset:
 
     return EvalDataset(
         version=version,
-        defaults=defaults,
         cases=cases,
-        source_files=[str(p.relative_to(REPO_ROOT)) for p in files],
     )
 
 

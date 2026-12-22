@@ -61,8 +61,6 @@ def render_markdown(plan: dict[str, Any], results: dict[str, Any], baseline_note
         or ["None."],
     )
     lines += _section("Run and judge problems", [f"- {p}" for p in _problems(results)] or ["None."])
-    if args.get("experiment"):
-        lines += _section("Experiment results", [f"Experiment: {args['experiment']}"])
     return "\n".join(lines) + "\n"
 
 

@@ -9,11 +9,10 @@ Background: `docs/evals.md`. Default: all cases from `evals/cases/*.yaml`, both 
 
 Supported flags:
 - `--suite <name,...>`, `--tags <tag,...>`, `--cases <id,...>`
-- `--smoke` (shortcut: `--tags smoke --judges 1 --offline`)
+- `--smoke`: the 11 cases with scripted Wikipedia and model answers, 1 judge, free. Checks the pipeline, not model quality. Everything else is live and costs money.
 - `--modes fast,detailed`, `--presets <id,...>`, `--models <stage=model,...>`
 - `--repeat <k>`, `--judges <n>`, `--max-cost <usd>` (default `5.00`)
-- `--offline` / `--live` (default: recorded regression cases `--offline`, else `--live`)
-- `--baseline <report dir>`, `--experiment <E1..E7>`, `--no-judge`, `--tag-baseline`
+- `--baseline <report dir>`, `--no-judge`, `--tag-baseline`
 
 Keep context small: never read run artifacts yourself except bundles you pass to judges and the final report summary.
 

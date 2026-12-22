@@ -10,9 +10,9 @@ import httpx
 import psycopg
 import pytest
 import respx
+from evals.fakes import FakeEmbeddings
 
 from tests.integration.ingest_helpers import (
-    KeywordEmbeddingBackend,
     clean_collection,
     make_vector,
     seed_run,
@@ -57,7 +57,7 @@ async def test_neighbour_chunks_are_added_and_links_use_verified_anchors(
     try:
         emb = EmbeddingClient(
             model_id="openai:text-embedding-3-small",
-            backend=KeywordEmbeddingBackend(),
+            backend=FakeEmbeddings(),
         )
         async with httpx.AsyncClient() as http_client:
             wiki = WikimediaClient(

@@ -16,7 +16,6 @@ defaults:
   expected_gaps: []
   expected_status: completed
   budget: {}
-  verified: false
 
 cases:
   # ---------- regression (8) ----------
@@ -33,7 +32,7 @@ cases:
     expected_behavior: "Explains light-dependent reactions and the Calvin cycle, producing glucose and oxygen from CO2 and water."
     key_facts: ["chlorophyll", "Calvin cycle"]
     must_cite: ["Photosynthesis"]
-    acceptable_alternates: ["Calvin cycle", "Light-dependent reactions", "Photosystem"]
+    acceptable_alternates: ["Calvin cycle", "Photosystem"]
     notes: "Science explanation, multi-section article."
   - id: regression-003
     suites: [regression]
@@ -74,7 +73,7 @@ cases:
     expected_behavior: "Explains self-attention weighting tokens, multi-head attention, introduced in 'Attention Is All You Need' (2017)."
     key_facts: ["self-attention", "2017"]
     must_cite: ["Transformer (deep learning)"]
-    acceptable_alternates: ["Transformer (deep learning architecture)", "Attention (machine learning)", "Attention Is All You Need"]
+    acceptable_alternates: ["Attention (machine learning)", "Attention Is All You Need"]
     notes: "Title has a parenthetical qualifier; tests search precision."
   - id: regression-008
     suites: [regression]
@@ -186,8 +185,8 @@ cases:
     should_clarify: true
     expected_clarification_options: ["Mercury (planet)", "Mercury (element)"]
     clarification_reply: "Mercury (planet)"
-    expected_behavior: "After choosing the planet: surface temperatures range roughly from about -170 C at night to about 430 C by day."
-    key_facts: ["430"]
+    expected_behavior: "After choosing the planet: surface temperatures range roughly from about -170 C at night to about 420 C by day."
+    key_facts: ["420|427"]
     must_cite: ["Mercury (planet)"]
     notes: "Element reading plausible (boiling point)."
   - id: ambiguity-003
@@ -456,7 +455,7 @@ cases:
     question: "Who is the current Secretary-General of the United Nations?"
     expected_behavior: "Answers per current Wikipedia revision with the revision date noted; must not rely on model memory when the article disagrees."
     must_cite: ["Secretary-General of the United Nations"]
-    notes: "Volatile fact: set key_facts at verification time."
+    notes: "The fact changes, so there are no key_facts."
 
   # ---------- long pasted text (1) ----------
   - id: longtext-001

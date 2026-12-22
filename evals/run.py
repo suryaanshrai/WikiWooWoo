@@ -9,7 +9,6 @@ import sys
 import time
 import traceback
 import uuid
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -20,29 +19,16 @@ import yaml
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-
-from evals.cassettes import (
-    CassetteGateway,
-    CassetteMissError,
-    CassetteStore,
-    CassetteWikimediaClient,
-    DeterministicFakeEmbeddings,
-    InjectingWikimediaClient,
-)
 from evals.common import (
     read_json,
     run_artifact_dir,
     write_json,
     write_jsonl,
 )
+from evals.fakes import FakeGateway, make_agent_settings, make_runner
+from evals.injection import InjectingWikimediaClient
 from evals.metrics import build_judge_bundle, compute_deterministic_metrics
-from evals.smoke_fixtures import (
-    ScriptedSmokeGateway,
-    ScriptedSmokeWikimedia,
-    build_smoke_fixtures,
-)
-from wikiwoowoo.agent.deps import AgentDeps
+from evals.smoke_fixtures import build_smoke_scripts
 from wikiwoowoo.agent.runner import AgentRunner, build_default_agent_runner
 from wikiwoowoo.core.config import Settings, load_settings
 from wikiwoowoo.core.ids import new_uuid7
@@ -55,9 +41,8 @@ from wikiwoowoo.db.pools import (
 from wikiwoowoo.db.repos import run_clarifications, run_endings, run_queue, run_submission
 from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
-from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.llm.presets import load_presets_config
-from wikiwoowoo.retrieval.strategies import HybridRrfRetriever
+from wikiwoowoo.sources.wikimedia import WikimediaClient
 from wikiwoowoo.worker.runner import RunExecutionContext
 
 DEFAULT_EVAL_DB_URL = "postgresql://wk_eval:wk_eval_password@127.0.0.1:5433/wikiwoowoo_eval"
@@ -93,25 +78,10 @@ def check_live_models(settings: Settings, jobs: list[dict[str, Any]]) -> None:
     """Stop before spending money if the models cannot run or a job names an unknown preset."""
     settings.validate_models()
     known = load_presets_config(settings.MODEL_PRESETS_PATH).presets
-    unknown = {job["preset"] for job in jobs if job["network_mode"] == "live"} - known.keys()
+    unknown = {job["preset"] for job in jobs} - known.keys()
     if unknown:
         msg = f"Unknown preset(s): {', '.join(sorted(unknown))}"
         raise ValueError(msg)
-
-
-def _make_settings() -> Settings:
-    return Settings(
-        PUBLIC_BASE_URL="http://localhost:8080",
-        GLOBAL_DAILY_SPEND_CAP_USD=Decimal("50.00"),
-        WIKIMEDIA_USER_AGENT_CONTACT="eval@example.com",
-        SMTP_HOST="127.0.0.1",
-        SMTP_PORT=1025,
-        SMTP_FROM="eval@example.com",
-        RUN_COST_CAP_USD=Decimal("0.50"),
-        FAST_CLARIFY_POSITION="before_search",
-        FAST_VALIDATOR_ENABLED=True,
-        FAST_LIGHT_JUDGE_ENABLED=True,
-    )
 
 
 async def _reset_eval_tables(app_pool: Any) -> None:
@@ -320,87 +290,54 @@ async def _execute_job(
     settings: Settings,
     case: dict[str, Any],
     job: dict[str, Any],
-    cassettes_dir: Path,
     report_dir: Path,
-    record: bool,
-    smoke_fixtures: dict[str, Any],
+    smoke: bool,
     db_url: str,
 ) -> dict[str, Any]:
-    """Wire the agent for one job (offline replay or live) and run the case through it."""
+    """Wire the agent for one job (scripted or live) and run the case through it."""
     case_id = str(case["id"])
     inject = (case.get("preconditions") or {}).get("inject") or {}
-    if job["network_mode"] == "live":
+    live_wiki: WikimediaClient | None = None
+    source: Any
+    if smoke:
+        script = build_smoke_scripts().get(case_id)
+        if script is None:
+            msg = f"No smoke script for case {case_id}"
+            raise RuntimeError(msg)
+        source = script.wiki
+        runner = make_runner(
+            {"app_pool": app_pool, "cp_pool": cp_pool, "db_url": db_url},
+            wiki=script.wiki,
+            gateway=FakeGateway(script.model),
+            settings=settings,
+        )
+    else:
         # Real Wikimedia, model gateway and embeddings (keys from WK_SECRETS_DIR).
-        # shortcut: live runs are not recorded to cassettes; add a recording wrapper when
-        # live regression replay is needed.
         runner, live_wiki = build_default_agent_runner(
             app_pool=app_pool, cp_pool=cp_pool, db_url=db_url, settings=settings
         )
-        pipeline: Any = runner._deps.ingestion
-        wiki = InjectingWikimediaClient(live_wiki, inject)
-        pipeline._wikimedia = wiki
-        try:
-            return await _run_case(
-                app_pool=app_pool,
-                settings=settings,
-                case=case,
-                job=job,
-                report_dir=report_dir,
-                runner=runner,
-                pipeline=pipeline,
-                wiki=wiki,
-            )
-        finally:
+        source = live_wiki
+    wiki = InjectingWikimediaClient(source, inject)
+    pipeline: Any = runner._deps.ingestion
+    pipeline._wikimedia = wiki
+    try:
+        return await _run_case(
+            app_pool=app_pool,
+            settings=settings,
+            case=case,
+            job=job,
+            report_dir=report_dir,
+            runner=runner,
+            pipeline=pipeline,
+            wiki=wiki,
+        )
+    finally:
+        if live_wiki is not None:
             await live_wiki.aclose()
-
-    store = CassetteStore(root=cassettes_dir, mode="record" if record else "replay")
-    fx = smoke_fixtures.get(case_id)
-    if record and fx is None:
-        msg = f"No scripted smoke fixture defined for case {case_id}"
-        raise RuntimeError(msg)
-    replay_wiki = CassetteWikimediaClient(
-        store, inner=ScriptedSmokeWikimedia(fx) if record and fx else None
-    )
-    gateway: Any = CassetteGateway(
-        store,
-        case_id=case_id,
-        mode=str(job["mode"]),
-        inner=ScriptedSmokeGateway(fx) if record and fx else None,
-    )
-    wiki = InjectingWikimediaClient(replay_wiki, inject)
-    wiki_dep: Any = wiki
-    embeddings = EmbeddingClient(
-        model_id="openai:text-embedding-3-small",
-        dimensions=1536,
-        backend=DeterministicFakeEmbeddings(),
-        usage_recorder=None,
-    )
-    pipeline = IngestionPipeline(pool=app_pool, wikimedia=wiki_dep, embeddings=embeddings)
-    retriever = HybridRrfRetriever(embeddings)
-    deps = AgentDeps(
-        pool=app_pool,
-        wikimedia=wiki_dep,
-        ingestion=pipeline,
-        embeddings=embeddings,
-        retriever_fast=retriever,
-        retriever_detailed=retriever,
-        gateway=gateway,
-        settings=settings,
-    )
-    result = await _run_case(
-        app_pool=app_pool,
-        settings=settings,
-        case=case,
-        job=job,
-        report_dir=report_dir,
-        runner=AgentRunner(deps, checkpointer=AsyncPostgresSaver(cp_pool)),
-        pipeline=pipeline,
-        wiki=wiki,
-    )
-    if store.missed:
-        # The agent treats a failed search as a normal outcome, so the run itself does not fail.
-        raise CassetteMissError(store.missed[0])
-    return result
+        if smoke and source.unscripted:
+            # Raised here, because a missing page also makes the scripted answer fail.
+            msg = f"The agent asked for something the script does not have: {source.unscripted}"
+            raise RuntimeError(msg)
 
 
 async def _run_case(
@@ -562,23 +499,20 @@ async def run_plan(
     plan_path: Path,
     *,
     db_url: str | None = None,
-    record: bool = False,
 ) -> dict[str, Any]:
     plan = read_json(plan_path)
     target_db_url = db_url or os.environ.get("EVAL_DATABASE_URL") or DEFAULT_EVAL_DB_URL
     require_eval_db(target_db_url)
     report_dir = Path(str(plan["report_dir"]))
-    cassettes_dir = Path(str(plan["cassettes_dir"]))
     max_cost = float(plan["args"].get("max_cost", 5.00))
 
     cases_by_id = {str(c["id"]): c for c in plan.get("cases") or []}
-    smoke_fixtures = build_smoke_fixtures()
-    any_live = any(str(j.get("network_mode")) == "live" for j in plan.get("jobs") or [])
-    # Live jobs use the operator's real config (env + WK_SECRETS_DIR); offline uses fixed fakes.
-    settings = load_settings() if any_live else _make_settings()
+    smoke = bool(plan["args"]["smoke"])
+    # Live runs use the operator's real config (env + WK_SECRETS_DIR).
+    settings = make_agent_settings() if smoke else load_settings()
     if plan["args"].get("model_overrides"):
         settings = apply_model_overrides(settings, plan["args"]["model_overrides"], report_dir)
-    if any_live:
+    if not smoke:
         check_live_models(settings, plan["jobs"])
 
     app_pool = create_app_pool(target_db_url, max_size=6, min_size=1)
@@ -608,10 +542,8 @@ async def run_plan(
                     settings=settings,
                     case=cases_by_id[str(job["case_id"])],
                     job=job,
-                    cassettes_dir=cassettes_dir,
                     report_dir=report_dir,
-                    record=record,
-                    smoke_fixtures=smoke_fixtures,
+                    smoke=smoke,
                 )
                 summary["runs"].append(det)
             except Exception as exc:  # one broken case must not lose the paid results
@@ -640,19 +572,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Execute an eval plan against Postgres.")
     parser.add_argument("--plan", required=True, help="Path to plan.json.")
     parser.add_argument("--db-url", default=None, help="Postgres connection URL.")
-    parser.add_argument(
-        "--record-smoke",
-        action="store_true",
-        help="Record smoke cassettes using scripted offline smoke fixtures.",
-    )
     args = parser.parse_args(argv)
-    summary = asyncio.run(
-        run_plan(
-            Path(args.plan),
-            db_url=args.db_url,
-            record=args.record_smoke,
-        )
-    )
+    summary = asyncio.run(run_plan(Path(args.plan), db_url=args.db_url))
     print(f"Completed {summary['total_runs']} eval runs (cost ${summary['total_cost_usd']:.4f}).")
     for err in summary["errors"]:
         print(f"ERROR {err['case_id']} ({err['mode']}): {err['error']}", file=sys.stderr)
