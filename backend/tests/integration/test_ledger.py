@@ -438,7 +438,7 @@ async def test_fallback_calls_and_embeddings_are_booked(test_db_url: str) -> Non
             def __init__(self, spec: str) -> None:
                 self._spec = spec
 
-            async def ainvoke(self, _msgs: Any) -> Any:
+            async def ainvoke(self, _msgs: Any, _config: Any = None) -> Any:
                 if self._spec.startswith("anthropic:"):
                     raise TransientProviderError("503 overloaded")
                 return {

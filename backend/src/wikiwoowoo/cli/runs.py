@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import uuid
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -13,6 +14,8 @@ import psycopg
 import typer
 
 from wikiwoowoo.cli.common import connect_sync, get_migrate_db_url
+from wikiwoowoo.core.config import load_settings
+from wikiwoowoo.llm import tracing
 
 runs_app = typer.Typer(help="See what happened in research runs.")
 
@@ -70,7 +73,14 @@ def runs_show(
     if as_json:
         typer.echo(json.dumps(trace, default=str, indent=2))
         return
-    for line in [*_header(trace), "", *_timeline(trace), "", *_insights(trace)]:
+    for line in [
+        *_header(trace),
+        *_langfuse_link(trace["run"]["id"]),
+        "",
+        *_timeline(trace),
+        "",
+        *_insights(trace),
+    ]:
         _print(line)
 
 
@@ -179,6 +189,16 @@ def _header(trace: dict[str, Any]) -> list[str]:
     if run["error"]:
         lines.append(f"Error     {run['error'].get('code')}: {run['error'].get('message')}")
     return lines
+
+
+def _langfuse_link(run_id: uuid.UUID) -> list[str]:
+    """Nothing without the keys, or when Langfuse does not answer: the rest is still useful."""
+    try:
+        tracing.start(load_settings())
+        url = tracing.trace_url(run_id)
+    except Exception:
+        return []
+    return [f"Langfuse  {url}"] if url else []
 
 
 def _timeline(trace: dict[str, Any]) -> list[str]:

@@ -32,7 +32,7 @@ class FakeRunnable:
     def __init__(self, handler: Any) -> None:
         self._handler = handler
 
-    async def ainvoke(self, messages: Any) -> Any:
+    async def ainvoke(self, messages: Any, _config: Any = None) -> Any:
         return await self._handler(messages)
 
 

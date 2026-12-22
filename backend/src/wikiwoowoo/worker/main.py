@@ -17,6 +17,7 @@ from wikiwoowoo.db.pools import (
     create_app_pool,
     create_checkpointer_pool,
 )
+from wikiwoowoo.llm import tracing
 from wikiwoowoo.worker.emails import EmailDispatcher
 from wikiwoowoo.worker.leader import MaintenanceLeader
 from wikiwoowoo.worker.overviews import OverviewWriter
@@ -55,6 +56,7 @@ async def run_worker_service(
     active_executor: RunExecutor | None = executor
     if active_executor is None:
         assert pools.cp_pool is not None
+        tracing.start(settings)
         runner, wikimedia_client = build_default_agent_runner(
             app_pool=pools.app_pool,
             cp_pool=pools.cp_pool,
@@ -102,6 +104,7 @@ async def run_worker_service(
             emails.stop(),
             *([overviews.stop()] if overviews is not None else []),
         )
+        await asyncio.to_thread(tracing.stop)
         if wikimedia_client is not None:
             await wikimedia_client.aclose()
         logger.info("worker_stopped", worker_id=worker.worker_id, requeued=requeued)

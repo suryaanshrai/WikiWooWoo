@@ -13,6 +13,7 @@ from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.db.repos import tool_budget
 from wikiwoowoo.indexing.pipeline import IngestOutcome
+from wikiwoowoo.llm.tracing import traced
 
 logger = get_logger(__name__)
 
@@ -37,6 +38,7 @@ def find_candidate(
     return next((c for c in candidates if c["page_id"] == page_id), None)
 
 
+@traced("read_article", "tool", "page_id")
 async def fetch_article(
     deps: AgentDeps,
     *,

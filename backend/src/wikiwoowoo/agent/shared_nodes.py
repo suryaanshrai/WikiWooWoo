@@ -54,6 +54,7 @@ from wikiwoowoo.llm.errors import (
     ProviderUnavailableError,
 )
 from wikiwoowoo.llm.gateway import GatewayResult
+from wikiwoowoo.llm.tracing import observe
 
 logger = get_logger(__name__)
 
@@ -434,16 +435,18 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
         attempt = _attempt_key(state)
         enforce = True if mode == "detailed" else bool(deps.settings.FAST_VALIDATOR_ENABLED)
         has_budget = (not state.get("cost_cap_hit", False)) and state.get("remaining_steps", 20) > 6
-        result = validate_citations(
-            draft,
-            evidence,
-            retry_count=retries,
-            has_retry_budget=has_budget,
-            enforce_rejection=enforce,
-            question=" ".join(
-                [retrieval_query(state), *(state.get("other_interpretations") or [])]
-            ),
-        )
+        with observe("check_citations", "evaluator", input=raw_draft) as step:
+            result = validate_citations(
+                draft,
+                evidence,
+                retry_count=retries,
+                has_retry_budget=has_budget,
+                enforce_rejection=enforce,
+                question=" ".join(
+                    [retrieval_query(state), *(state.get("other_interpretations") or [])]
+                ),
+            )
+            step.update(output=result.to_report())
         next_retries = retries + 1 if result.action == "retry_writer" else retries
         total_dropped = int(state.get("dropped_claims_count") or 0) + (
             result.dropped_claims if result.action == "proceed" else 0
