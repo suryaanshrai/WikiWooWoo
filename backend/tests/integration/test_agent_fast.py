@@ -223,7 +223,7 @@ _EVEREST_GAP = {
 }
 _HALF_ANSWER = make_answer(("K2 is 8,611 metres tall.", "E1"), gaps=[_EVEREST_GAP])
 _FULL_ANSWER = make_answer(
-    ("K2 is 8,611 metres tall.", "E1"), ("Mount Everest is 8,849 metres tall.", "E2")
+    ("Mount Everest is 8,849 metres tall.", "E1"), ("K2 is 8,611 metres tall.", "E2")
 )
 
 
