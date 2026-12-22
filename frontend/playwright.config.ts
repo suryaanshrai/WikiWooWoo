@@ -1,6 +1,6 @@
 import { defineConfig } from '@playwright/test'
 
-// Backend: real API + worker + email dispatcher with a fake research executor (no external services).
+// Backend: real API + worker + email dispatcher around the real agent; only Wikipedia and the models are scripted (no external services).
 // DB: wikiwoowoo_e2e (recreated on start). Needs dev Postgres + Mailpit up (compose.dev.yaml).
 export default defineConfig({
   testDir: './e2e',

@@ -53,7 +53,6 @@ SENSITIVE_EXACT_KEYS: frozenset[str] = frozenset(
         "jwt_signing_key",
         "selftest_key",
         "smtp_password",
-        "turnstile_secret_key",
     }
 )
 

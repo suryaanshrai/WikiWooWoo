@@ -36,14 +36,6 @@ class LimiterWaitTimeoutError(TimeoutError):
     pass
 
 
-class SearchFallbackTriggered(Exception):
-    """The search waited long enough to try the backup search."""
-
-    def __init__(self, waited_seconds: float) -> None:
-        super().__init__(f"Wikimedia limiter wait exceeded {waited_seconds:.2f}s")
-        self.waited_seconds = waited_seconds
-
-
 @dataclass(frozen=True, slots=True)
 class PermitHandle:
     slot: int
@@ -333,13 +325,8 @@ class WikiLimiter:
         op: str,
         run_id: UUID | None = None,
         on_waiting: Callable[[float], Awaitable[None]] | None = None,
-        fallback_wait_seconds: float | None = None,
     ) -> AsyncIterator[PermitHandle]:
-        """Wait for a slot and a token.
-
-        After 2 seconds ``on_waiting`` is called once. Searches may give ``fallback_wait_seconds``:
-        after that time ``SearchFallbackTriggered`` is raised.
-        """
+        """Wait for a slot and a token. After 2 seconds ``on_waiting`` is called once."""
         start = time.monotonic()
         deadline = start + MAX_WAIT_SECONDS
         waiting_emitted = False
@@ -374,10 +361,6 @@ class WikiLimiter:
                     wk_wiki_limiter_wait_seconds.labels(op=op).observe(waited)
                     break
 
-                if fallback_wait_seconds is not None and waited >= fallback_wait_seconds:
-                    wk_wiki_limiter_wait_seconds.labels(op=op).observe(waited)
-                    raise SearchFallbackTriggered(waited)
-
                 if not waiting_emitted and waited >= self._waiting_event_threshold:
                     waiting_emitted = True
                     if on_waiting is not None:
@@ -397,10 +380,6 @@ class WikiLimiter:
                     base = max(0.1, min(0.5, hint))
                     sleep_for = random.uniform(0.1, max(0.1, base))  # noqa: S311
 
-                if fallback_wait_seconds is not None:
-                    remaining_fb = fallback_wait_seconds - waited
-                    if remaining_fb > 0:
-                        sleep_for = min(sleep_for, remaining_fb)
                 if not waiting_emitted:
                     remaining_wait_evt = self._waiting_event_threshold - waited
                     if remaining_wait_evt > 0:

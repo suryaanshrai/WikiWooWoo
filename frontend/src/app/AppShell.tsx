@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { usePublicConfig } from '../features/auth/Turnstile'
+import { usePublicConfig } from '../features/auth/publicConfig'
 import { get, patch, post } from '../lib/api/client'
 import { logout, useAuth } from '../lib/auth/authStore'
 import type { ChatSummary, Me } from '../lib/types'

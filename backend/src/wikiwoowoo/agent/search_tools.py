@@ -131,28 +131,11 @@ async def _search_and_tell_waits(
             payload={"unit_key": unit_key, "waited_seconds": round(waited_seconds, 2)},
         )
 
-    async def on_backup_search(waited_seconds: float) -> None:
-        await emit_run_event(
-            deps,
-            run_id,
-            event_key=f"wiki:fallback:{unit_key}",
-            event_type="wikipedia.fallback_used",
-            visibility="headline",
-            phase="searching",
-            headline="Using backup search for Wikipedia",
-            payload={
-                "unit_key": unit_key,
-                "provider": "tavily",
-                "waited_seconds": round(waited_seconds, 2),
-            },
-        )
-
     return await deps.wikimedia.search(
         query,
         limit=deps.settings.SEARCH_CANDIDATES,
         run_id=run_id,
         on_waiting=on_waiting,
-        on_tavily_fallback=on_backup_search,
     )
 
 
@@ -242,7 +225,7 @@ async def _add_collection_status(
     deps: AgentDeps, candidates: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Mark the articles we already have, and shorten the texts for the prompts."""
-    page_ids = [c["page_id"] for c in candidates if c["page_id"] is not None]
+    page_ids = [c["page_id"] for c in candidates]
     in_collection: dict[int, dict[str, Any]] = {}
     if page_ids:
         async with deps.pool.connection() as conn:

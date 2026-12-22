@@ -13,7 +13,6 @@ from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.db.repos import tool_budget
 from wikiwoowoo.indexing.pipeline import IngestOutcome
-from wikiwoowoo.sources.wiki_http import WikimediaError
 
 logger = get_logger(__name__)
 
@@ -32,67 +31,37 @@ class _Article:
 
 
 def find_candidate(
-    candidates: Sequence[Mapping[str, Any]],
-    *,
-    page_id: int | None = None,
-    title: str | None = None,
+    candidates: Sequence[Mapping[str, Any]], page_id: int
 ) -> Mapping[str, Any] | None:
     """Return the candidate the model asked for; it may only read what a search has found."""
-    if page_id is not None and page_id > 0:
-        for candidate in candidates:
-            if candidate.get("page_id") == page_id:
-                return candidate
-    wanted = _comparable(title)
-    if wanted:
-        for candidate in candidates:
-            if _comparable(candidate.get("title")) == wanted:
-                return candidate
-    return None
-
-
-def _comparable(title: str | None) -> str:
-    return (title or "").strip().lower().replace("_", " ")
+    return next((c for c in candidates if c["page_id"] == page_id), None)
 
 
 async def fetch_article(
     deps: AgentDeps,
     *,
     run_id: uuid.UUID,
-    page_id: int | None,
-    title: str | None,
+    page_id: int,
     candidates: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """Fetch or reuse one article and return what became of it.
 
     Never raises: articles are read in parallel, and one failure would lose the others.
     """
-    candidate = find_candidate(candidates, page_id=page_id, title=title)
+    candidate = find_candidate(candidates, page_id)
     if candidate is None:
-        return await _not_read(
-            deps, run_id, "skipped", page_id, title or "", reason="not_in_candidates"
-        )
-    known_title = str(candidate.get("title") or title or f"page {page_id}")
+        return await _not_read(deps, run_id, "skipped", page_id, "", reason="not_in_candidates")
+    title = str(candidate["title"])
     try:
-        if candidate.get("page_id") is not None and candidate.get("latest_rev_id") is not None:
-            article = _Article(
-                page_id=candidate["page_id"],
-                title=known_title,
-                url=str(candidate.get("url") or ""),
-                rev_id=candidate["latest_rev_id"],
-                length_bytes=candidate.get("length_bytes"),
-                is_disambiguation=bool(candidate.get("is_disambiguation")),
-                picture=candidate.get("picture"),
-            )
-        else:
-            try:
-                found = await _look_up(deps, run_id, known_title, str(candidate.get("url") or ""))
-            except WikimediaError as exc:
-                return await _not_read(deps, run_id, "failed", None, known_title, reason=exc.reason)
-            if found is None:
-                return await _not_read(
-                    deps, run_id, "skipped", None, known_title, reason="not_found"
-                )
-            article = found
+        article = _Article(
+            page_id=page_id,
+            title=title,
+            url=str(candidate.get("url") or ""),
+            rev_id=int(candidate.get("latest_rev_id") or 0),
+            length_bytes=candidate.get("length_bytes"),
+            is_disambiguation=bool(candidate.get("is_disambiguation")),
+            picture=candidate.get("picture"),
+        )
         return await _read(deps, run_id, article)
     except Exception as exc:
         logger.warning(
@@ -102,26 +71,7 @@ async def fetch_article(
             title=title,
             error_type=type(exc).__name__,
         )
-        return await _not_read(
-            deps, run_id, "failed", page_id, known_title, reason="upstream_error"
-        )
-
-
-async def _look_up(deps: AgentDeps, run_id: uuid.UUID, title: str, url: str) -> _Article | None:
-    """Complete a hit of the backup search, which knows only title and URL."""
-    entries = await deps.wikimedia.lookup_titles([title], run_id=run_id)
-    entry = entries[0] if entries else None
-    if entry is None or entry.missing or entry.page_id is None:
-        return None
-    return _Article(
-        page_id=entry.page_id,
-        title=entry.title or title,
-        url=entry.canonical_url or url,
-        rev_id=entry.latest_rev_id or 0,
-        length_bytes=entry.length_bytes,
-        is_disambiguation=entry.is_disambiguation,
-        picture=entry.picture,
-    )
+        return await _not_read(deps, run_id, "failed", page_id, title, reason="upstream_error")
 
 
 async def _read(deps: AgentDeps, run_id: uuid.UUID, article: _Article) -> dict[str, Any]:
@@ -258,7 +208,7 @@ async def _not_read(
     deps: AgentDeps,
     run_id: uuid.UUID,
     status: str,
-    page_id: int | None,
+    page_id: int,
     title: str,
     *,
     reason: str | None,
@@ -268,7 +218,7 @@ async def _not_read(
     await emit_run_event(
         deps,
         run_id,
-        event_key=f"fetch:{status}:{page_id or title[:64]}",
+        event_key=f"fetch:{status}:{page_id}",
         event_type="fetch.failed" if failed else "fetch.skipped",
         visibility="headline" if failed else "detail",
         phase="reading",
@@ -276,7 +226,7 @@ async def _not_read(
         payload={"page_id": page_id, "title": title, "reason": reason},
     )
     return {
-        "page_id": page_id or 0,
+        "page_id": page_id,
         "rev_id": None,
         "title": title,
         "status": status,

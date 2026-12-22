@@ -2,20 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any
 
 import pytest
-
-from tests.integration.agent_helpers import (
-    GO,
-    WRITTEN,
+from evals.fakes import (
     FakeGateway,
     FakeWikimedia,
     ScriptedModel,
-    execution_context,
-    go_wiki,
-    load_events,
     make_analysis,
     make_answer,
     make_article,
@@ -23,6 +16,14 @@ from tests.integration.agent_helpers import (
     make_page,
     make_runner,
     make_verdict,
+)
+
+from tests.integration.agent_helpers import (
+    GO,
+    WRITTEN,
+    execution_context,
+    go_wiki,
+    load_events,
     run_question,
     submit_and_admit,
 )
@@ -257,25 +258,6 @@ async def test_two_searches_in_one_run_both_count(agent_env: dict[str, Any]) -> 
     )
     assert wiki.search_calls == ["first", "second"]
     assert detail["budget"]["searches_used"] == 2
-
-
-async def test_detailed_mode_can_read_a_backup_search_hit_without_page_id(
-    agent_env: dict[str, Any],
-) -> None:
-    hit = replace(GO[0], page_id=None, latest_rev_id=None, length_bytes=None)
-    wiki = go_wiki(search_candidates=[hit], lookup_entries=[GO[1]])
-    script = ScriptedModel(
-        analyze=make_analysis(),
-        decide=[
-            make_decision("search", query="Go"),
-            make_decision("fetch", page_ids=[-1]),
-            make_decision("finish"),
-        ],
-        write=make_answer(("Go was designed at Google.", "E1")),
-    )
-    await run_question(agent_env, wiki, script, question="Who designed Go?", mode="detailed")
-    assert "page_id=-1 title='Go'" in script.prompts["decide"][1]
-    assert wiki.fetch_calls == [501]
 
 
 SEARCH_READ_FINISH = [

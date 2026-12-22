@@ -14,9 +14,10 @@ import psycopg
 import pytest
 import pytest_asyncio
 import respx
+from evals.fakes import FakeEmbeddings
 from typer.testing import CliRunner
 
-from tests.integration.ingest_helpers import KeywordEmbeddingBackend, clean_collection, seed_run
+from tests.integration.ingest_helpers import clean_collection, seed_run
 from wikiwoowoo.cli.main import app as cli_app
 from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.pools import create_app_pool
@@ -28,15 +29,19 @@ from wikiwoowoo.retrieval.snapshots import load_run_evidence, snapshot_evidence
 from wikiwoowoo.retrieval.strategies import build_retriever
 from wikiwoowoo.sources.extractor import extract_parsoid_html
 from wikiwoowoo.sources.limiter import WikiLimiter, release_permit, try_acquire_permit_and_token
-from wikiwoowoo.sources.tavily import TAVILY_SEARCH_URL, TavilySearchClient, reserve_tavily_credit
 from wikiwoowoo.sources.wiki_http import WikimediaError
-from wikiwoowoo.sources.wikimedia import REST_REVISION_HTML_TMPL, FetchResult, WikimediaClient
+from wikiwoowoo.sources.wikimedia import (
+    ACTION_API_URL,
+    REST_REVISION_HTML_TMPL,
+    FetchResult,
+    WikimediaClient,
+)
 
 pytestmark = pytest.mark.integration
 
 
 @respx.mock
-async def test_wikipedia_permits_are_shared_and_a_long_wait_uses_tavily(
+async def test_wikipedia_permits_are_shared_and_a_long_wait_is_shown(
     test_db_url: str,
     db_conn: psycopg.Connection[dict[str, object]],
 ) -> None:
@@ -54,68 +59,30 @@ async def test_wikipedia_permits_are_shared_and_a_long_wait_uses_tavily(
             assert extra_slot is None
             await conn.commit()
 
-        respx.post(TAVILY_SEARCH_URL).mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "results": [
-                        {
-                            "url": "https://en.wikipedia.org/wiki/Solar_energy",
-                            "content": "Solar energy is radiant light.",
-                        },
-                        {
-                            "url": "https://en.wikipedia.org/wiki/Talk:Solar_energy",
-                            "content": "Ignored talk page",
-                        },
-                    ]
-                },
-            )
+        page = {"pageid": 5, "ns": 0, "title": "Solar energy", "lastrevid": 50, "index": 1}
+        respx.get(ACTION_API_URL).mock(
+            return_value=httpx.Response(200, json={"query": {"pages": [page]}})
         )
         waiting_events: list[float] = []
-        fallback_events: list[float] = []
 
-        async def on_waiting(waited: float) -> None:
+        async def free_the_slots(waited: float) -> None:
             waiting_events.append(waited)
+            async with pool.connection() as conn:
+                for slot, holder in held:
+                    await release_permit(conn, slot=slot, holder=holder)
+                await conn.commit()
 
-        async def on_fallback(waited: float) -> None:
-            fallback_events.append(waited)
-
-        async def credit_check() -> bool:
-            async with pool.connection() as c:
-                allowed = await reserve_tavily_credit(c, daily_cap=500)
-                await c.commit()
-                return allowed
-
-        limiter = WikiLimiter(pool, db_url=test_db_url, waiting_event_threshold=2.0)
+        limiter = WikiLimiter(pool, db_url=test_db_url, waiting_event_threshold=1.0)
         async with httpx.AsyncClient() as http_client:
-            tavily = TavilySearchClient(api_key="fake-key", http_client=http_client)
             wiki = WikimediaClient(
                 user_agent_contact="https://example.com; test@example.com",
                 limiter=limiter,
                 http_client=http_client,
-                tavily_client=tavily,
-                tavily_credit_check=credit_check,
-                tavily_fallback_wait_seconds=5.0,
             )
-            res = await wiki.search(
-                "solar energy",
-                on_waiting=on_waiting,
-                on_tavily_fallback=on_fallback,
-            )
+            res = await wiki.search("solar energy", on_waiting=free_the_slots)
 
-        assert res.route == "tavily_fallback"
-        assert len(res.candidates) == 1
-        assert res.candidates[0].title == "Solar energy"
-        assert (
-            res.candidates[0].page_id is None
-        )  # the page id is looked up when the article is fetched
-        assert len(waiting_events) == 1 and waiting_events[0] >= 2.0
-        assert len(fallback_events) == 1 and fallback_events[0] >= 5.0
-
-        async with pool.connection() as conn:
-            for slot, holder in held:
-                await release_permit(conn, slot=slot, holder=holder)
-            await conn.commit()
+        assert [c.title for c in res.candidates] == ["Solar energy"]
+        assert len(waiting_events) == 1 and waiting_events[0] >= 1.0
 
         await limiter.record_backoff(30.0)
         async with pool.connection() as conn:
@@ -157,7 +124,7 @@ async def test_concurrent_runs_download_an_article_once(
     try:
         emb = EmbeddingClient(
             model_id="openai:text-embedding-3-small",
-            backend=KeywordEmbeddingBackend(),
+            backend=FakeEmbeddings(),
         )
         async with httpx.AsyncClient() as http_client:
             wiki = WikimediaClient(
@@ -302,7 +269,7 @@ async def test_expired_articles_are_hidden_and_purged_but_evidence_stays(
     try:
         emb = EmbeddingClient(
             model_id="openai:text-embedding-3-small",
-            backend=KeywordEmbeddingBackend(),
+            backend=FakeEmbeddings(),
         )
         async with httpx.AsyncClient() as http_client:
             wiki = WikimediaClient(
@@ -429,7 +396,7 @@ class IngestEnv:
             pool=pool,
             wikimedia=self.wiki,  # type: ignore[arg-type]
             embeddings=EmbeddingClient(
-                model_id="openai:text-embedding-3-small", backend=KeywordEmbeddingBackend()
+                model_id="openai:text-embedding-3-small", backend=FakeEmbeddings()
             ),
             db_url=db_url,
             wait_timeout_seconds=5.0,

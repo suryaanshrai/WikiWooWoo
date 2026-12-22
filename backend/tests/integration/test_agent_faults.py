@@ -2,52 +2,45 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
 import pytest
+from evals.fakes import (
+    FakeEmbeddings,
+    FakeGateway,
+    FakeWikimedia,
+    ScriptedModel,
+    make_agent_settings,
+    make_analysis,
+    make_answer,
+    make_article,
+    make_meanings,
+    make_page,
+    make_runner,
+    scripted_provider_gateway,
+)
 from langchain_core.exceptions import ModelAuthenticationError
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_core.runnables import RunnableLambda
+from langchain_core.messages import HumanMessage, SystemMessage
 
 from tests.integration.agent_helpers import (
     GO,
-    FakeGateway,
-    FakeWikimedia,
-    HashEmbeddingBackend,
-    ScriptedModel,
-    _meanings,
     apple_wiki,
     execution_context,
     go_wiki,
     load_detail,
     load_events,
-    make_agent_settings,
-    make_analysis,
-    make_answer,
-    make_article,
-    make_page,
-    make_runner,
     run_question,
     submit_and_admit,
 )
 from wikiwoowoo.agent.fetch_tool import fetch_article
 from wikiwoowoo.agent.schemas import (
-    AmbiguityScoreOutput,
     AnalyzeInitialOutput,
-    AnswerDraft,
-    JudgeVerdict,
-    PickArticlesOutput,
 )
 from wikiwoowoo.db.repos import run_clarifications, run_queue
 from wikiwoowoo.db.repos import runs as runs_repo
-from wikiwoowoo.llm.gateway import ModelGateway
-from wikiwoowoo.llm.presets import load_presets_config
-from wikiwoowoo.llm.pricing import load_pricing_config
 from wikiwoowoo.sources.wiki_http import WikimediaError
-from wikiwoowoo.sources.wikimedia import LookupEntry, SearchCandidate, SearchResult
+from wikiwoowoo.sources.wikimedia import SearchCandidate, SearchResult
 
 pytestmark = pytest.mark.integration
 
@@ -209,13 +202,9 @@ async def test_fetch_refuses_disambiguation_and_unlisted_articles(
             "is_disambiguation": True,
         }
     ]
-    listed = await fetch_article(
-        deps, run_id=run["id"], page_id=601, title=None, candidates=candidates
-    )
+    listed = await fetch_article(deps, run_id=run["id"], page_id=601, candidates=candidates)
     assert (listed["status"], listed["reason"]) == ("skipped", "disambiguation")
-    unlisted = await fetch_article(
-        deps, run_id=run["id"], page_id=602, title=None, candidates=candidates
-    )
+    unlisted = await fetch_article(deps, run_id=run["id"], page_id=602, candidates=candidates)
     assert (unlisted["status"], unlisted["reason"]) == ("skipped", "not_in_candidates")
     assert wiki.fetch_calls == []
     async with agent_env["app_pool"].connection() as conn:
@@ -223,60 +212,21 @@ async def test_fetch_refuses_disambiguation_and_unlisted_articles(
     assert detail["budget"]["fetches_used"] == 0
 
 
-async def test_failed_fetch_is_a_headline_even_when_the_title_lookup_fails(
-    agent_env: dict[str, Any],
-) -> None:
-    hit = replace(GO[0], page_id=None, latest_rev_id=None)
+async def test_failed_fetch_is_a_headline(agent_env: dict[str, Any]) -> None:
     other = make_page(502, "Rust", "Rust is a programming language.")
-    wiki = go_wiki(search_candidates=[hit, other[0]], articles={502: other[2]}, fail_page_ids={502})
-
-    async def broken_lookup(_titles: list[str], **_kwargs: Any) -> list[LookupEntry]:
-        raise WikimediaError("timeout", "no answer")
-
-    wiki.lookup_titles = broken_lookup  # type: ignore[method-assign, assignment]
+    wiki = go_wiki(
+        search_candidates=[GO[0], other[0]],
+        articles={501: GO[2], 502: other[2]},
+        fail_page_ids={502},
+    )
     script = ScriptedModel(analyze=make_analysis(), write=make_answer())
     detail = await run_question(agent_env, wiki, script, question="Who designed Go?", mode="fast")
     failed = [
-        e
+        (e["headline"], e["visibility"])
         for e in await load_events(agent_env, detail["run_id"])
         if e["event_type"] == "fetch.failed"
     ]
-    assert {e["headline"] for e in failed} == {"Could not read 'Go'", "Could not read 'Rust'"}
-    assert {e["visibility"] for e in failed} == {"headline"}
-
-
-def _real_gateway(env: dict[str, Any], script: ScriptedModel) -> ModelGateway:
-    """The production gateway and ledger; only the provider call is scripted."""
-    config = Path(__file__).resolve().parents[3] / "config"
-
-    class _Model:
-        def with_structured_output(self, schema: type[Any], **_kwargs: Any) -> Any:
-            async def reply(messages: list[Any]) -> dict[str, Any]:
-                stage = next(n for n, model in _STAGE_SCHEMAS.items() if model is schema)
-                usage = {"input_tokens": 1000, "output_tokens": 1000, "total_tokens": 2000}
-                return {
-                    "raw": AIMessage(content="", usage_metadata=usage),
-                    "parsed": schema.model_validate(script(stage, "", messages)),
-                    "parsing_error": None,
-                }
-
-            return RunnableLambda(reply)
-
-    return ModelGateway(
-        presets=load_presets_config(config / "model-presets.yaml"),
-        pricing=load_pricing_config(config / "pricing.yaml"),
-        db_pool=env["app_pool"],
-        model_builder=lambda *_a, **_k: _Model(),
-    )
-
-
-_STAGE_SCHEMAS: dict[str, type[Any]] = {
-    "analyze": AnalyzeInitialOutput,
-    "score": AmbiguityScoreOutput,
-    "pick_articles": PickArticlesOutput,
-    "write": AnswerDraft,
-    "judge": JudgeVerdict,
-}
+    assert failed == [("Could not read 'Rust'", "headline")]
 
 
 async def test_shipped_fast_preset_serves_every_stage_the_graph_calls(
@@ -292,7 +242,8 @@ async def test_shipped_fast_preset_serves_every_stage_the_graph_calls(
         pick_articles={"page_ids": [604], "reason": ""},
         write=make_answer(("Go 4 is a thing.", "E1")),
     )
-    runner = make_runner(agent_env, wiki=wiki, gateway=_real_gateway(agent_env, script))  # type: ignore[arg-type]
+    gateway = scripted_provider_gateway(agent_env["app_pool"], script)
+    runner = make_runner(agent_env, wiki=wiki, gateway=gateway)
     row = await submit_and_admit(
         agent_env["app_pool"], agent_env["ctx"], question="Go?", mode="fast"
     )
@@ -308,8 +259,8 @@ async def test_rejected_provider_keys_end_the_run_with_a_clear_message(
     def rejected(*_args: Any) -> Any:
         raise ModelAuthenticationError("401 invalid key")
 
-    gateway = _real_gateway(agent_env, rejected)  # type: ignore[arg-type]
-    runner = make_runner(agent_env, wiki=go_wiki(), gateway=gateway)  # type: ignore[arg-type]
+    gateway = scripted_provider_gateway(agent_env["app_pool"], rejected)
+    runner = make_runner(agent_env, wiki=go_wiki(), gateway=gateway)
     row = await submit_and_admit(
         agent_env["app_pool"], agent_env["ctx"], question="Go?", mode="fast"
     )
@@ -321,7 +272,9 @@ async def test_rejected_provider_keys_end_the_run_with_a_clear_message(
 
 
 async def test_replayed_llm_call_is_charged_again(agent_env: dict[str, Any]) -> None:
-    gateway = _real_gateway(agent_env, ScriptedModel(analyze=make_analysis()))
+    gateway = scripted_provider_gateway(
+        agent_env["app_pool"], ScriptedModel(analyze=make_analysis())
+    )
     row = await submit_and_admit(
         agent_env["app_pool"], agent_env["ctx"], question="Go?", mode="fast"
     )
@@ -388,7 +341,7 @@ async def test_error_inside_the_graph_does_not_restart_a_resumed_run(
 ) -> None:
     script = ScriptedModel(
         analyze=make_analysis(ambiguity_suspected=True, subject_term="Apple"),
-        score=_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, 0.4)),
+        score=make_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, 0.4)),
         write=ValueError("a bug, not an old checkpoint"),
     )
     wiki = apple_wiki()
@@ -433,7 +386,7 @@ async def test_unexpected_search_error_is_settled_and_the_run_goes_on(
         assert [r["state"] for r in await cur.fetchall()] == ["failed"]
 
 
-class _WatchedBackend(HashEmbeddingBackend):
+class _WatchedBackend(FakeEmbeddings):
     """Notes how many pooled connections are in use during a query embedding."""
 
     def __init__(self, pool: Any, *, broken: bool = False) -> None:
@@ -490,7 +443,7 @@ async def test_waiting_for_another_run_reading_the_article_is_shown(
 
     deps.ingestion = _BusyArticle()  # type: ignore[assignment]
     candidate = {"page_id": 501, "title": "Go", "latest_rev_id": 501, "url": "u"}
-    await fetch_article(deps, run_id=row["id"], page_id=501, title=None, candidates=[candidate])
+    await fetch_article(deps, run_id=row["id"], page_id=501, candidates=[candidate])
     waiting = [
         e for e in await load_events(agent_env, row["id"]) if e["event_type"] == "article.waiting"
     ]

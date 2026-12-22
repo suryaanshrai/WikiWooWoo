@@ -185,11 +185,8 @@ async def register(
     if display_name is not None:
         display_name = validate_clean_name(display_name, field_name="display_name", max_len=60)
 
-    captcha_enabled = await _check_registration_allowed(request, state, client_ip)
-    # Slow work without a pool connection: a few slow captcha calls would block the whole API.
-    await state.turnstile.verify(
-        body.turnstile_token, remote_ip=client_ip, db_flag_enabled=captcha_enabled
-    )
+    await _check_registration_allowed(request, state, client_ip)
+    # Slow work without a pool connection: a few of them would block the whole API.
     password_hash = await asyncio.to_thread(hash_password, body.password)
 
     must_verify = state.settings.EMAIL_VERIFICATION_ENABLED
@@ -225,8 +222,8 @@ async def register(
     return MessageResponse(message=_REGISTER_MSG if must_verify else _REGISTER_NO_VERIFY_MSG)
 
 
-async def _check_registration_allowed(request: Request, state: AppState, client_ip: str) -> bool:
-    """Raise if registration is closed or over a limit; returns whether a captcha is needed."""
+async def _check_registration_allowed(request: Request, state: AppState, client_ip: str) -> None:
+    """Raise if registration is closed or over a limit."""
     settings = state.settings
     async with state.pools.app_pool.connection() as conn:
         flags = await get_service_flags(conn)
@@ -266,7 +263,6 @@ async def _check_registration_allowed(request: Request, state: AppState, client_
     registrations = global_limit.limit - global_limit.remaining
     if registrations == _GLOBAL_REGISTER_ALERT_THRESHOLD:
         logger.warning("register_global_threshold_reached", count=registrations)
-    return flags.captcha_enabled
 
 
 @router.post("/verify", response_model=AuthTokenResponse)
@@ -460,15 +456,6 @@ async def password_reset_request(
     client_ip: ClientIpDep,
 ) -> MessageResponse:
     email = normalize_email(body.email)
-    async with state.pools.app_pool.connection() as conn:
-        flags = await get_service_flags(conn)
-        await conn.commit()
-    await state.turnstile.verify(
-        body.turnstile_token,
-        remote_ip=client_ip,
-        db_flag_enabled=flags.captcha_enabled,
-    )
-
     async with state.pools.app_pool.connection() as conn:
         email_limit = await limits_repo.check_fixed_window(
             conn,

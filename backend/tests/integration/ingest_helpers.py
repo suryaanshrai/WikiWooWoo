@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from typing import Any
 from uuid import UUID
 
 import psycopg
@@ -17,27 +16,6 @@ def make_vector(seed: int, dims: int = 1536) -> list[float]:
     raw[(seed + 1) % dims] = 0.25
     norm = math.sqrt(sum(x * x for x in raw))
     return [x / norm for x in raw]
-
-
-class KeywordEmbeddingBackend:
-    """Offline embedding backend mapping keywords to orthogonal-ish unit vectors."""
-
-    async def aembed_documents(self, texts: list[str], **kwargs: Any) -> list[list[float]]:
-        out: list[list[float]] = []
-        for t in texts:
-            low = t.lower()
-            if "solar" in low:
-                out.append(make_vector(1))
-            elif "quantum" in low:
-                out.append(make_vector(20))
-            elif "expired" in low:
-                out.append(make_vector(40))
-            else:
-                out.append(make_vector(80))
-        return out
-
-    async def aembed_query(self, text: str, **kwargs: Any) -> list[float]:
-        return (await self.aembed_documents([text]))[0]
 
 
 def seed_run(

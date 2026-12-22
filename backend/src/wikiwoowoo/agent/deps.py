@@ -9,7 +9,6 @@ from wikiwoowoo.core.config import Settings
 from wikiwoowoo.indexing.pipeline import IngestionPipeline
 from wikiwoowoo.llm.embeddings import EmbeddingClient
 from wikiwoowoo.llm.gateway import ModelGateway
-from wikiwoowoo.llm.tracing import LangfuseTracer
 from wikiwoowoo.retrieval.strategies import Retriever
 from wikiwoowoo.sources.wikimedia import WikimediaClient
 
@@ -24,5 +23,4 @@ class AgentDeps:
     retriever_detailed: Retriever
     gateway: ModelGateway
     settings: Settings
-    tracer: LangfuseTracer | None = None
     checkpointer: Any | None = None

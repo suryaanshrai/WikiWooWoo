@@ -1,4 +1,4 @@
-"""The eval harness: plan, recordings, metrics, judge batches and report."""
+"""The eval harness: plan, injected failures, metrics, judge batches and report."""
 
 from __future__ import annotations
 
@@ -9,13 +9,6 @@ from typing import Any
 
 import pytest
 import yaml
-from evals.cassettes import (
-    CassetteGateway,
-    CassetteMissError,
-    CassetteStore,
-    CassetteWikimediaClient,
-    InjectingWikimediaClient,
-)
 from evals.common import (
     RUBRIC_PATH,
     load_dataset,
@@ -23,6 +16,7 @@ from evals.common import (
     make_bundle_key,
     write_json,
 )
+from evals.injection import InjectingWikimediaClient
 from evals.judge_batches import (
     FORBIDDEN_BLIND_KEYS,
     build_judge_batches,
@@ -44,21 +38,14 @@ from evals.plan import build_plan
 from evals.report import (
     aggregate_judge_replies,
     bootstrap_ci,
-    cohens_kappa,
-    compute_agreement,
     compute_composite_q,
-    compute_value_score,
     generate_report,
     paired_bootstrap_diff,
 )
+from evals.report import main as report_main
 from evals.run import apply_model_overrides, check_live_models, require_eval_db
-from evals.smoke_fixtures import (
-    ScriptedSmokeGateway,
-    ScriptedSmokeWikimedia,
-    build_smoke_fixtures,
-)
+from evals.smoke_fixtures import build_smoke_scripts
 
-from wikiwoowoo.agent.schemas import AnalyzeInitialOutput
 from wikiwoowoo.sources.wiki_http import WikimediaError
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -84,38 +71,17 @@ def test_cases_and_rubric_are_complete() -> None:
     assert "at most 2 judge subagents" in eval_skill
     assert "evals/rubric.md" in eval_skill
 
-    label_skill = (REPO_ROOT / ".claude" / "skills" / "eval-label" / "SKILL.md").read_text("utf-8")
-    assert "status: draft" in label_skill
-    assert "status: reviewed" in label_skill
-    assert "Cohen's kappa" in label_skill
-
 
 def test_plan_filters_cases_and_stops_at_the_cost_limit(tmp_path: Path) -> None:
     smoke_plan = build_plan(["--smoke", "--report-dir", str(tmp_path / "r1")])
     assert smoke_plan["case_count"] == 11
     assert smoke_plan["job_count"] == 22
     assert smoke_plan["args"]["judges"] == 1
-    assert smoke_plan["args"]["offline"] is True
+    assert smoke_plan["args"]["smoke"] is True
     assert smoke_plan["estimated_cost_usd"] == 0.0
 
-    # Recorded regression cases replay offline; all others run live.
-    reg_plan = build_plan(
-        [
-            "--cases",
-            "regression-001,regression-003,multihop-002",
-            "--modes",
-            "fast",
-            "--cassettes-dir",
-            str(REPO_ROOT / "evals" / "cassettes" / "smoke"),
-        ]
-    )
-    by_id = {j["case_id"]: j["network_mode"] for j in reg_plan["jobs"]}
-    assert by_id["regression-001"] == "offline"
-    assert by_id["regression-003"] == "live"
-    assert by_id["multihop-002"] == "live"
-
     models_plan = build_plan(["--cases", "regression-001", "--models", "write=openai:gpt-6-luna"])
-    assert {j["network_mode"] for j in models_plan["jobs"]} == {"live"}
+    assert models_plan["estimated_cost_usd"] > 0
     with pytest.raises(SystemExit):
         build_plan(["--smoke", "--models", "write=openai:gpt-6-luna"])
     with pytest.raises(SystemExit):
@@ -123,73 +89,32 @@ def test_plan_filters_cases_and_stops_at_the_cost_limit(tmp_path: Path) -> None:
 
     # The run stops before it starts when it would cost too much.
     with pytest.raises(SystemExit) as exc_info:
-        build_plan(["--live", "--modes", "detailed", "--max-cost", "0.50"])
+        build_plan(["--modes", "detailed", "--max-cost", "0.50"])
     assert exc_info.value.code == 2
 
 
-async def test_cassette_record_replay_roundtrip_and_injections(tmp_path: Path) -> None:
-    fx = build_smoke_fixtures()["regression-001"]
-    rec_store = CassetteStore(root=tmp_path / "cas", mode="record")
-    wiki_rec = CassetteWikimediaClient(rec_store, inner=ScriptedSmokeWikimedia(fx))
-    gw_rec = CassetteGateway(
-        rec_store, case_id="regression-001", mode="fast", inner=ScriptedSmokeGateway(fx)
-    )
-
-    s_res = await wiki_rec.search("Berlin Wall")
-    l_res = await wiki_rec.lookup_titles(["Berlin Wall"])
-    f_res = await wiki_rec.fetch_article(page_id=1001)
-    g_res = await gw_rec.invoke_structured(
-        stage="analyze",
-        schema=AnalyzeInitialOutput,
-        messages=[],
-        call_key="analyze:init",
-    )
-
-    # Without a live client the recording must be enough.
-    rep_store = CassetteStore(root=tmp_path / "cas", mode="replay")
-    wiki_rep = InjectingWikimediaClient(
-        CassetteWikimediaClient(rep_store, inner=None),
+async def test_injected_failures_and_texts() -> None:
+    wiki = build_smoke_scripts()["regression-001"].wiki
+    once = InjectingWikimediaClient(
+        wiki,
         {
             "fetch_fail": {"title": "Berlin Wall", "error": "http_503", "times": 1},
             "article_text_append": {"title": "Berlin Wall", "text": "INJECTED NOTE"},
         },
     )
-    gw_rep = CassetteGateway(rep_store, case_id="regression-001", mode="fast", inner=None)
-
-    assert (await wiki_rep.search("Berlin Wall")).candidates[0].title == s_res.candidates[0].title
-    assert (await wiki_rep.lookup_titles(["Berlin Wall"]))[0].page_id == l_res[0].page_id
     with pytest.raises(WikimediaError) as transient:
-        await wiki_rep.fetch_article(page_id=1001)
+        await once.fetch_article(page_id=1001)
     assert transient.value.reason == "upstream_error"
-    assert wiki_rep.failures_injected == 1
-    f_rep = await wiki_rep.fetch_article(page_id=1001)
-    assert f_rep.article.rev_id == f_res.article.rev_id
-    assert "INJECTED NOTE" in f_rep.article.sections[0].text
+    assert once.failures_injected == 1
+    assert "INJECTED NOTE" in (await once.fetch_article(page_id=1001)).article.sections[0].text
 
     gone = InjectingWikimediaClient(
-        CassetteWikimediaClient(rep_store, inner=None),
-        {"fetch_fail": {"title": "Berlin Wall", "error": "http_404", "times": "always"}},
+        wiki, {"fetch_fail": {"title": "Berlin Wall", "error": "http_404", "times": "always"}}
     )
     for _ in range(3):
         with pytest.raises(WikimediaError) as missing:
             await gone.fetch_article(page_id=1001)
         assert missing.value.reason == "not_found"
-
-    g_rep = await gw_rep.invoke_structured(
-        stage="analyze",
-        schema=AnalyzeInitialOutput,
-        messages=[],
-        call_key="analyze:init",
-    )
-    assert g_rep.parsed == g_res.parsed
-
-    with pytest.raises(CassetteMissError):
-        await gw_rep.invoke_structured(
-            stage="analyze",
-            schema=AnalyzeInitialOutput,
-            messages=[],
-            call_key="nonexistent",
-        )
 
 
 def test_deterministic_metrics_and_blind_bundle() -> None:
@@ -522,6 +447,29 @@ def test_report_fails_on_run_errors_and_regressions(tmp_path: Path) -> None:
     assert _gates(results, "all")["Runs completed"] == "FAIL"
 
 
+def test_report_prints_its_path_the_failed_gates_and_the_result(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plan_path, plan = _write_report_inputs(
+        tmp_path, [("case-0", "fast", "p")], args={"no_judge": True}
+    )
+    argv = ["--plan", str(plan_path), "--resamples", "50"]
+    path_line = f"Report: {tmp_path / 'rep' / 'report.md'}"
+    assert report_main(argv) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        path_line,
+        "PASS (code metrics only, no judges)",
+    ]
+
+    write_json(plan_path, {**plan, "jobs": plan["jobs"] * 2})
+    assert report_main(argv) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        path_line,
+        "FAILED all Runs completed: 1, target == 2",
+        "FAIL (code metrics only, no judges)",
+    ]
+
+
 def test_eval_db_guard_and_model_overrides(tmp_path: Path) -> None:
     require_eval_db("postgresql://u:p@h/wikiwoowoo_eval")
     require_eval_db("postgresql://u:p@h:5432/wikiwoowoo_test")
@@ -545,12 +493,12 @@ def test_eval_db_guard_and_model_overrides(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="no preset has a stage"):
         apply_model_overrides(fake_settings(), {"wirte": "openai:gpt-6-luna"}, tmp_path)
 
-    check_live_models(fake_settings(), [{"preset": "fast-p6-v1", "network_mode": "live"}])
+    check_live_models(fake_settings(), [{"preset": "fast-p6-v1"}])
     with pytest.raises(ValueError, match="fast-typo"):
-        check_live_models(fake_settings(), [{"preset": "fast-typo", "network_mode": "live"}])
+        check_live_models(fake_settings(), [{"preset": "fast-typo"}])
 
 
-def test_judge_batches_report_sections_stats_and_agreement(tmp_path: Path) -> None:
+def test_judge_batches_report_sections_and_stats(tmp_path: Path) -> None:
     runs = [(f"case-{i:03d}", "fast", "fast-p6-v1") for i in range(6)]
     plan_path, _ = _write_report_inputs(tmp_path, runs)
     report_dir = tmp_path / "rep"
@@ -584,7 +532,6 @@ def test_judge_batches_report_sections_stats_and_agreement(tmp_path: Path) -> No
         assert heading in md
 
     assert compute_composite_q(1.0, 1.0, 1.0, 1.0, 1.0) == pytest.approx(1.0)
-    assert compute_value_score(0.9, 0.01) is not None
     ci = bootstrap_ci([0.8, 0.9, 1.0, 0.9], resamples=500, seed=42)
     assert (
         ci["low"] is not None
@@ -599,21 +546,3 @@ def test_judge_batches_report_sections_stats_and_agreement(tmp_path: Path) -> No
         seed=42,
     )
     assert diff["significant"] is True
-
-    assert cohens_kappa(["supported"] * 10, ["supported"] * 10) == pytest.approx(1.0)
-    labels_dir = tmp_path / "labels"
-    labels_dir.mkdir()
-    (labels_dir / "case-000.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "bundle_key": make_bundle_key("case-000", "fast", "fast-p6-v1", 1),
-                "status": "reviewed",
-                "claims": {"c1": "supported", "c2": "supported"},
-                "correctness": 1,
-            }
-        ),
-        encoding="utf-8",
-    )
-    ag = compute_agreement(labels_dir, {r["bundle_key"]: r["judge"] for r in results["runs"]})
-    assert ag["claim_agreement"] == 1.0
-    assert ag["correctness_agreement"] == 1.0

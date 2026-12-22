@@ -22,8 +22,7 @@ from wikiwoowoo.sources.extractor import (
     sanitize_text,
     strip_html_tags,
 )
-from wikiwoowoo.sources.limiter import SearchFallbackTriggered, WikiLimiter
-from wikiwoowoo.sources.tavily import TavilyFallbackError, TavilySearchClient
+from wikiwoowoo.sources.limiter import WikiLimiter
 from wikiwoowoo.sources.wiki_http import (
     OPERATION_DEADLINE_SECONDS,
     RETRY_DELAYS_SECONDS,
@@ -49,13 +48,13 @@ MAX_HTML_BYTES = 10_000_000
 MAX_WIKITEXT_BYTES = 1_000_000
 
 type OnWaiting = Callable[[float], Awaitable[None]]
-type SearchRoute = Literal["action", "rest_fallback", "tavily_fallback"]
+type SearchRoute = Literal["action", "rest_fallback"]
 
 
 @dataclass(frozen=True, slots=True)
 class SearchCandidate:
     rank: int
-    page_id: int | None
+    page_id: int
     title: str
     description: str
     overview: str
@@ -103,9 +102,6 @@ class WikimediaClient:
         user_agent_contact: str,
         limiter: WikiLimiter | None = None,
         http_client: httpx.AsyncClient | None = None,
-        tavily_client: TavilySearchClient | None = None,
-        tavily_credit_check: Callable[[], Awaitable[bool]] | None = None,
-        tavily_fallback_wait_seconds: float = 5.0,
         max_html_bytes: int = MAX_HTML_BYTES,
         max_wikitext_bytes: int = MAX_WIKITEXT_BYTES,
         search_candidates: int = 10,
@@ -121,9 +117,6 @@ class WikimediaClient:
             retry_delays=retry_delays,
             deadline_seconds=op_deadline_seconds,
         )
-        self._tavily_client = tavily_client
-        self._tavily_credit_check = tavily_credit_check
-        self._tavily_fallback_wait_seconds = tavily_fallback_wait_seconds
         self._max_html_bytes = max_html_bytes
         self._max_wikitext_bytes = max_wikitext_bytes
         self._search_candidates = search_candidates
@@ -140,9 +133,8 @@ class WikimediaClient:
         limit: int | None = None,
         run_id: UUID | None = None,
         on_waiting: OnWaiting | None = None,
-        on_tavily_fallback: OnWaiting | None = None,
     ) -> SearchResult:
-        """Try the Action API, then the REST API, then the backup search if it is on."""
+        """Try the Action API, then the REST API."""
         query = sanitize_text(query).strip()[:MAX_SEARCH_QUERY_CHARS]
         if not query:
             return SearchResult(query="", route="action", candidates=())
@@ -157,25 +149,9 @@ class WikimediaClient:
                 logger.warning("wiki_search_action_failed_trying_rest", reason=exc.reason)
                 return await self._search_rest_api(query, limit, deadline)
 
-        max_wait = self._tavily_fallback_wait_seconds if self._tavily_client is not None else None
-        try:
-            return await self._http.with_permit(
-                search_wikipedia,
-                op="search",
-                run_id=run_id,
-                on_waiting=on_waiting,
-                fallback_wait_seconds=max_wait,
-            )
-        except SearchFallbackTriggered as waited_too_long:
-            result = await self._search_tavily(query, limit)
-            if result is not None:
-                if on_tavily_fallback is not None:
-                    await on_tavily_fallback(waited_too_long.waited_seconds)
-                return result
-            # No backup either: keep waiting for Wikipedia.
-            return await self._http.with_permit(
-                search_wikipedia, op="search", run_id=run_id, on_waiting=on_waiting
-            )
+        return await self._http.with_permit(
+            search_wikipedia, op="search", run_id=run_id, on_waiting=on_waiting
+        )
 
     async def _search_action_api(self, query: str, limit: int, deadline: float) -> SearchResult:
         data = await self._call_action_api(
@@ -194,9 +170,9 @@ class WikimediaClient:
         candidates = []
         for rank, page in enumerate(pages, start=1):
             entry = _read_page(page, requested_title="")
-            if entry.missing or not entry.title:
+            if entry.missing or entry.page_id is None:
                 continue
-            candidates.append(_to_candidate(entry, rank=rank, route="action"))
+            candidates.append(_to_candidate(entry, entry.page_id, rank=rank, route="action"))
         return SearchResult(query=query, route="action", candidates=tuple(candidates))
 
     async def _search_rest_api(self, query: str, limit: int, deadline: float) -> SearchResult:
@@ -221,6 +197,7 @@ class WikimediaClient:
             candidates.append(
                 _to_candidate(
                     entry,
+                    entry.page_id,
                     rank=rank,
                     route="rest_fallback",
                     description=sanitize_text(str(hit.get("description") or "")),
@@ -228,32 +205,6 @@ class WikimediaClient:
                 )
             )
         return SearchResult(query=query, route="rest_fallback", candidates=tuple(candidates))
-
-    async def _search_tavily(self, query: str, limit: int) -> SearchResult | None:
-        if self._tavily_client is None:
-            return None
-        if self._tavily_credit_check is not None and not await self._tavily_credit_check():
-            return None
-        try:
-            hits = await self._tavily_client.search(query, max_results=limit)
-        except TavilyFallbackError:
-            return None
-        candidates = tuple(
-            SearchCandidate(
-                rank=hit.rank,
-                page_id=None,  # looked up when the article is fetched
-                title=hit.title,
-                description="",
-                overview=hit.overview,
-                is_disambiguation=False,
-                latest_rev_id=None,
-                length_bytes=None,
-                url=hit.url,
-                source="tavily_fallback",
-            )
-            for hit in hits
-        )
-        return SearchResult(query=query, route="tavily_fallback", candidates=candidates)
 
     async def lookup_titles(
         self,
@@ -510,6 +461,7 @@ def _read_picture(page: dict[str, Any]) -> dict[str, Any] | None:
 
 def _to_candidate(
     entry: LookupEntry,
+    page_id: int,
     *,
     rank: int,
     route: SearchRoute,
@@ -520,7 +472,7 @@ def _to_candidate(
     title = entry.title or entry.requested_title
     return SearchCandidate(
         rank=rank,
-        page_id=entry.page_id,
+        page_id=page_id,
         title=title,
         description=entry.description or description,
         overview=entry.overview or overview,

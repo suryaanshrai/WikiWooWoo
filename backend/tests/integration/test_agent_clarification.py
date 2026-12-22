@@ -5,24 +5,26 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-
-from tests.integration.agent_helpers import (
-    COMPANY,
-    FRUIT,
+from evals.fakes import (
     FakeGateway,
     FakeWikimedia,
     ScriptedModel,
-    _meanings,
-    apple_wiki,
-    execution_context,
-    load_detail,
-    load_events,
     make_agent_settings,
     make_analysis,
     make_answer,
     make_article,
+    make_meanings,
     make_page,
     make_runner,
+)
+
+from tests.integration.agent_helpers import (
+    COMPANY,
+    FRUIT,
+    apple_wiki,
+    execution_context,
+    load_detail,
+    load_events,
     run_question,
     submit_and_admit,
 )
@@ -417,7 +419,7 @@ async def test_ambiguous_question_without_candidate_titles_still_asks(
 ) -> None:
     script = ScriptedModel(
         analyze=make_analysis(question_type="ambiguous_candidate", subject_term="Apple"),
-        score=_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, 0.4)),
+        score=make_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, 0.4)),
     )
     detail = await run_question(
         agent_env,
@@ -439,7 +441,7 @@ async def test_clear_winner_answer_states_the_assumption_and_the_other_meaning(
         analyze=make_analysis(
             ambiguity_suspected=True, subject_term="Apple", candidate_titles=["Apple Inc."]
         ),
-        score=_meanings(("Apple Inc.", 1, 0.95)),  # the model forgot the fruit
+        score=make_meanings(("Apple Inc.", 1, 0.95)),  # the model forgot the fruit
         write=make_answer(("Apple Inc. was founded in 1976.", "E1")),  # and so did the writer
     )
     detail = await run_question(
@@ -456,7 +458,7 @@ async def test_no_clear_winner_reads_both_meanings_in_fast_mode(agent_env: dict[
         analyze=make_analysis(
             ambiguity_suspected=True, subject_term="Apple", candidate_titles=["Apple Inc."]
         ),
-        score=_meanings(("Apple Inc.", 1, 0.5), ("Apple (fruit)", 2, 0.4)),
+        score=make_meanings(("Apple Inc.", 1, 0.5), ("Apple (fruit)", 2, 0.4)),
         write=make_answer(("Apple Inc. was founded in 1976.", "E1")),
     )
     await run_question(agent_env, wiki, script, question="Tell me about Apple", mode="fast")
@@ -473,7 +475,7 @@ async def test_clarified_meaning_decides_what_is_searched_read_and_retrieved(
         analyze=make_analysis(
             ambiguity_suspected=True, subject_term="Apple", first_query="Apple Inc. history"
         ),
-        score=_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, 0.4)),
+        score=make_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, 0.4)),
         write=make_answer(("An apple is an edible fruit.", "E1")),
     )
     paused = await run_question(
@@ -515,7 +517,7 @@ async def test_answered_clarification_survives_a_crash_before_the_resume(
     wiki = apple_wiki()
     script = ScriptedModel(
         analyze=make_analysis(ambiguity_suspected=True, subject_term="Apple"),
-        score=_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, 0.4)),
+        score=make_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, 0.4)),
         write=make_answer(("An apple is an edible fruit.", "E1")),
     )
     paused = await run_question(
@@ -561,7 +563,7 @@ async def test_second_compared_subject_is_not_a_meaning_of_the_ambiguous_one(
             subject_term="Apple",
             candidate_titles=["Apple Inc.", "Microsoft"],
         ),
-        score=_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, fruit_likelihood)),
+        score=make_meanings(("Apple Inc.", 1, 0.6), ("Apple (fruit)", 2, fruit_likelihood)),
         pick_articles={"page_ids": [], "reason": ""},
         write=make_answer(("Apple Inc. was founded in 1976.", "E1")),
     )
