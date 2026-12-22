@@ -1,6 +1,6 @@
 # Architecture
 
-An interactive version of the diagrams is served by the app itself at `/architecture`.
+An interactive version of the diagrams is served by the app itself at `/architecture`. To make a page again after a change in `docs/diagrams/<name>.json`: `node <archify>/bin/archify.mjs render <type> docs/diagrams/<name>.json backend/src/wikiwoowoo/templates/architecture/<name>.html --repo-root .` ([archify](https://github.com/tt-a1i/archify)).
 
 ## Parts
 

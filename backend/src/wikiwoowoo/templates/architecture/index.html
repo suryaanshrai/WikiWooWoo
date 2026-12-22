@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WikiWooWoo architecture</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f5f8ff, #0a1033);
+    --raised: light-dark(#ffffff, #131b49);
+    --fg: light-dark(#0e1a42, #e9eefc);
+    --muted: light-dark(#4b5884, #a7b3dc);
+    --control: light-dark(#6f7ca8, #6c79ad);
+    --accent: light-dark(#2148c7, #a3bbff);
+  }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 1.0625rem/1.55 system-ui, sans-serif; }
+  main { max-width: 44rem; margin: 0 auto; padding: 3rem 1.25rem; }
+  h1 { margin: 0 0 .5rem; font-size: 2rem; line-height: 1.2; }
+  h2 { margin: 0 0 .25rem; font-size: 1.1875rem; line-height: 1.3; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  a:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+  ul { list-style: none; margin: 2rem 0; padding: 0; display: grid; gap: .875rem; }
+  li a { display: block; padding: 1.125rem 1.25rem; border: 1px solid var(--control); border-radius: .625rem; background: var(--raised); text-decoration: none; }
+  li a:hover { border-color: var(--accent); }
+  li p { color: var(--fg); }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>WikiWooWoo architecture</h1>
+  <p>A web app that answers research questions from English Wikipedia, with a source for every claim.</p>
+  <ul>
+  </ul>
+  <p class="muted">Each diagram names the files where its answer lives. For the code itself, start with
+    <a href="https://github.com/suryaanshrai/WikiWooWoo/blob/main/README.md#read-the-code-in-this-order">Read the code in this order</a>
+    or open the <a href="https://github.com/suryaanshrai/WikiWooWoo">repository</a>.</p>
+</main>
+</body>
+</html>

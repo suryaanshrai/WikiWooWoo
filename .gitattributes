@@ -2,3 +2,5 @@
 *.png binary
 *.jpg binary
 *.gz binary
+backend/src/wikiwoowoo/templates/architecture/*.html linguist-generated
+backend/src/wikiwoowoo/templates/architecture/index.html -linguist-generated

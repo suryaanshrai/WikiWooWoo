@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import httpx
@@ -9,6 +10,7 @@ import pytest
 
 from tests.integration.helpers import make_settings
 from wikiwoowoo.api.app import create_app
+from wikiwoowoo.api.routes import architecture
 
 pytestmark = pytest.mark.integration
 
@@ -33,3 +35,39 @@ async def test_web_app_and_public_config_are_served(
             assert "spa" in (await c.get("/%2e%2e/secret.txt")).text  # no traversal
             cfg = (await c.get("/v1/config")).json()
             assert cfg == {"registration_mode": "open", "email_verification": True}
+
+
+@pytest.mark.parametrize("built_frontend", [True, False])
+async def test_architecture_pages_are_public(
+    test_db_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, built_frontend: bool
+) -> None:
+    if built_frontend:
+        (tmp_path / "index.html").write_text("<html>spa</html>")
+    monkeypatch.setenv("WK_STATIC_DIR", str(tmp_path))
+    app = create_app(make_settings(test_db_url))
+    # The app is not started, so a page that needs the database would fail here.
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        index = await c.get("/architecture")
+        assert "WikiWooWoo architecture" in index.text
+        assert (await c.get("/architecture/")).text == index.text
+        for url in ["/architecture", *re.findall(r'href="(/architecture/[^"]+)"', index.text)]:
+            page = await c.get(url)
+            assert page.status_code == 200, url
+            assert page.headers["content-type"].startswith("text/html")
+            csp = page.headers["content-security-policy"]
+            assert "default-src 'none'" in csp and "script-src 'unsafe-inline'" in csp
+        assert (await c.get("/architecture/nope")).status_code == 404
+        assert (await c.get("/architecture/..%5C..%5Capp")).status_code == 404
+        assert not [p for p in app.openapi()["paths"] if p.startswith("/architecture")]
+        assert "unsafe-inline" not in (await c.get("/v1/nope")).headers["content-security-policy"]
+
+
+def test_diagram_sources_name_real_files_and_are_on_the_index() -> None:
+    root = Path(__file__).resolve().parents[3]
+    index = (architecture.PAGES / "index.html").read_text(encoding="utf-8")
+    sources = {p.stem: p.read_text(encoding="utf-8") for p in root.glob("docs/diagrams/*.json")}
+    assert set(re.findall(r'href="/architecture/([^"]+)"', index)) == set(sources)
+    for name, source in sources.items():
+        paths = re.findall(r'"path":\s*"([^"]+)"', source)
+        assert paths, name
+        assert [p for p in paths if not (root / p).is_file()] == [], name
