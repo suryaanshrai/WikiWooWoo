@@ -42,6 +42,7 @@ from evals.report import (
     generate_report,
     paired_bootstrap_diff,
 )
+from evals.report import main as report_main
 from evals.run import apply_model_overrides, check_live_models, require_eval_db
 from evals.smoke_fixtures import build_smoke_scripts
 
@@ -444,6 +445,29 @@ def test_report_fails_on_run_errors_and_regressions(tmp_path: Path) -> None:
     results, code = generate_report(new_plan, resamples=200)
     assert code == 1
     assert _gates(results, "all")["Runs completed"] == "FAIL"
+
+
+def test_report_prints_its_path_the_failed_gates_and_the_result(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plan_path, plan = _write_report_inputs(
+        tmp_path, [("case-0", "fast", "p")], args={"no_judge": True}
+    )
+    argv = ["--plan", str(plan_path), "--resamples", "50"]
+    path_line = f"Report: {tmp_path / 'rep' / 'report.md'}"
+    assert report_main(argv) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        path_line,
+        "PASS (code metrics only, no judges)",
+    ]
+
+    write_json(plan_path, {**plan, "jobs": plan["jobs"] * 2})
+    assert report_main(argv) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        path_line,
+        "FAILED all Runs completed: 1, target == 2",
+        "FAIL (code metrics only, no judges)",
+    ]
 
 
 def test_eval_db_guard_and_model_overrides(tmp_path: Path) -> None:

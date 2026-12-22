@@ -676,6 +676,13 @@ def main(argv: list[str] | None = None) -> int:
         tag_baseline=bool(args.tag_baseline),
         resamples=int(args.resamples),
     )
+    print(f"Report: {Path(str(read_json(Path(args.plan))['report_dir'])) / 'report.md'}")
+    for group, gates in results["gates"].items():
+        for gate in gates:
+            if gate["status"] == "FAIL":
+                print(f"FAILED {group} {gate['gate']}: {gate['actual']}, target {gate['target']}")
+    judged = any(run["judge"] for run in results["runs"])
+    print(("FAIL" if exit_code else "PASS") + ("" if judged else " (code metrics only, no judges)"))
     return exit_code
 
 
