@@ -41,7 +41,7 @@ Every status change is an `UPDATE ... WHERE status = <expected>`. If someone els
 
 ## How a question is researched
 
-The research is a LangGraph graph. Each step is saved, so a restart repeats at most one step. The user picks one of two modes per question.
+The research is a LangGraph graph. Each step is saved, so a restart repeats at most one step. The user picks one of two modes; the choice is saved in the account and stays until the user changes it.
 
 **Fast**
 

@@ -55,7 +55,7 @@ class ChangePasswordRequest(StrictRequest):
 
 
 class UserSettings(BaseModel):
-    default_mode: Literal["fast", "detailed"] = "detailed"
+    default_mode: Literal["fast", "detailed"] = "fast"
     interactive_clarification: bool = True
     desktop_notifications: Literal["off", "background_only", "always"] = "background_only"
     theme: Literal["system", "light", "dark"] = "system"

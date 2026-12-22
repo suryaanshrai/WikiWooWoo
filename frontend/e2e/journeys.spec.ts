@@ -80,6 +80,19 @@ test('failed run offers Try again that prefills the composer', async ({ page }) 
   await expect(page.getByRole('button', { name: 'Fast', exact: true })).toHaveAttribute('aria-pressed', 'true')
 })
 
+test('the chosen mode stays for the next question, a new chat and after a reload', async ({ page }) => {
+  await registerUser(page)
+  const mode = (name: string) => page.getByRole('button', { name, exact: true })
+  await expect(mode('Fast')).toHaveAttribute('aria-pressed', 'true')
+  await ask(page, 'Who was Alan Turing?', 'Detailed')
+  await expect(page.getByText('Alan Turing was an English mathematician.')).toBeVisible({ timeout: 30_000 })
+  await expect(mode('Detailed')).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('link', { name: 'New question' }).click()
+  await expect(mode('Detailed')).toHaveAttribute('aria-pressed', 'true')
+  await page.reload()
+  await expect(mode('Detailed')).toHaveAttribute('aria-pressed', 'true')
+})
+
 test('dark mode via OS preference and settings, settings page is accessible', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' })
   await registerUser(page)

@@ -2,8 +2,9 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { del, get, patch, post } from '../../lib/api/client'
 import { logout } from '../../lib/auth/authStore'
-import type { Me, PersonalTokenItem } from '../../lib/types'
+import type { Me, Mode, PersonalTokenItem } from '../../lib/types'
 import { Icon } from '../../app/Icon'
+import { chooseMode, useMode } from '../chats/mode'
 import { applyTheme, useTheme, type Theme } from './theme'
 
 const SCOPES = ['runs:write', 'runs:read', 'stream'] as const
@@ -129,6 +130,9 @@ export function Settings() {
     mutationFn: (body: object) => patch<Me>('/v1/me', body),
     onSuccess: (m) => qc.setQueryData(['me'], (old: Me | undefined) => (old ? { ...old, ...m } : m)),
   })
+  const mode = useMode()
+  const saveMode = useMutation({ mutationFn: chooseMode })
+  const saveError = save.error ?? saveMode.error
   if (!me) return <div className="settings" aria-busy="true"><div className="skeleton title" /><div className="skeleton" /></div>
   const s = me.settings
   const setSetting = (k: string, v: unknown) => save.mutate({ settings: { [k]: v } })
@@ -145,7 +149,7 @@ export function Settings() {
   return (
     <div className="settings">
       <h1>Settings</h1>
-      {save.error && <p role="alert" className="err">Couldn’t save: {save.error.message}</p>}
+      {saveError && <p role="alert" className="err">Couldn’t save: {saveError.message}</p>}
       <Section id="acc-h" title="Account" about={`${me.email}, ${me.quota.daily_runs_used} of ${me.quota.daily_runs_limit} runs used today`}>
         <label className="field">
           <span>Display name</span>
@@ -164,8 +168,8 @@ export function Settings() {
       </Section>
       <Section id="pref-h" title="Preferences" about="How research starts and how the app looks.">
         <label className="field">
-          <span>Default mode</span>
-          <select className="input" value={s.default_mode} onChange={(e) => setSetting('default_mode', e.target.value)}>
+          <span>Research mode</span>
+          <select className="input" value={mode} onChange={(e) => saveMode.mutate(e.target.value as Mode)}>
             <option value="fast">Fast</option><option value="detailed">Detailed</option>
           </select>
         </label>

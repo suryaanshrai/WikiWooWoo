@@ -13,7 +13,7 @@ The choices that shape the code, and why. The longer design history is in git (b
 | Failed fetches | Do not use up one of the three articles, but three failures end fetching | A broken page should not cost the user an article, and must not loop forever |
 | Shared article collection | All users share articles; runs and answers are private | Wikipedia is public, and reuse saves time and requests |
 | 7-day expiry | Articles are fetched again after a week | Keeps answers current; cited passages are copied into the answer |
-| Two modes | Fast and Detailed, chosen per question | Most questions need one or two articles; some need a longer search and a review |
+| Two modes | Fast and Detailed. Fast at first, then the one the user picked last | Most questions need one or two articles; some need a longer search and a review |
 | Lookups in stored articles | Code does one per sub-question after every read; the model only chooses search, read or finish | They are cheap, and a model that chose them itself repeated the whole question and used up its turns |
 | Up to six sub-questions | More than the three searches of a run | One article often answers several parts, and lookups are not searches |
 | Extra round in Fast | One more search and article if the draft misses something | The problem statement asks the assistant to look further when evidence is thin |

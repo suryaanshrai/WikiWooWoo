@@ -1197,7 +1197,7 @@ export interface components {
         UserSettings: {
             /**
              * Default Mode
-             * @default detailed
+             * @default fast
              * @enum {string}
              */
             default_mode: "fast" | "detailed";

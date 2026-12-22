@@ -3228,7 +3228,7 @@
        "detailed"
       ],
       "title": "Default Mode",
-      "default": "detailed"
+      "default": "fast"
      },
      "interactive_clarification": {
       "type": "boolean",

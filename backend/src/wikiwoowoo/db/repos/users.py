@@ -19,7 +19,7 @@ from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.context import UserContext
 
 DEFAULT_USER_SETTINGS: dict[str, Any] = {
-    "default_mode": "detailed",
+    "default_mode": "fast",
     "interactive_clarification": True,
     "desktop_notifications": "background_only",
     "theme": "system",

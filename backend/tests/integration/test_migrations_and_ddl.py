@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import runpy
+from pathlib import Path
+
 import psycopg
 import pytest
+from alembic import op
 from pgvector import HalfVector
+from psycopg.types.json import Jsonb
 from typer.testing import CliRunner
 
 from wikiwoowoo.cli.main import app
@@ -12,7 +17,8 @@ from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.migrate import run_migrations
 from wikiwoowoo.db.pools import DatabasePools, create_app_pool, create_checkpointer_pool
 
-HEAD_REVISION = "0002_sources_section_index"
+VERSIONS_DIR = Path(__file__).resolve().parents[2] / "migrations" / "versions"
+HEAD_REVISION = "0004_fast_by_default"
 EXPECTED_V1_TABLES: frozenset[str] = frozenset(
     {
         "users",
@@ -118,6 +124,22 @@ def test_schema_has_all_tables_vector_indexes_and_seed_rows(
     assert flag_map["spend_capped"] is False
     assert flag_map["registration_mode"] == "open"
     assert flag_map["captcha_enabled"] is True
+
+
+@pytest.mark.integration
+def test_the_new_default_mode_reaches_existing_users(
+    db_conn: psycopg.Connection[dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_id = new_uuid7()
+    db_conn.execute(
+        "INSERT INTO users (id, email, password_hash, settings) VALUES (%s, %s, 'x', %s)",
+        (user_id, f"{user_id}@example.com", Jsonb({"default_mode": "detailed", "theme": "dark"})),
+    )
+    migration = runpy.run_path(str(VERSIONS_DIR / "0004_fast_by_default.py"))
+    monkeypatch.setattr(op, "execute", db_conn.execute)
+    migration["upgrade"]()
+    row = db_conn.execute("SELECT settings FROM users WHERE id = %s", (user_id,)).fetchone()
+    assert row == {"settings": {"default_mode": "fast", "theme": "dark"}}
 
 
 @pytest.mark.integration

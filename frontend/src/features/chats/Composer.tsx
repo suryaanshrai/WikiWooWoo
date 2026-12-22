@@ -2,9 +2,9 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { post, ApiError } from '../../lib/api/client'
-import { useAuth } from '../../lib/auth/authStore'
 import type { Mode } from '../../lib/types'
 import { useDraft } from '../runs/draftStore'
+import { chooseMode, useMode } from './mode'
 
 /** The same limit as the API. */
 const MAX_CHARS = 4000
@@ -14,9 +14,10 @@ interface Submitted { run_id: string; chat_id: string }
 export function Composer({ chatId }: { chatId?: string }) {
   const nav = useNavigate()
   const qc = useQueryClient()
-  const user = useAuth((s) => s.user)
   const [text, setText] = useState('')
-  const [mode, setMode] = useState<Mode>((user?.settings.default_mode as Mode) ?? 'detailed')
+  const chosenMode = useMode()
+  const [retryMode, setRetryMode] = useState<Mode | null>(null) // "Try again" repeats a question in its own mode, once
+  const mode = retryMode ?? chosenMode
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
   const requestId = useRef<string | null>(null) // stable across retries until the server accepts
@@ -27,12 +28,16 @@ export function Composer({ chatId }: { chatId?: string }) {
   useEffect(() => {
     if (!draft) return
     setText(draft.text)
-    if (draft.mode) setMode(draft.mode)
+    setRetryMode(draft.mode ?? null)
     requestId.current = null // explicit retry always gets a new request_id
     setDraft(null)
     taRef.current?.focus()
   }, [draft, setDraft])
 
+  const pickMode = (picked: Mode) => {
+    setRetryMode(null)
+    chooseMode(picked).catch(() => {}) // the choice still holds in this tab
+  }
   const len = text.trim().length
   const tooLong = len - MAX_CHARS
   const valid = len >= 3 && tooLong <= 0
@@ -46,6 +51,7 @@ export function Composer({ chatId }: { chatId?: string }) {
       const r = await post<Submitted>('/v1/runs', { request_id: requestId.current, question: text.trim(), mode, chat_id: chatId })
       requestId.current = null
       setText('')
+      setRetryMode(null)
       void qc.invalidateQueries({ queryKey: ['chats'] })
       void qc.invalidateQueries({ queryKey: ['chat', r.chat_id] })
       nav(`/chats/${r.chat_id}?run=${r.run_id}`)
@@ -73,8 +79,8 @@ export function Composer({ chatId }: { chatId?: string }) {
         />
         <div className="controls">
           <div className="seg" role="group" aria-label="Research mode">
-            <button type="button" aria-pressed={mode === 'fast'} title="Quick answer from a few articles" onClick={() => setMode('fast')}>Fast</button>
-            <button type="button" aria-pressed={mode === 'detailed'} title="Deeper research with answer checking; takes longer" onClick={() => setMode('detailed')}>Detailed</button>
+            <button type="button" aria-pressed={mode === 'fast'} title="Quick answer from a few articles" onClick={() => pickMode('fast')}>Fast</button>
+            <button type="button" aria-pressed={mode === 'detailed'} title="Deeper research with answer checking; takes longer" onClick={() => pickMode('detailed')}>Detailed</button>
           </div>
           {!chatId && <span className="mode-note">{mode === 'fast' ? 'Quick answer from a few articles' : 'Deeper research with answer checking'}</span>}
           <button className="btn primary" disabled={!valid || busy}>{busy ? 'Asking…' : 'Ask'}</button>
