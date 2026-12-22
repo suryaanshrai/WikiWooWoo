@@ -363,3 +363,15 @@ def test_unbacked_summary_sentence_is_retried_then_dropped(bad: str) -> None:
 def test_summary_without_any_backed_sentence_becomes_the_first_claim() -> None:
     result = _validate("It has 9 million visitors.")
     assert result.validated_draft.summary == "The tower opened in 1889."
+
+
+def test_blank_texts_never_reach_the_answer() -> None:
+    result = _validate("  ")
+    assert result.validated_draft.summary == "The tower opened in 1889."
+
+    draft = result.validated_draft.model_copy(deep=True)
+    draft.sections[0].claims.append(draft.sections[0].claims[0].model_copy(update={"text": " "}))
+    draft.gaps.append(GapItem(kind="no_evidence", sub_question_id="", detail=""))
+    checked = validate_citations(draft, {}, enforce_rejection=False).validated_draft
+    assert all(claim.text.strip() for claim in checked.sections[0].claims)
+    assert all(gap.detail for gap in checked.gaps)

@@ -7,6 +7,7 @@ from typing import Any
 from langchain_core.exceptions import ModelError
 from pydantic import BaseModel, ValidationError
 
+from wikiwoowoo.core.text import strip_control_chars
 from wikiwoowoo.llm.errors import (
     ModelRefusalError,
     ProviderSafetyBlockError,
@@ -52,6 +53,17 @@ def is_sdk_parse_error(exc: Exception) -> bool:
     return isinstance(exc, ValidationError) or type(exc).__name__ == "LengthFinishReasonError"
 
 
+def _clean(value: Any) -> Any:
+    """Remove the characters that cannot be stored from every text of an answer."""
+    if isinstance(value, str):
+        return strip_control_chars(value)
+    if isinstance(value, list):
+        return [_clean(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _clean(item) for key, item in value.items()}
+    return value
+
+
 def parse_response[T: BaseModel](
     response: dict[str, Any], schema: type[T]
 ) -> tuple[T | None, Exception | None]:
@@ -59,8 +71,11 @@ def parse_response[T: BaseModel](
     error = response.get("parsing_error")
     if error is not None:
         return None, error
+    parsed = response.get("parsed")
+    if isinstance(parsed, BaseModel):
+        parsed = parsed.model_dump()
     try:
-        return schema.model_validate(response.get("parsed")), None
+        return schema.model_validate(_clean(parsed)), None
     except ValidationError as exc:
         return None, exc
 

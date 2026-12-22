@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Mapping
 from typing import Any
@@ -20,8 +21,9 @@ Write a short overview of the research.
 - connections: up to 3 insights that only appear when answers are read together. Each one joins \
 facts of 2 or more questions and says what follows from them.""",
     "compare": """\
-Compare what the questions are about.
-- findings: 2 to 4 things they have in common.
+Compare the subjects of the research. Write about the subjects themselves, never about the \
+questions or the answers.
+- findings: 2 to 4 things that different subjects have in common.
 - connections: 2 to 5 differences. Each one names both sides and 2 or more questions.""",
     "timeline": """\
 Put the events of the research in order of time.
@@ -71,6 +73,10 @@ class OverviewOutput(StrictLLMOutput):
     next_questions: list[OverviewItem]
 
 
+def _years(text: str) -> list[int]:
+    return [int(year) for year in re.findall(r"(?<![\d.,])\d{4}(?![\d.,]\d|\d)", text)]
+
+
 def _shorten(text: str, limit: int) -> str:
     text = one_line(text)
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
@@ -103,21 +109,34 @@ def build_overview_messages(
 
 
 def check_overview(
-    output: OverviewOutput, run_ids: Mapping[str, uuid.UUID]
+    output: OverviewOutput, run_ids: Mapping[str, uuid.UUID], research: str, kind: Kind
 ) -> dict[str, Any] | None:
-    """Keep only statements whose questions all exist; None if no finding is left."""
+    """Keep only statements whose questions exist and whose years are in the research.
+
+    None if no finding is left.
+    """
+    known_years = set(_years(research))
 
     def valid(items: list[OverviewItem], *, limit: int, min_questions: int = 1) -> list[Any]:
         kept = []
         for item in items:
             labels = list(dict.fromkeys(item.questions))
             text = one_line(item.text)
-            if text and len(labels) >= min_questions and all(label in run_ids for label in labels):
+            if (
+                text
+                and len(labels) >= min_questions
+                and all(label in run_ids for label in labels)
+                and known_years.issuperset(_years(text))
+            ):
                 kept.append({"text": text, "run_ids": [str(run_ids[label]) for label in labels]})
         return kept[:limit]
 
+    findings = valid(output.findings, limit=8)
+    if kind == "timeline":
+        # Events without a four-digit year keep the place the model gave them at the start.
+        findings.sort(key=lambda item: next(iter(_years(item["text"])), 0))
     content = {
-        "findings": valid(output.findings, limit=8),
+        "findings": findings,
         "connections": valid(output.connections, limit=5, min_questions=2),
         "gaps": valid(output.gaps, limit=3),
         "next_questions": valid(output.next_questions, limit=3),

@@ -32,8 +32,8 @@ class OverviewWriter:
         self._gateway = gateway
         self._daily_cap = global_daily_cap_usd
         self._poll_interval = poll_interval_seconds
-        # Twice, because the gateway asks once more after an answer in the wrong form.
-        self._reserve = 2 * gateway.worst_case_usd(stage="overview", mode="fast")
+        # Three times, because a second try after a cut-off answer may be twice as long.
+        self._reserve = 3 * gateway.worst_case_usd(stage="overview", mode="fast")
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
@@ -93,13 +93,15 @@ class OverviewWriter:
         # The oldest question is Q1.
         questions = {f"Q{n}": q for n, q in enumerate(reversed(research["questions"]), 1)}
         subjects = {run_id: g["label"] for g in research["groups"] for run_id in g["run_ids"]}
+        messages = build_overview_messages(questions, subjects, job["kind"])
         result = await self._gateway.invoke_structured(
             stage="overview",
             schema=OverviewOutput,
-            messages=build_overview_messages(questions, subjects, job["kind"]),
+            messages=messages,
             mode="fast",
         )
         run_ids = {label: q["run_id"] for label, q in questions.items()}
         # The result has the price of the last attempt only.
         cost = result.cost_usd * result.attempts
-        return check_overview(result.parsed, run_ids), cost, result.model_spec
+        content = check_overview(result.parsed, run_ids, str(messages[-1].content), job["kind"])
+        return content, cost, result.model_spec

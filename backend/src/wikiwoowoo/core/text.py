@@ -6,8 +6,13 @@ import unicodedata
 
 
 def strip_control_chars(text: str) -> str:
-    """Drop control characters but keep tabs and line breaks."""
-    return "".join(ch for ch in text if ch in "\t\n\r" or (ch >= " " and ch != "\x7f"))
+    """Drop control characters and broken emoji but keep tabs and line breaks."""
+    # Postgres stores neither a null character nor half of a surrogate pair.
+    return "".join(
+        ch
+        for ch in text
+        if ch in "\t\n\r" or (ch >= " " and ch != "\x7f" and not "\ud800" <= ch <= "\udfff")
+    )
 
 
 def clean_user_text(text: str) -> str:

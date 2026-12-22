@@ -212,6 +212,7 @@ def validate_citations(
     unknown labels are still dropped.
     """
     checked = draft.model_copy(deep=True)
+    checked.gaps = [gap for gap in checked.gaps if gap.detail.strip()]
     violations: list[dict[str, Any]] = []
     drift_warnings: list[dict[str, Any]] = []
     material_total = 0
@@ -221,6 +222,8 @@ def validate_citations(
     for section in checked.sections:
         kept_claims = []
         for claim in section.claims:
+            if not claim.text.strip():
+                continue
             unknown = [label for label in claim.evidence_labels if label not in evidence_by_label]
             if unknown:
                 violations.append(
@@ -288,7 +291,9 @@ def validate_citations(
     if bad_summary:
         dropped = {problem["claim"] for problem in bad_summary}
         kept = [s for s in _SENTENCE_END_RE.split(checked.summary) if s not in dropped]
-        checked.summary = " ".join(kept) or (
+        checked.summary = " ".join(kept)
+    if not checked.summary.strip():
+        checked.summary = (
             cited_claims[0].text if cited_claims else "The sources did not give a verified answer."
         )
     _limit_key_claims(checked)

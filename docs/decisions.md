@@ -25,6 +25,8 @@ The choices that shape the code, and why. The longer design history is in git (b
 | Notifications | Open browser tab first, email otherwise | Reaches the user wherever they are, without a second email for something they already saw |
 | Wikipedia access | The official API with plain HTTP, no wrapper library | Search results, page ids and revisions come in one call; fewer dependencies |
 | Models | Set by the operator in `config/model-presets.yaml`, with fallbacks | Users should pick speed or depth, not model names |
+| Models of Fast mode | A small model with little thinking; Detailed writes with a larger one | It took a run from 18 to 14 seconds on average (four questions, each asked both ways) and the answers still had a source for every fact. The larger model says more, which is what Detailed is for |
+| Model answers that are cut off or malformed | One more try with twice the room and no thinking, then the next model | A model's hidden thinking can use up the whole output limit, and asking the same way again fails the same way |
 | Research map | Built with SQL from saved answers and saved vectors, newest 50 questions, no model call | It opens at once, costs nothing and shows only what an answer already proved |
 | Map overview | Written by a model only when the user presses the button, for the questions they chose, then saved | Opening the map stays free, and an overview of one subject says more than one of everything |
 | Email verification | On | Otherwise anyone could sign up with a stranger's address and send them mail |

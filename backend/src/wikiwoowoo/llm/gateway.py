@@ -6,7 +6,7 @@ import asyncio
 import itertools
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
@@ -157,8 +157,8 @@ class ModelGateway:
     ) -> GatewayResult[T]:
         """Ask the models of a stage in order until one gives an answer that fits ``schema``.
 
-        A model that fails is followed by the next one. A model that answers in the wrong form
-        gets one more chance, and then the stage fails.
+        A model that fails is followed by the next one, and so is a model that answers in the
+        wrong form or too long twice.
         """
         preset = self._presets.presets.get(preset_id or "")
         if preset is None:  # Not given, or renamed in the file since the run was submitted.
@@ -175,6 +175,7 @@ class ModelGateway:
         models = self._breaker.select_chain(config.chain)
         failed_model: str | None = None
         last_error: Exception | None = None
+        wrong_form: InvalidModelOutputError | None = None
 
         for position, model_spec in enumerate(models):
             provider, model_name = parse_model_spec(model_spec)
@@ -211,9 +212,17 @@ class ModelGateway:
                 await self._settle(request, key, response)
                 if response.parsed is None:
                     attempts += 1
-                    response = await self._retry_wrong_form(
-                        request, model_spec, key, schema, messages, response, fallback_from
-                    )
+                    try:
+                        response = await self._retry_wrong_form(
+                            request, model_spec, key, schema, messages, response, fallback_from
+                        )
+                    except InvalidModelOutputError as exc:
+                        failed_model, last_error, wrong_form = model_spec, exc, exc
+                        if position + 1 < len(models):
+                            _count_fallback(
+                                stage, model_spec, models[position + 1], "invalid_output"
+                            )
+                        continue
 
             assert response.parsed is not None
             self._record_success(request, model_spec, response)
@@ -239,6 +248,8 @@ class ModelGateway:
                 attempts=attempts,
             )
 
+        if wrong_form is not None:
+            raise wrong_form
         raise ProviderUnavailableError(
             f"All models failed for stage {stage!r} in preset {preset_id!r}",
             details={
@@ -271,6 +282,15 @@ class ModelGateway:
         _count_call(request.stage, model_spec, "parse_error")
 
         messages = [*messages, _wrong_form_hint(first, request.config.max_output_tokens)]
+        if was_cut_off(first.raw, first.parse_error):
+            # Thinking counts toward the output limit and may have left no room for the answer.
+            config = request.config.model_copy(
+                update={
+                    "max_output_tokens": request.config.max_output_tokens * 2,
+                    "effort": "none",
+                }
+            )
+            request = replace(request, config=config)
         key = await self._reserve(
             request, model_spec, f"{first_key}:parse_retry", messages, fallback_from
         )

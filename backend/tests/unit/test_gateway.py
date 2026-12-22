@@ -254,8 +254,8 @@ async def test_failed_calls_use_the_next_model_and_bad_output_is_retried() -> No
             messages=[HumanMessage(content="Write")],
             mode="fast",
         )
-    assert parse_calls == 2
-    assert seen_retries["write:anthropic:claude-sonnet-5-5"] == 2
+    assert parse_calls == 6  # each of the three models gets two tries
+    assert seen_retries["write:anthropic:claude-haiku-5-5"] == 2
 
     def _all_fail_builder(model_spec: str, **kwargs: Any) -> FakeChatModel:
         async def _handler(_messages: Any) -> Any:
@@ -378,8 +378,11 @@ async def test_answer_cut_off_at_output_cap_is_retried_with_a_shorter_request(
     cut_off: Callable[[], Any],
 ) -> None:
     prompts: list[str] = []
+    options: list[tuple[int, str | None]] = []
 
-    def _builder(_spec: str, **_kwargs: Any) -> FakeChatModel:
+    def _builder(_spec: str, **kwargs: Any) -> FakeChatModel:
+        options.append((kwargs["max_output_tokens"], kwargs["effort"]))
+
         async def _handler(messages: Any) -> Any:
             prompts.append(str(messages[-1].content))
             if len(prompts) == 1:
@@ -405,6 +408,31 @@ async def test_answer_cut_off_at_output_cap_is_retried_with_a_shorter_request(
     assert len(prompts) == 2
     assert "cut off" in prompts[1]
     assert "shorter" in prompts[1]
+    assert options == [(4000, "low"), (8000, "none")]
+
+
+async def test_a_model_that_answers_too_long_twice_is_followed_by_the_next_model() -> None:
+    def _builder(spec: str, **_kwargs: Any) -> FakeChatModel:
+        async def _handler(_messages: Any) -> Any:
+            if spec.startswith("anthropic"):
+                return _cut_off_anthropic()
+            answer = SampleAnswer(summary="Half \ud83d of an emoji\x00", confidence="high")
+            return {"raw": AIMessage(content="ok"), "parsed": answer, "parsing_error": None}
+
+        return FakeChatModel(_handler)
+
+    gateway = ModelGateway(
+        presets=load_presets_config(PRESETS_PATH),
+        pricing=load_pricing_config(PRICING_PATH),
+        secrets=all_provider_secrets(),
+        model_builder=_builder,
+    )
+    res = await gateway.invoke_structured(
+        stage="overview", schema=SampleAnswer, messages=[HumanMessage(content="Q")], mode="fast"
+    )
+    assert res.provider == "openai"
+    assert res.fallback_from == "anthropic:claude-haiku-5-5"
+    assert res.parsed.summary == "Half  of an emoji"
 
 
 async def test_plain_schema_error_is_not_reported_as_cut_off() -> None:
