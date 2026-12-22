@@ -221,6 +221,8 @@ async def test_cost_caps_stop_the_run_and_then_all_new_runs(test_db_url: str) ->
                 )
             with pytest.raises(LookupError):
                 await abandon_llm_cost(conn, run_id=run_id, call_key="missing", day=test_day)
+            with pytest.raises(LookupError):
+                await abandon_llm_cost(conn, run_id=new_uuid7(), call_key="missing", day=test_day)
 
             # Repeating a reservation returns the first one.
             res1 = await reserve_llm_cost(
