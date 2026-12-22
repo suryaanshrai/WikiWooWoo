@@ -12,7 +12,7 @@ from wikiwoowoo.core.ids import new_uuid7
 from wikiwoowoo.db.migrate import run_migrations
 from wikiwoowoo.db.pools import DatabasePools, create_app_pool, create_checkpointer_pool
 
-HEAD_REVISION = "0002_sources_section_index"
+HEAD_REVISION = "0003_article_picture"
 EXPECTED_V1_TABLES: frozenset[str] = frozenset(
     {
         "users",

@@ -227,6 +227,7 @@ async def lookup_candidates(
                 "latest_rev_id": entry.get("latest_rev_id"),
                 "length_bytes": entry.get("length_bytes"),
                 "url": entry.get("canonical_url") or "",
+                "picture": entry.get("picture"),
                 "source": "lookup",
             }
             for rank, entry in enumerate(entries, 1)

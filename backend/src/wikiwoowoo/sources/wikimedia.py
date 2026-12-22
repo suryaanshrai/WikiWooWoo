@@ -8,7 +8,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 import httpx
@@ -42,6 +42,9 @@ READ_TIMEOUT_HTML_SECONDS = 30.0
 MAX_SEARCH_QUERY_CHARS = 300
 MAX_SEARCH_RESULTS = 20
 MAX_LOOKUP_TITLES = 50
+# Wikimedia refuses thumbnail widths that are not on its list of standard sizes.
+PICTURE_WIDTH = 250
+PICTURE_HOST = "upload.wikimedia.org"
 MAX_HTML_BYTES = 10_000_000
 MAX_WIKITEXT_BYTES = 1_000_000
 
@@ -61,6 +64,7 @@ class SearchCandidate:
     length_bytes: int | None
     url: str
     source: SearchRoute = "action"
+    picture: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +86,7 @@ class LookupEntry:
     overview: str = ""
     is_disambiguation: bool = False
     missing: bool = False
+    picture: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,13 +418,17 @@ class WikimediaClient:
 
     def _metadata_params(self) -> dict[str, str]:
         return {
-            "prop": "info|pageprops|description|extracts",
+            "prop": "info|pageprops|description|extracts|pageimages",
             "inprop": "url",
             "ppprop": "disambiguation",
             "exintro": "1",
             "explaintext": "1",
             "exchars": str(self._overview_chars),
             "exlimit": "max",
+            "piprop": "thumbnail|name",
+            "pithumbsize": str(PICTURE_WIDTH),
+            "pilimit": "max",
+            "pilicense": "free",
         }
 
 
@@ -474,7 +483,29 @@ def _read_page(page: dict[str, Any] | None, *, requested_title: str) -> LookupEn
         description=sanitize_text(str(page.get("description") or "")),
         overview=sanitize_text(str(page.get("extract") or "")),
         is_disambiguation="disambiguation" in (page.get("pageprops") or {}),
+        picture=_read_picture(page),
     )
+
+
+def _read_picture(page: dict[str, Any]) -> dict[str, Any] | None:
+    """The lead picture of a page, or None if there is none or it is not on Wikimedia's host."""
+    try:
+        thumbnail = page["thumbnail"]
+        link = urlsplit(thumbnail["source"])
+        width, height = int(thumbnail["width"]), int(thumbnail["height"])
+        file_name = str(page["pageimage"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    # The API may name thumb.wikimedia.org: the other host has the same files, and one is enough.
+    known_host = link.netloc in (PICTURE_HOST, "thumb.wikimedia.org")
+    if link.scheme != "https" or not known_host or min(width, height) < 1:
+        return None
+    return {
+        "url": f"https://{PICTURE_HOST}{link.path}",
+        "width": width,
+        "height": height,
+        "page_url": _article_url(f"File:{file_name}"),
+    }
 
 
 def _to_candidate(
@@ -498,6 +529,7 @@ def _to_candidate(
         length_bytes=entry.length_bytes,
         url=entry.canonical_url or _article_url(title),
         source=route,
+        picture=entry.picture,
     )
 
 

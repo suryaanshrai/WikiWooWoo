@@ -388,6 +388,15 @@ async def publish_article(
     return True
 
 
+async def save_picture(
+    conn: AsyncConnection[Any], *, page_id: int, picture: dict[str, Any] | None
+) -> None:
+    await conn.execute(
+        "UPDATE articles SET picture = %s WHERE page_id = %s AND picture IS DISTINCT FROM %s",
+        (Jsonb(picture) if picture else None, page_id, Jsonb(picture) if picture else None),
+    )
+
+
 async def mark_article_failed(
     conn: AsyncConnection[Any],
     *,

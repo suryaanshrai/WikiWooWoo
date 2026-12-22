@@ -214,3 +214,4 @@ def test_chat_cursor_and_csp_policy() -> None:
     assert "https://challenges.cloudflare.com" in CSP_POLICY
     assert "frame-ancestors 'none'" in CSP_POLICY
     assert "object-src 'none'" in CSP_POLICY
+    assert "img-src 'self' data: https://upload.wikimedia.org;" in CSP_POLICY

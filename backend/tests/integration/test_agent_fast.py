@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
 from tests.integration.agent_helpers import (
+    GO,
     WRITTEN,
     FakeGateway,
     FakeWikimedia,
@@ -457,3 +459,20 @@ async def test_long_question_is_looked_up_with_short_queries(
     assert queries == (expected or parts)
     assert any(e["headline"] == "Split into 2 parts" for e in events) is bool(parts)
     assert "Split into parts: True" in script.prompts["analyze"][0]
+
+
+async def test_cited_article_has_its_picture_also_when_it_was_stored_without_one(
+    agent_env: dict[str, Any],
+) -> None:
+    picture = {"url": "https://upload.wikimedia.org/go.png", "width": 250, "height": 93}
+    hit, _, article = GO
+    script = ScriptedModel(
+        analyze=make_analysis(), write=make_answer(WRITTEN[0])
+    )
+    for known, fetches in ((None, 1), (picture, 0)):
+        wiki = FakeWikimedia(
+            search_candidates=[replace(hit, picture=known)], articles={501: article}
+        )
+        detail = await run_question(agent_env, wiki, script, question="Who made Go?", mode="fast")
+        assert [c["picture"] for c in detail["answer"]["citations"]] == [known]
+        assert len(wiki.fetch_calls) == fetches

@@ -22,6 +22,8 @@ export interface Citation {
   section_path: string[]
   passage_text: string
   evidence_label: string
+  /** Lead image of the article on Wikipedia, if it has a free one. */
+  picture?: { url: string; width: number; height: number; page_url: string } | null
 }
 interface AnswerClaim {
   text: string

@@ -205,6 +205,14 @@ button { cursor: pointer; }
 .source { display: grid; flex: none; gap: 8px; padding: 16px 18px; border: 1px solid var(--hairline); border-radius: var(--r-paper); background: var(--raised); overflow-wrap: anywhere; font-size: var(--t-small); transition: background-color var(--dur-ui) var(--ease), color var(--dur-ui) var(--ease); }
 .source strong { font: 600 var(--t-lead)/1.3 var(--font-read); }
 .source blockquote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; margin: 0; font: 400 var(--t-lead)/1.45 var(--font-read); }
+.source:has(.lead-picture), .popover:has(.lead-picture) { grid-template-columns: minmax(0, 1fr) 88px; column-gap: 16px; align-content: start; }
+.source .lead-picture { grid-area: 1 / 2 / span 5; }
+.popover:has(.lead-picture) { grid-template-rows: auto 1fr; }
+.popover .lead-picture { grid-area: 1 / 2 / span 2; }
+.popover:has(.lead-picture) :is(.passage, .links) { grid-column: 1 / -1; }
+.lead-picture { align-self: start; color: var(--muted); font-size: var(--t-small); line-height: 1.3; }
+/* white, because many logos are dark on a transparent ground */
+.lead-picture img { display: block; width: 100%; height: auto; max-height: 120px; margin-bottom: 4px; object-fit: contain; background: #fff; }
 .source.trace { background: var(--marker); border-color: var(--on-marker); color: var(--on-marker); }
 .source.trace blockquote { -webkit-line-clamp: 11; }
 .source.trace a, .source.trace .section { color: var(--on-marker); }

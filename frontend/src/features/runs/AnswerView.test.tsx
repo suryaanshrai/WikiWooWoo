@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { AnswerView } from './AnswerView'
 import type { Answer } from '../../lib/types'
@@ -40,5 +40,22 @@ describe('AnswerView evidence trace', () => {
     expect(screen.getByText('Nothing on later life.')).toBeInTheDocument()
     rerender(<AnswerView answer={null} />)
     expect(screen.getByLabelText('Preparing answer')).toBeInTheDocument()
+  })
+  it('shows the lead image of a cited article once in the rail and hides it when it does not load', () => {
+    const picture = { url: 'https://upload.wikimedia.org/t.jpg', width: 250, height: 333, page_url: 'https://en.wikipedia.org/wiki/File:T.jpg' }
+    const [first, second] = answer.citations
+    render(<AnswerView answer={{ ...answer, citations: [
+      { ...first, picture }, { ...first, citation_no: 3, evidence_label: 'E3', picture },
+      { ...second, picture: { ...picture, url: 'https://evil.example/t.jpg' } },
+    ] }} />)
+    const image = screen.getByRole('img', { name: 'Lead image of the Wikipedia article Alan Turing' })
+    expect(image).toHaveAttribute('loading', 'lazy')
+    expect(image).toHaveAttribute('referrerpolicy', 'no-referrer')
+    expect(image).toHaveAttribute('width', '250')
+    expect(image.closest('a')).toHaveAttribute('href', picture.page_url)
+    expect(image.closest('a')).toHaveTextContent('Author and licence')
+    fireEvent.error(image)
+    expect(screen.queryByRole('img')).toBeNull()
+    expect(screen.queryByText('Author and licence')).toBeNull()
   })
 })
