@@ -216,7 +216,6 @@ async def register(
             await _mail_verification_link(
                 conn, state, user_id=created["id"], email=email, new_account=True
             )
-        await conn.commit()
 
     _count_event("register_duplicate" if created is None else "register_created")
     return MessageResponse(message=_REGISTER_MSG if must_verify else _REGISTER_NO_VERIFY_MSG)
@@ -245,7 +244,6 @@ async def _check_registration_allowed(request: Request, state: AppState, client_
             limit=settings.REGISTER_GLOBAL_HOUR,
             window_seconds=3600,
         )
-        await conn.commit()
 
     request.state.rate_limit_headers = ip_limit.headers()
     _reject_if_limited(
@@ -277,7 +275,6 @@ async def verify_email(
             conn, token_hash=sha256_bytes(body.token)
         )
         response = await _start_session(conn, request, state, user=user, client_ip=client_ip)
-        await conn.commit()
     _count_event("verify_ok")
     return response
 
@@ -312,7 +309,6 @@ async def resend_verification(
         await _mail_verification_link(
             conn, state, user_id=ctx.user_id, email=user["email"], new_account=False
         )
-        await conn.commit()
 
     _count_event("verify_resend")
     return JSONResponse(
@@ -346,7 +342,6 @@ async def login(
             window_seconds=900,
         )
         user = await users_repo.get_user_by_email(conn, email)
-        await conn.commit()
 
     request.state.rate_limit_headers = email_limit.headers()
     for limit in (email_limit, ip_limit):
@@ -373,7 +368,6 @@ async def login(
     async with state.pools.app_pool.connection() as conn:
         response = await _start_session(conn, request, state, user=user, client_ip=client_ip)
         await users_repo.touch_last_login(conn, user["id"])
-        await conn.commit()
     _count_event("login_ok")
     return response
 
@@ -397,7 +391,6 @@ async def refresh(
             user_agent=_user_agent(request),
             ip_hash=_hash_for_limits(state, client_ip),
         )
-        await conn.commit()
 
     if result.reused_family_id is not None:
         state.revocation_cache.mark_family_revoked(result.reused_family_id)
@@ -435,7 +428,6 @@ async def logout(request: Request, state: StateDep) -> Response:
             revoked = await sessions_repo.revoke_session_by_refresh_hash(
                 conn, refresh_hash=sha256_bytes(refresh_token), all_sessions=all_sessions
             )
-            await conn.commit()
         for family_id in revoked:
             state.revocation_cache.mark_family_revoked(family_id)
 
@@ -493,7 +485,6 @@ async def password_reset_request(
                 template="reset_password",
                 context={"link": f"{state.settings.PUBLIC_BASE_URL}/reset-password?token={token}"},
             )
-        await conn.commit()
 
     _count_event("pw_reset_requested")
     return MessageResponse(message=_RESET_REQUEST_MSG)
@@ -531,7 +522,6 @@ async def password_reset_confirm(
                     "forgot_link": f"{state.settings.PUBLIC_BASE_URL}/forgot-password",
                 },
             )
-        await conn.commit()
 
     for family_id in revoked_families:
         state.revocation_cache.mark_family_revoked(family_id)

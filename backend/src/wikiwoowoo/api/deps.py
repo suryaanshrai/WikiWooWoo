@@ -127,7 +127,6 @@ async def _personal_token_context(token: str, state: AppState) -> UserContext:
             cache.mark_user_disabled(row["user_id"])
             raise ForbiddenError("This account has been disabled.", code="account_disabled")
         await tokens_repo.touch_personal_token_last_used(conn, row["id"])
-        await conn.commit()
 
     return UserContext(
         user_id=row["user_id"],
@@ -144,7 +143,6 @@ async def _access_token_context(token: str, state: AppState) -> UserContext:
     if cache.is_stale():
         async with state.pools.app_pool.connection() as conn:
             await refresh_revocation_cache_if_stale(conn, cache)
-            await conn.commit()
         _raise_if_revoked(claims, cache)
     return UserContext(
         user_id=claims.user_id,
@@ -180,7 +178,6 @@ async def require_verified_user(
     """Require a verified email address, if this server checks addresses."""
     async with state.pools.app_pool.connection() as conn:
         user = await users_repo.get_user_by_id(conn, ctx.user_id)
-        await conn.commit()
     if user is None:
         raise UnauthorizedError("Account not found.", code="unauthenticated")
     if user["status"] == "disabled":

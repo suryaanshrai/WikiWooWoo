@@ -79,7 +79,6 @@ async def load_evidence(
     """The passages with these labels in reading order, or all passages of the run."""
     async with deps.pool.connection() as conn:
         items = await load_run_evidence(conn, run_id=run_id, labels=labels)
-        await conn.commit()
     return items
 
 

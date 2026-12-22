@@ -301,7 +301,6 @@ class WikiLimiter:
                     rate_per_min=self._rate_per_min,
                     capacity=BURST_CAPACITY,
                 )
-                await conn.commit()
             if ok:
                 return
             waited = time.monotonic() - start
@@ -315,7 +314,6 @@ class WikiLimiter:
     async def record_backoff(self, retry_after_seconds: float) -> None:
         async with self._pool.connection() as conn:
             await set_global_backoff(conn, retry_after_seconds)
-            await conn.commit()
 
     @asynccontextmanager
     async def acquire(
@@ -354,7 +352,6 @@ class WikiLimiter:
                         rate_per_min=self._rate_per_min,
                         capacity=BURST_CAPACITY,
                     )
-                    await conn.commit()
 
                 waited = time.monotonic() - start
                 if slot is not None:
@@ -399,6 +396,5 @@ class WikiLimiter:
             try:
                 async with self._pool.connection() as conn:
                     await release_permit(conn, slot=slot, holder=holder)
-                    await conn.commit()
             except Exception:
                 logger.warning("wiki_permit_release_failed", slot=slot, holder=holder)

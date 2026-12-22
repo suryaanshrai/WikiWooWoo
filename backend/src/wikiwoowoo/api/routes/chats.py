@@ -36,7 +36,6 @@ async def create_chat(
     )
     async with state.pools.app_pool.connection() as conn:
         row = await chats_repo.create_chat(conn, ctx, title=title)
-        await conn.commit()
     return ChatSummary(**row)
 
 
@@ -57,7 +56,6 @@ async def list_chats(
             limit=limit,
             cursor=cursor,
         )
-        await conn.commit()
     return PaginatedChatsResponse(
         items=[ChatSummary(**r) for r in items],
         next_cursor=next_cursor,
@@ -74,7 +72,6 @@ async def get_chat(
     ctx.require_scope("runs:read")
     async with state.pools.app_pool.connection() as conn:
         detail = await chats_repo.get_chat_detail(conn, ctx, chat_id)
-        await conn.commit()
     runs = [ChatRunSummary(**r) for r in detail.pop("runs", [])]
     return ChatDetail(**detail, runs=runs)
 
@@ -94,5 +91,4 @@ async def patch_chat(
     )
     async with state.pools.app_pool.connection() as conn:
         row = await chats_repo.update_chat(conn, ctx, chat_id, title=title, status=body.status)
-        await conn.commit()
     return ChatSummary(**row)

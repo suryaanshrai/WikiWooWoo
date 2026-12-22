@@ -230,7 +230,6 @@ async def _add_collection_status(
     if page_ids:
         async with deps.pool.connection() as conn:
             in_collection = await collection_repo.lookup_collection_status(conn, page_ids)
-            await conn.commit()
     return [
         {
             **candidate,

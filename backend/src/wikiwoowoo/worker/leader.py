@@ -334,7 +334,6 @@ class MaintenanceLeader:
         try:
             async with self._pool.connection() as conn:
                 await job(conn)
-                await conn.commit()
         except Exception as exc:
             logger.exception(
                 "maintenance_job_failed",

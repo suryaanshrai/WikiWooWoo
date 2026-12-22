@@ -101,7 +101,6 @@ class RunWorker:
                 per_user_max_active_runs=self._settings.PER_USER_MAX_ACTIVE_RUNS,
                 lease_seconds=self._settings.RUN_LEASE_SECONDS,
             )
-            await conn.commit()
 
         if run_row is None:
             return None
@@ -182,7 +181,6 @@ class RunWorker:
                 )
                 if moved:
                     requeued += 1
-            await conn.commit()
         return requeued
 
     async def _execute_run(
@@ -219,7 +217,6 @@ class RunWorker:
                     await run_endings.finalize_run_cancelled(
                         conn, run_id=run_id, worker_id=self.worker_id
                     )
-                    await conn.commit()
             raise
         except Exception as exc:
             timed_out = timer.expired()
@@ -241,7 +238,6 @@ class RunWorker:
                     worker_id=self.worker_id,
                     browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS,
                 )
-                await conn.commit()
         finally:
             hb_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -269,7 +265,6 @@ class RunWorker:
                         worker_id=self.worker_id,
                         lease_seconds=self._settings.RUN_LEASE_SECONDS,
                     )
-                    await conn.commit()
                 lease_until = asked_at + self._settings.RUN_LEASE_SECONDS
                 if cancel_requested:
                     cancel_event.set()
@@ -351,7 +346,6 @@ class RunWorker:
                     """,
                     (self.worker_id, socket.gethostname(), self.active_run_count),
                 )
-                await conn.commit()
 
     async def _worker_heartbeat_loop(self) -> None:
         await self._touch_heartbeat()

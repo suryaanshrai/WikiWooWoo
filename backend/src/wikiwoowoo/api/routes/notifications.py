@@ -23,7 +23,6 @@ async def ack_notification(
     """Mark a notification as seen in the browser, so no email follows."""
     async with state.pools.app_pool.connection() as conn:
         row = await notif_repo.ack_notification(conn, ctx, notification_id)
-        await conn.commit()
 
     if row["status"] == "delivered_browser":
         wk_notifications_total.labels(outcome="delivered_browser").inc()

@@ -97,7 +97,6 @@ async def patch_me(
             settings_patch=body.settings.model_dump(exclude_none=True) if body.settings else {},
         )
         response = await _me_response(conn, ctx, state, user)
-        await conn.commit()
     return response
 
 
@@ -122,7 +121,6 @@ async def change_password(
             exclude_family_id=ctx.session_id,
             reason="password_change",
         )
-        await conn.commit()
 
     for family_id in revoked:
         state.revocation_cache.mark_family_revoked(family_id)
@@ -138,7 +136,6 @@ async def list_tokens(
     enforce_read_limit(request, ctx, state)
     async with state.pools.app_pool.connection() as conn:
         rows = await tokens_repo.list_personal_tokens(conn, ctx)
-        await conn.commit()
     return PersonalTokenListResponse(items=[PersonalTokenItem(**r) for r in rows])
 
 
@@ -167,7 +164,6 @@ async def create_token(
             scopes=unique_scopes,
             expires_in_days=body.expires_in_days,
         )
-        await conn.commit()
 
     return PersonalTokenCreated(**row, token=full_token)
 
@@ -180,6 +176,5 @@ async def delete_token(
 ) -> Response:
     async with state.pools.app_pool.connection() as conn:
         prefix = await tokens_repo.revoke_personal_token(conn, ctx, token_id)
-        await conn.commit()
     state.revocation_cache.mark_token_prefix_revoked(prefix)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

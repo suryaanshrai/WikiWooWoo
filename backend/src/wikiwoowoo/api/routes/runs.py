@@ -118,7 +118,6 @@ async def submit_run(
             global_daily_cap_usd=state.settings.GLOBAL_DAILY_SPEND_CAP_USD,
             per_user_max_active_runs=state.settings.PER_USER_MAX_ACTIVE_RUNS,
         )
-        await conn.commit()
 
     wk_runs_submitted_total.labels(
         mode=mode,
@@ -155,7 +154,6 @@ async def list_runs(
             limit=limit,
             cursor=cursor,
         )
-        await conn.commit()
     return PaginatedRunsResponse(
         items=[RunSummaryItem(**r) for r in rows],
         next_cursor=next_cursor,
@@ -178,7 +176,6 @@ async def get_run_detail(
             include_events=include_events,
             per_user_max_active_runs=state.settings.PER_USER_MAX_ACTIVE_RUNS,
         )
-        await conn.commit()
     return RunDetailResponse(**detail)
 
 
@@ -215,7 +212,6 @@ async def reply_clarification(
             free_text=body.free_text,
             per_user_max_active_runs=state.settings.PER_USER_MAX_ACTIVE_RUNS,
         )
-        await conn.commit()
 
     payload = ClarificationReplyResponse(**result)
     if first_accept:
@@ -251,7 +247,6 @@ async def cancel_run(
         )
 
         result, http_status = await run_endings.cancel_run(conn, ctx, run_id)
-        await conn.commit()
 
     payload = CancelRunResponse(**result)
     return JSONResponse(
