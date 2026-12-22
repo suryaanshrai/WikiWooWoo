@@ -23,7 +23,7 @@ from wikiwoowoo.cli.admin import (
     users_app,
 )
 from wikiwoowoo.cli.collection import article_app, collection_app, db_app
-from wikiwoowoo.cli.common import get_migrate_db_url
+from wikiwoowoo.cli.common import DbUrlOption, get_migrate_db_url
 from wikiwoowoo.cli.runs import runs_app
 from wikiwoowoo.core.config import Settings, load_settings
 from wikiwoowoo.core.errors import ConfigError
@@ -107,9 +107,7 @@ def run_worker() -> None:
 
 
 @app.command("migrate")
-def migrate_cmd(
-    db_url: Annotated[str | None, typer.Option("--db-url", help="Override db_migrate_url.")] = None,
-) -> None:
+def migrate_cmd(db_url: DbUrlOption = None) -> None:
     """Apply Alembic DDL head, verify extensions, and run PostgresSaver.setup()."""
     url = get_migrate_db_url(db_url)
     result = run_migrations(url)

@@ -7,14 +7,15 @@ import json
 import secrets
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 
+import psycopg
 import typer
 
 from wikiwoowoo.cli.common import (
-    connect_sync,
+    DbUrlOption,
+    connect,
     current_actor,
-    get_migrate_db_url,
     record_audit,
 )
 from wikiwoowoo.core.config import load_settings
@@ -34,11 +35,10 @@ audit_app = typer.Typer(help="Operator audit log entries.")
 @users_app.command("list")
 def users_list(
     status: Annotated[str | None, typer.Option("--status", help="Filter by user status.")] = None,
-    db_url: Annotated[str | None, typer.Option("--db-url")] = None,
+    db_url: DbUrlOption = None,
 ) -> None:
     """List users optionally filtered by status."""
-    url = get_migrate_db_url(db_url)
-    with connect_sync(url) as conn:
+    with connect(db_url) as conn:
         if status:
             rows = conn.execute(
                 "SELECT id, email, status, daily_run_quota, created_at FROM users "
@@ -54,77 +54,71 @@ def users_list(
         typer.echo(f"{r['id']}  {r['email']}  status={r['status']}  quota={r['daily_run_quota']}")
 
 
+def _update_user(
+    conn: psycopg.Connection[dict[str, Any]], email: str, assignment: str, *params: object
+) -> dict[str, Any]:
+    """Change one user, or end the command if nobody has this address."""
+    user = conn.execute(
+        f"UPDATE users SET {assignment} WHERE email = %s RETURNING id, email, status",  # noqa: S608
+        (*params, email),
+    ).fetchone()
+    if user is None:
+        typer.echo(f"User not found: {email}", err=True)
+        raise typer.Exit(code=1)
+    return user
+
+
 @users_app.command("disable")
 def users_disable(
     email: Annotated[str, typer.Argument(help="User email to disable.")],
-    db_url: Annotated[str | None, typer.Option("--db-url")] = None,
+    db_url: DbUrlOption = None,
 ) -> None:
     """Disable a user and revoke active sessions and personal tokens."""
-    url = get_migrate_db_url(db_url)
-    with connect_sync(url) as conn:
-        with conn.transaction():
-            user = conn.execute(
-                "UPDATE users SET status = 'disabled' WHERE email = %s RETURNING id, email",
-                (email,),
-            ).fetchone()
-            if user is None:
-                typer.echo(f"User not found: {email}", err=True)
-                raise typer.Exit(code=1)
-            conn.execute(
-                """
-                UPDATE auth_sessions
-                SET revoked_at = now(), revoke_reason = 'disabled'
-                WHERE user_id = %s AND revoked_at IS NULL
-                """,
-                (user["id"],),
-            )
-            conn.execute(
-                """
-                UPDATE personal_tokens
-                SET revoked_at = now()
-                WHERE user_id = %s AND revoked_at IS NULL
-                """,
-                (user["id"],),
-            )
-            record_audit(
-                conn,
-                command="users disable",
-                args={"email": email},
-                result={"user_id": str(user["id"]), "status": "disabled"},
-            )
+    with connect(db_url) as conn:
+        user = _update_user(conn, email, "status = 'disabled'")
+        conn.execute(
+            """
+            UPDATE auth_sessions
+            SET revoked_at = now(), revoke_reason = 'disabled'
+            WHERE user_id = %s AND revoked_at IS NULL
+            """,
+            (user["id"],),
+        )
+        conn.execute(
+            """
+            UPDATE personal_tokens
+            SET revoked_at = now()
+            WHERE user_id = %s AND revoked_at IS NULL
+            """,
+            (user["id"],),
+        )
+        record_audit(
+            conn,
+            command="users disable",
+            args={"email": email},
+            result={"user_id": str(user["id"]), "status": "disabled"},
+        )
     typer.echo(f"Disabled user {user['email']} ({user['id']}).")
 
 
 @users_app.command("enable")
 def users_enable(
     email: Annotated[str, typer.Argument(help="User email to re-enable.")],
-    db_url: Annotated[str | None, typer.Option("--db-url")] = None,
+    db_url: DbUrlOption = None,
 ) -> None:
     """Re-enable a disabled user account."""
-    url = get_migrate_db_url(db_url)
-    with connect_sync(url) as conn:
-        with conn.transaction():
-            user = conn.execute(
-                """
-                UPDATE users
-                SET status = CASE
-                    WHEN email_verified_at IS NOT NULL THEN 'active'
-                    ELSE 'unverified'
-                END
-                WHERE email = %s
-                RETURNING id, email, status
-                """,
-                (email,),
-            ).fetchone()
-            if user is None:
-                typer.echo(f"User not found: {email}", err=True)
-                raise typer.Exit(code=1)
-            record_audit(
-                conn,
-                command="users enable",
-                args={"email": email},
-                result={"user_id": str(user["id"]), "status": user["status"]},
-            )
+    with connect(db_url) as conn:
+        user = _update_user(
+            conn,
+            email,
+            "status = CASE WHEN email_verified_at IS NOT NULL THEN 'active' ELSE 'unverified' END",
+        )
+        record_audit(
+            conn,
+            command="users enable",
+            args={"email": email},
+            result={"user_id": str(user["id"]), "status": user["status"]},
+        )
     typer.echo(f"Enabled user {user['email']} -> status={user['status']}.")
 
 
@@ -132,36 +126,25 @@ def users_enable(
 def users_quota(
     email: Annotated[str, typer.Argument(help="User email.")],
     daily_quota: Annotated[int, typer.Argument(min=0, help="Daily run quota override.")],
-    db_url: Annotated[str | None, typer.Option("--db-url")] = None,
+    db_url: DbUrlOption = None,
 ) -> None:
     """Set a custom per-user daily run quota."""
-    url = get_migrate_db_url(db_url)
-    with connect_sync(url) as conn:
-        with conn.transaction():
-            user = conn.execute(
-                "UPDATE users SET daily_run_quota = %s WHERE email = %s RETURNING id, email",
-                (daily_quota, email),
-            ).fetchone()
-            if user is None:
-                typer.echo(f"User not found: {email}", err=True)
-                raise typer.Exit(code=1)
-            record_audit(
-                conn,
-                command="users quota",
-                args={"email": email, "daily_quota": daily_quota},
-                result={"user_id": str(user["id"]), "daily_run_quota": daily_quota},
-            )
+    with connect(db_url) as conn:
+        user = _update_user(conn, email, "daily_run_quota = %s", daily_quota)
+        record_audit(
+            conn,
+            command="users quota",
+            args={"email": email, "daily_quota": daily_quota},
+            result={"user_id": str(user["id"]), "daily_run_quota": daily_quota},
+        )
     typer.echo(f"Set daily_run_quota={daily_quota} for {user['email']}.")
 
 
 @spend_cap_app.command("status")
-def spend_cap_status(
-    db_url: Annotated[str | None, typer.Option("--db-url")] = None,
-) -> None:
+def spend_cap_status(db_url: DbUrlOption = None) -> None:
     """Show today's daily_spend row and spend_capped service flag."""
-    url = get_migrate_db_url(db_url)
     today = datetime.now(UTC).date()
-    with connect_sync(url) as conn:
+    with connect(db_url) as conn:
         spend = conn.execute(
             "SELECT day, spent_usd, reserved_usd, capped_at FROM daily_spend WHERE day = %s",
             (today,),
@@ -182,27 +165,25 @@ def spend_cap_status(
 @spend_cap_app.command("set")
 def spend_cap_set(
     cap_usd: Annotated[str, typer.Argument(help="New daily cap override in USD.")],
-    db_url: Annotated[str | None, typer.Option("--db-url")] = None,
+    db_url: DbUrlOption = None,
 ) -> None:
     """Set the spend cap for the rest of this UTC day and clear spend_capped."""
     amount = Decimal(cap_usd)
     if amount <= 0:
         typer.echo("cap_usd must be > 0", err=True)
         raise typer.Exit(code=1)
-    url = get_migrate_db_url(db_url)
     today = datetime.now(UTC).date()
-    with connect_sync(url) as conn:
-        with conn.transaction():
-            conn.execute(SET_FLAG_SQL, ("spend_capped", json.dumps(False)))
-            conn.execute(SET_FLAG_SQL, ("daily_spend_cap_override_usd", json.dumps(str(amount))))
-            conn.execute("UPDATE daily_spend SET capped_at = NULL WHERE day = %s", (today,))
-            conn.execute("SELECT pg_notify('wk_queue', 'spend_cap_cleared')")
-            record_audit(
-                conn,
-                command="spend-cap set",
-                args={"cap_usd": str(amount)},
-                result={"spend_capped": False, "override_usd": str(amount)},
-            )
+    with connect(db_url) as conn:
+        conn.execute(SET_FLAG_SQL, ("spend_capped", json.dumps(False)))
+        conn.execute(SET_FLAG_SQL, ("daily_spend_cap_override_usd", json.dumps(str(amount))))
+        conn.execute("UPDATE daily_spend SET capped_at = NULL WHERE day = %s", (today,))
+        conn.execute("SELECT pg_notify('wk_queue', 'spend_cap_cleared')")
+        record_audit(
+            conn,
+            command="spend-cap set",
+            args={"cap_usd": str(amount)},
+            result={"spend_capped": False, "override_usd": str(amount)},
+        )
     typer.echo(f"Cleared spend_capped. Spend cap is {amount} USD until 00:00 UTC.")
 
 
@@ -211,7 +192,7 @@ def report_spend(
     from_date: Annotated[str | None, typer.Option("--from", help="Start date YYYY-MM-DD.")] = None,
     to_date: Annotated[str | None, typer.Option("--to", help="End date YYYY-MM-DD.")] = None,
     today: Annotated[bool, typer.Option("--today", help="Report for current UTC day.")] = False,
-    db_url: Annotated[str | None, typer.Option("--db-url")] = None,
+    db_url: DbUrlOption = None,
 ) -> None:
     """Aggregate llm_usage by (provider, model) over a UTC date range."""
     if today:
@@ -220,8 +201,7 @@ def report_spend(
         start_d = date.fromisoformat(from_date) if from_date else datetime.now(UTC).date()
         end_d = date.fromisoformat(to_date) if to_date else start_d
 
-    url = get_migrate_db_url(db_url)
-    with connect_sync(url) as conn:
+    with connect(db_url) as conn:
         rows = conn.execute(
             """
             SELECT provider,
@@ -258,7 +238,7 @@ def flags_set(
     value: Annotated[
         str, typer.Argument(help="JSON or plain string value (e.g. true, false, open).")
     ],
-    db_url: Annotated[str | None, typer.Option("--db-url")] = None,
+    db_url: DbUrlOption = None,
 ) -> None:
     """Set a runtime kill-switch flag in service_flags and audit it."""
     try:
@@ -266,52 +246,45 @@ def flags_set(
     except json.JSONDecodeError:
         parsed_val = value
 
-    url = get_migrate_db_url(db_url)
-    with connect_sync(url) as conn:
-        with conn.transaction():
-            conn.execute(SET_FLAG_SQL, (key, json.dumps(parsed_val)))
-            record_audit(
-                conn,
-                command="flags set",
-                args={"key": key, "value": parsed_val},
-                result={"key": key, "value": parsed_val},
-            )
+    with connect(db_url) as conn:
+        conn.execute(SET_FLAG_SQL, (key, json.dumps(parsed_val)))
+        record_audit(
+            conn,
+            command="flags set",
+            args={"key": key, "value": parsed_val},
+            result={"key": key, "value": parsed_val},
+        )
     typer.echo(f"Set service_flags[{key!r}] = {json.dumps(parsed_val)}")
 
 
 @invites_app.command("create")
 def invites_create(
     uses: Annotated[int, typer.Option("--uses", min=1, help="Maximum redemptions.")] = 1,
-    db_url: Annotated[str | None, typer.Option("--db-url")] = None,
+    db_url: DbUrlOption = None,
 ) -> None:
     """Create an operator invite code for invite_only registration mode."""
     code = f"wki_{secrets.token_urlsafe(12)}"
-    url = get_migrate_db_url(db_url)
-    with connect_sync(url) as conn:
-        with conn.transaction():
-            conn.execute(
-                """
-                INSERT INTO invites (code, max_uses, uses, created_by)
-                VALUES (%s, %s, 0, %s)
-                """,
-                (code, uses, current_actor()),
-            )
-            record_audit(
-                conn,
-                command="invites create",
-                args={"uses": uses},
-                result={"code_prefix": code[:8], "max_uses": uses},
-            )
+    with connect(db_url) as conn:
+        conn.execute(
+            """
+            INSERT INTO invites (code, max_uses, uses, created_by)
+            VALUES (%s, %s, 0, %s)
+            """,
+            (code, uses, current_actor()),
+        )
+        record_audit(
+            conn,
+            command="invites create",
+            args={"uses": uses},
+            result={"code_prefix": code[:8], "max_uses": uses},
+        )
     typer.echo(f"Created invite code (max_uses={uses}): {code}")
 
 
 @outbox_app.command("stats")
-def outbox_stats(
-    db_url: Annotated[str | None, typer.Option("--db-url")] = None,
-) -> None:
+def outbox_stats(db_url: DbUrlOption = None) -> None:
     """Print outbound_emails backlog counts grouped by status."""
-    url = get_migrate_db_url(db_url)
-    with connect_sync(url) as conn:
+    with connect(db_url) as conn:
         rows = conn.execute(
             "SELECT status, count(*) AS cnt FROM outbound_emails GROUP BY status ORDER BY status"
         ).fetchall()
@@ -323,43 +296,37 @@ def outbox_stats(
 
 
 @outbox_app.command("retry-failed")
-def outbox_retry_failed(
-    db_url: Annotated[str | None, typer.Option("--db-url")] = None,
-) -> None:
+def outbox_retry_failed(db_url: DbUrlOption = None) -> None:
     """Requeue failed outbound_emails rows for immediate retry."""
-    url = get_migrate_db_url(db_url)
-    with connect_sync(url) as conn:
-        with conn.transaction():
-            rows = conn.execute(
-                """
-                UPDATE outbound_emails
-                SET status = 'queued',
-                    attempts = 0,
-                    next_attempt_at = now(),
-                    lease_owner = NULL,
-                    lease_expires_at = NULL
-                WHERE status = 'failed'
-                RETURNING id
-                """
-            ).fetchall()
-            conn.execute(
-                "UPDATE notifications SET status = 'pending_retry'"
-                " WHERE status = 'failed' AND email_id = ANY(%s)",
-                ([r["id"] for r in rows],),
-            )
-            record_audit(
-                conn,
-                command="outbox retry-failed",
-                args={},
-                result={"requeued": len(rows)},
-            )
+    with connect(db_url) as conn:
+        rows = conn.execute(
+            """
+            UPDATE outbound_emails
+            SET status = 'queued',
+                attempts = 0,
+                next_attempt_at = now(),
+                lease_owner = NULL,
+                lease_expires_at = NULL
+            WHERE status = 'failed'
+            RETURNING id
+            """
+        ).fetchall()
+        conn.execute(
+            "UPDATE notifications SET status = 'pending_retry'"
+            " WHERE status = 'failed' AND email_id = ANY(%s)",
+            ([r["id"] for r in rows],),
+        )
+        record_audit(
+            conn,
+            command="outbox retry-failed",
+            args={},
+            result={"requeued": len(rows)},
+        )
     typer.echo(f"Requeued {len(rows)} failed outbound email(s).")
 
 
 @alert_app.command("test")
-def alert_test(
-    db_url: Annotated[str | None, typer.Option("--db-url")] = None,
-) -> None:
+def alert_test(db_url: DbUrlOption = None) -> None:
     """Send a synthetic operator alert to configured webhook/outbox and audit it."""
     settings = load_settings()
     sent = asyncio.run(
@@ -371,19 +338,17 @@ def alert_test(
     )
     webhook_sent = sent["webhook_ok"]
 
-    url = get_migrate_db_url(db_url)
-    with connect_sync(url) as conn:
-        with conn.transaction():
-            record_audit(
-                conn,
-                command="alert test",
-                args={},
-                result={
-                    "webhook_sent": webhook_sent,
-                    "email_sent": sent["smtp_ok"],
-                    "ops_alert_email_configured": bool(settings.OPS_ALERT_EMAIL),
-                },
-            )
+    with connect(db_url) as conn:
+        record_audit(
+            conn,
+            command="alert test",
+            args={},
+            result={
+                "webhook_sent": webhook_sent,
+                "email_sent": sent["smtp_ok"],
+                "ops_alert_email_configured": bool(settings.OPS_ALERT_EMAIL),
+            },
+        )
     typer.echo(
         f"Alert test complete (webhook_sent={webhook_sent}, email_sent={sent['smtp_ok']}, "
         f"ops_alert_email_configured={bool(settings.OPS_ALERT_EMAIL)})."
@@ -397,16 +362,14 @@ def alert_test(
 @audit_app.command("note")
 def audit_note(
     message: Annotated[str, typer.Argument(help="Manual audit note to record.")],
-    db_url: Annotated[str | None, typer.Option("--db-url")] = None,
+    db_url: DbUrlOption = None,
 ) -> None:
     """Append a manual operator note to operator_audit."""
-    url = get_migrate_db_url(db_url)
-    with connect_sync(url) as conn:
-        with conn.transaction():
-            record_audit(
-                conn,
-                command="audit note",
-                args={"message": message},
-                result={"recorded": True},
-            )
+    with connect(db_url) as conn:
+        record_audit(
+            conn,
+            command="audit note",
+            args={"message": message},
+            result={"recorded": True},
+        )
     typer.echo("Recorded audit note.")

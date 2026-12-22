@@ -13,7 +13,7 @@ from typing import Annotated, Any
 import psycopg
 import typer
 
-from wikiwoowoo.cli.common import connect_sync, get_migrate_db_url
+from wikiwoowoo.cli.common import DbUrlOption, connect
 from wikiwoowoo.core.config import load_settings
 from wikiwoowoo.llm import tracing
 
@@ -36,10 +36,10 @@ WAITS = {
 def runs_list(
     status: Annotated[str | None, typer.Option("--status", help="Only this status.")] = None,
     limit: Annotated[int, typer.Option("--limit", min=1)] = 20,
-    db_url: Annotated[str | None, typer.Option("--db-url")] = None,
+    db_url: DbUrlOption = None,
 ) -> None:
     """List the newest runs."""
-    with connect_sync(get_migrate_db_url(db_url)) as conn:
+    with connect(db_url) as conn:
         rows = conn.execute(
             """
             SELECT id, created_at, mode, status, end_reason, cost_usd, question,
@@ -65,10 +65,10 @@ def runs_list(
 def runs_show(
     run_id: Annotated[str, typer.Argument(help="Run id, or a unique beginning of it.")],
     as_json: Annotated[bool, typer.Option("--json", help="Print JSON for other tools.")] = False,
-    db_url: Annotated[str | None, typer.Option("--db-url")] = None,
+    db_url: DbUrlOption = None,
 ) -> None:
     """Show one run step by step, and where its time and money went."""
-    with connect_sync(get_migrate_db_url(db_url)) as conn:
+    with connect(db_url) as conn:
         trace = _load_trace(conn, _find_run(conn, run_id))
     if as_json:
         typer.echo(json.dumps(trace, default=str, indent=2))

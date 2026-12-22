@@ -5,14 +5,17 @@ from __future__ import annotations
 import getpass
 import json
 import os
-from typing import Any
+from typing import Annotated, Any
 
 import psycopg
+import typer
 from psycopg.rows import dict_row
 
 from wikiwoowoo.core.config import load_settings
 from wikiwoowoo.core.errors import ConfigError
 from wikiwoowoo.db.pools import plain_postgres_url
+
+DbUrlOption = Annotated[str | None, typer.Option("--db-url", help="Override db_migrate_url.")]
 
 
 def current_actor() -> str:
@@ -40,8 +43,8 @@ def get_migrate_db_url(db_url: str | None = None) -> str:
     )
 
 
-def connect_sync(db_url: str) -> psycopg.Connection[dict[str, Any]]:
-    return psycopg.connect(plain_postgres_url(db_url), row_factory=dict_row)
+def connect(db_url: str | None) -> psycopg.Connection[dict[str, Any]]:
+    return psycopg.connect(plain_postgres_url(get_migrate_db_url(db_url)), row_factory=dict_row)
 
 
 def record_audit(
