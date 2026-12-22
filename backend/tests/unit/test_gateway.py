@@ -7,9 +7,14 @@ from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
+import anthropic
+import httpx
+import openai
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_google_genai.chat_models import GoogleInvalidRequestError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from structlog.testing import capture_logs
 
 from tests.unit.llm_helpers import (
     PRESETS_PATH,
@@ -254,6 +259,69 @@ async def test_failed_calls_use_the_next_model_and_bad_output_is_retried() -> No
         )
 
 
+def _http_error(error_class: Any, status: int) -> Exception:
+    response = httpx.Response(status, request=httpx.Request("POST", "https://provider.test"))
+    error: Exception = error_class("refused key sk-secret", response=response, body=None)
+    return error
+
+
+REJECTIONS = [
+    _http_error(anthropic.AuthenticationError, 401),
+    _http_error(anthropic.PermissionDeniedError, 403),
+    _http_error(anthropic.NotFoundError, 404),
+    _http_error(anthropic.BadRequestError, 400),  # no credit left
+    _http_error(openai.AuthenticationError, 401),
+    GoogleInvalidRequestError("400 API key not valid"),
+]
+
+
+def _rejecting_gateway(error: Exception, rejected_providers: tuple[str, ...]) -> ModelGateway:
+    def _builder(model_spec: str, **_kwargs: Any) -> FakeChatModel:
+        async def _handler(_messages: Any) -> Any:
+            if model_spec.startswith(rejected_providers):
+                raise error
+            answer = SampleAnswer(summary="ok", confidence="high")
+            return {"raw": AIMessage(content="ok"), "parsed": answer, "parsing_error": None}
+
+        return FakeChatModel(_handler)
+
+    return ModelGateway(
+        presets=load_presets_config(PRESETS_PATH),
+        pricing=load_pricing_config(PRICING_PATH),
+        secrets=all_provider_secrets(),
+        model_builder=_builder,
+    )
+
+
+async def _ask(gateway: ModelGateway, preset_id: str | None = None) -> str:
+    res = await gateway.invoke_structured(
+        stage="analyze",
+        schema=SampleAnswer,
+        messages=[HumanMessage(content="Q")],
+        mode="fast",
+        preset_id=preset_id,
+    )
+    return res.provider
+
+
+@pytest.mark.parametrize("error", REJECTIONS, ids=lambda e: type(e).__name__)
+async def test_a_rejected_key_or_model_is_followed_by_the_next_model(error: Exception) -> None:
+    with capture_logs() as logs:
+        assert await _ask(_rejecting_gateway(error, ("anthropic",))) == "openai"
+    failure = next(entry for entry in logs if entry["event"] == "llm_call_failed")
+    assert failure["log_level"] == "error"
+    assert failure["model"] == "anthropic:claude-haiku-5-5"
+    assert "sk-secret" not in str(logs)
+
+    with pytest.raises(ProviderUnavailableError):
+        await _ask(_rejecting_gateway(error, ("anthropic", "openai", "google_genai")))
+
+
+async def test_a_run_with_a_renamed_preset_uses_the_active_one() -> None:
+    gateway = _rejecting_gateway(REJECTIONS[0], ("nobody",))
+    assert await _ask(gateway, preset_id="fast-of-last-week") == "anthropic"
+
+
 def test_traces_hold_no_secrets_and_never_break_a_call() -> None:
     user_uuid = str(uuid4())
     payload = {
@@ -293,7 +361,7 @@ def test_traces_hold_no_secrets_and_never_break_a_call() -> None:
 
     presets = load_presets_config(PRESETS_PATH)
     pricing = load_pricing_config(PRICING_PATH)
-    assert compute_answer_reserve_usd(presets.get_preset("detailed-p6-v1"), pricing) > Decimal("0")
+    assert compute_answer_reserve_usd(presets.presets["detailed-p6-v1"], pricing) > Decimal("0")
 
 
 def _cut_off_anthropic() -> Any:

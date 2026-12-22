@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -52,7 +51,7 @@ from evals.report import (
     generate_report,
     paired_bootstrap_diff,
 )
-from evals.run import apply_model_overrides, require_eval_db
+from evals.run import apply_model_overrides, check_live_models, require_eval_db
 from evals.smoke_fixtures import (
     ScriptedSmokeGateway,
     ScriptedSmokeWikimedia,
@@ -533,15 +532,7 @@ def test_eval_db_guard_and_model_overrides(tmp_path: Path) -> None:
     def fake_settings() -> Any:
         cfg = SimpleNamespace(
             MODEL_PRESETS_PATH=REPO_ROOT / "config" / "model-presets.yaml",
-            PRICING_CONFIG_PATH=REPO_ROOT / "config" / "pricing.yaml",
-            EMBEDDING_MODEL="openai:text-embedding-3-small",
-            RUN_COST_CAP_USD=Decimal("0.50"),
-            secrets=SimpleNamespace(
-                **{
-                    f"{p}_api_key": SimpleNamespace(get_secret_value=lambda: "test-key")
-                    for p in ("anthropic", "openai", "gemini")
-                }
-            ),
+            validate_models=lambda: None,
         )
         cfg.model_copy = lambda update: SimpleNamespace(**{**vars(cfg), **update})
         return cfg
@@ -553,6 +544,10 @@ def test_eval_db_guard_and_model_overrides(tmp_path: Path) -> None:
     assert len(presets["fast-p6-v1"]["stages"]["analyze"]["chain"]) > 1
     with pytest.raises(ValueError, match="no preset has a stage"):
         apply_model_overrides(fake_settings(), {"wirte": "openai:gpt-6-luna"}, tmp_path)
+
+    check_live_models(fake_settings(), [{"preset": "fast-p6-v1", "network_mode": "live"}])
+    with pytest.raises(ValueError, match="fast-typo"):
+        check_live_models(fake_settings(), [{"preset": "fast-typo", "network_mode": "live"}])
 
 
 def test_judge_batches_report_sections_stats_and_agreement(tmp_path: Path) -> None:

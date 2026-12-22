@@ -10,7 +10,6 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
-import yaml
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -166,7 +165,8 @@ class Settings(BaseSettings):
     FORWARDED_ALLOW_IPS: str = "127.0.0.1"
 
     EMBEDDING_MODEL: str = "openai:text-embedding-3-small"
-    EMBEDDING_DIMENSIONS: int = Field(default=1536, ge=1)
+    # The size of the database column.
+    EMBEDDING_DIMENSIONS: int = Field(default=1536, ge=1536, le=1536)
     RETRIEVAL_STRATEGY_FAST: str = "R3"
     RETRIEVAL_STRATEGY_DETAILED: str = "R3"
     FAST_CLARIFY_POSITION: Literal["before_search", "after_search", "off"] = "before_search"
@@ -233,15 +233,9 @@ class Settings(BaseSettings):
             self.secrets = load_secrets_from_dir(self.WK_SECRETS_DIR)
         return self
 
-    def validate_for_role(
-        self,
-        role: Literal["api", "worker", "migrate", "cli"],
-        *,
-        check_llm_yaml: bool = False,
-    ) -> list[str]:
-        """Check what this role needs to start: raise if something is missing, return warnings."""
+    def validate_for_role(self, role: Literal["api", "worker", "migrate", "cli"]) -> None:
+        """Raise if something is missing that this role needs to start."""
         missing: list[str] = []
-        warnings: list[str] = []
 
         if role in ("migrate", "cli"):
             if self.secrets.db_migrate_url is None:
@@ -263,50 +257,25 @@ class Settings(BaseSettings):
             if self.CAPTCHA_ENABLED and self.secrets.turnstile_secret_key is None:
                 missing.append("turnstile_secret_key")
 
-        if check_llm_yaml:
-            presets_missing = not self.MODEL_PRESETS_PATH.exists()
-            pricing_missing = not self.PRICING_CONFIG_PATH.exists()
-            if presets_missing:
-                warnings.append(f"MODEL_PRESETS_PATH does not exist yet: {self.MODEL_PRESETS_PATH}")
-            if pricing_missing:
-                warnings.append(
-                    f"PRICING_CONFIG_PATH does not exist yet: {self.PRICING_CONFIG_PATH}"
-                )
-            if not presets_missing and not pricing_missing:
-                from wikiwoowoo.llm.presets import (
-                    load_presets_config,
-                    validate_presets_startup,
-                )
-                from wikiwoowoo.llm.pricing import load_pricing_config
-
-                presets_cfg = load_presets_config(self.MODEL_PRESETS_PATH)
-                pricing_cfg = load_pricing_config(self.PRICING_CONFIG_PATH)
-                validate_presets_startup(
-                    presets_cfg,
-                    pricing_cfg,
-                    secrets=self.secrets,
-                    embedding_model=self.EMBEDDING_MODEL,
-                    run_cost_cap_usd=self.RUN_COST_CAP_USD,
-                    require_keys=(role in ("api", "worker")),
-                )
-            else:
-                for path_label, path_val in (
-                    ("MODEL_PRESETS_PATH", self.MODEL_PRESETS_PATH),
-                    ("PRICING_CONFIG_PATH", self.PRICING_CONFIG_PATH),
-                ):
-                    if path_val.exists():
-                        try:
-                            parsed = yaml.safe_load(path_val.read_text(encoding="utf-8"))
-                            if not isinstance(parsed, dict):
-                                raise ConfigError(f"{path_label} must parse to a YAML mapping")
-                        except yaml.YAMLError as exc:
-                            raise ConfigError(f"Invalid YAML in {path_label}: {exc}") from exc
-
         if missing:
             raise ConfigError(
                 f"Missing required secret(s) in {self.WK_SECRETS_DIR}: {', '.join(missing)}"
             )
-        return warnings
+        if role in ("api", "worker"):
+            self.validate_models()
+
+    def validate_models(self) -> None:
+        """Raise if the app cannot answer questions with these presets, prices and keys."""
+        from wikiwoowoo.llm.presets import load_presets_config, validate_presets_startup
+        from wikiwoowoo.llm.pricing import load_pricing_config
+
+        validate_presets_startup(
+            load_presets_config(self.MODEL_PRESETS_PATH),
+            load_pricing_config(self.PRICING_CONFIG_PATH),
+            secrets=self.secrets,
+            embedding_model=self.EMBEDDING_MODEL,
+            run_cost_cap_usd=self.RUN_COST_CAP_USD,
+        )
 
     def __repr__(self) -> str:
         return (

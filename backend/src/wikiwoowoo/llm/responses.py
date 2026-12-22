@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from langchain_core.exceptions import ModelError
 from pydantic import BaseModel, ValidationError
 
 from wikiwoowoo.llm.errors import (
@@ -38,6 +39,12 @@ def is_transient_provider_exception(exc: BaseException) -> bool:
         return True
     name = type(exc).__name__.lower()
     return any(token in name for token in _TRANSIENT_ERROR_NAMES)
+
+
+def is_provider_rejection(exc: Exception) -> bool:
+    """Whether the provider refused the request: wrong key, unknown model, no credit."""
+    # Errors from Google have no status code, and some from OpenAI and Anthropic are no ModelError.
+    return isinstance(exc, ModelError) or isinstance(getattr(exc, "status_code", None), int)
 
 
 def is_sdk_parse_error(exc: Exception) -> bool:

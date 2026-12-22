@@ -52,6 +52,7 @@ from wikiwoowoo.llm.presets import (
 from wikiwoowoo.llm.pricing import PricingConfig, estimate_input_tokens
 from wikiwoowoo.llm.responses import (
     check_response_safety_and_refusal,
+    is_provider_rejection,
     is_sdk_parse_error,
     is_transient_provider_exception,
     parse_response,
@@ -154,10 +155,9 @@ class ModelGateway:
         A model that fails is followed by the next one. A model that answers in the wrong form
         gets one more chance, and then the stage fails.
         """
-        if preset_id is None:
+        preset = self._presets.presets.get(preset_id or "")
+        if preset is None:  # Not given, or renamed in the file since the run was submitted.
             preset_id, preset = self._presets.get_active_preset(mode)
-        else:
-            preset = self._presets.get_preset(preset_id)
         config = preset.stages.get(stage)
         if config is None:
             raise ValueError(f"Stage {stage!r} is not defined in preset {preset_id!r}")
@@ -406,16 +406,19 @@ class ModelGateway:
         self, request: _Request, model_spec: str, reason: str, exc: Exception
     ) -> None:
         # A refusal or an oversized prompt says nothing about the health of the model.
-        if reason in ("transient_error", "safety_block"):
+        if reason in ("transient_error", "safety_block", "rejected"):
             self._breaker.record_failure(model_spec)
         _count_call(request.stage, model_spec, reason)
-        logger.warning(
+        # A rejection needs the operator: a wrong key, an unknown model or no credit.
+        log = logger.error if reason == "rejected" else logger.warning
+        log(
             "llm_call_failed",
             run_id=str(request.run_id) if request.run_id else None,
             stage=request.stage,
             model=model_spec,
             reason=reason,
             error_type=type(exc).__name__,
+            status_code=getattr(exc, "status_code", None),
         )
 
     def _record_success(self, request: _Request, model_spec: str, response: _Response[Any]) -> None:
@@ -438,7 +441,9 @@ def _fallback_reason(exc: Exception) -> str | None:
         return "safety_block"
     if isinstance(exc, ModelRefusalError):
         return "refusal"
-    return "transient_error" if is_transient_provider_exception(exc) else None
+    if is_transient_provider_exception(exc):
+        return "transient_error"
+    return "rejected" if is_provider_rejection(exc) else None
 
 
 def _wrong_form_hint(response: _Response[Any], max_output_tokens: int) -> HumanMessage:

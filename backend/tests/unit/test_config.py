@@ -104,9 +104,20 @@ def test_validate_for_role_requires_conditional_secrets(
         settings.validate_for_role("api")
 
     (tmp_path / "tavily_api_key").write_text("tvly-placeholder", encoding="utf-8")
+    monkeypatch.setenv("MODEL_PRESETS_PATH", str(tmp_path / "gone.yaml"))
     settings = load_settings(secrets_dir=tmp_path, enforce_secret_permissions=False)
-    warnings = settings.validate_for_role("api", check_llm_yaml=True)
-    assert len(warnings) == 2
+    with pytest.raises(ConfigError, match="gone.yaml"):
+        settings.validate_for_role("api")
+
+
+@pytest.mark.unit
+def test_embedding_size_must_fit_the_database_column(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _base_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("EMBEDDING_DIMENSIONS", "3072")
+    with pytest.raises(ConfigError, match="EMBEDDING_DIMENSIONS"):
+        load_settings(secrets_dir=tmp_path)
 
 
 @pytest.mark.unit

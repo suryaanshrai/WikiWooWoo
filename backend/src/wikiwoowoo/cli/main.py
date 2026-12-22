@@ -24,8 +24,9 @@ from wikiwoowoo.cli.admin import (
 )
 from wikiwoowoo.cli.collection import article_app, collection_app, db_app
 from wikiwoowoo.cli.common import get_migrate_db_url
-from wikiwoowoo.core.config import load_settings
+from wikiwoowoo.core.config import Settings, load_settings
 from wikiwoowoo.core.errors import ConfigError
+from wikiwoowoo.core.logging import configure_logging
 from wikiwoowoo.db.migrate import run_migrations
 from wikiwoowoo.db.pools import configure_windows_event_loop
 
@@ -55,6 +56,17 @@ app.add_typer(config_app, name="config")
 app.add_typer(selftest_app, name="selftest")
 
 
+def _load_valid_settings(role: Literal["api", "worker"]) -> Settings:
+    """Load the settings, or exit with one readable line if the app cannot run with them."""
+    try:
+        settings = load_settings()
+        settings.validate_for_role(role)
+    except ConfigError as exc:
+        typer.echo(f"Cannot start {role}: {exc.message}", err=True)
+        raise typer.Exit(code=1) from exc
+    return settings
+
+
 @app.command("api")
 def run_api(
     host: Annotated[str, typer.Option("--host")] = "0.0.0.0",  # noqa: S104
@@ -63,8 +75,8 @@ def run_api(
 ) -> None:
     """Start the API server."""
     configure_windows_event_loop()
-    settings = load_settings()
-    settings.validate_for_role("api")
+    configure_logging()
+    settings = _load_valid_settings("api")
     uvicorn.run(
         "wikiwoowoo.api.app:create_app",
         factory=True,
@@ -83,12 +95,11 @@ def run_api(
 @app.command("worker")
 def run_worker() -> None:
     """Start the background worker."""
-    configure_windows_event_loop()
-    settings = load_settings()
-    settings.validate_for_role("worker")
+    configure_logging(service="worker")
+    settings = _load_valid_settings("worker")
     from wikiwoowoo.worker.main import main
 
-    main()
+    main(settings)
 
 
 @app.command("migrate")
@@ -148,12 +159,10 @@ def config_check(
     """Validate app.env, WK_SECRETS_DIR, and config files without starting servers."""
     try:
         settings = load_settings(env_file=env_file, secrets_dir=secrets_dir)
-        warnings = settings.validate_for_role(role, check_llm_yaml=True)
+        settings.validate_for_role(role)
     except ConfigError as exc:
         typer.echo(f"Config check FAILED: {exc.message}", err=True)
         raise typer.Exit(code=1) from exc
-    for warn in warnings:
-        typer.echo(f"WARNING: {warn}", err=True)
     typer.echo(f"Config check OK for role={role}: {settings}")
 
 
