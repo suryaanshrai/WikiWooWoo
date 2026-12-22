@@ -144,9 +144,9 @@ def chunk_sections(sections: Sequence[ExtractedSection]) -> ChunkingOutput:
         prefix = _truncate_to_tokens(raw_prefix, max(16, CHUNK_HARD_MAX // 4)) if raw_prefix else ""
         sep_tokens = count_tokens(f"{prefix}\n\n") if prefix else 0
 
-        def _total_tokens(body: str, _prefix: str = prefix) -> int:
-            if _prefix:
-                return count_tokens(f"{_prefix}\n\n{body}")
+        def _total_tokens(body: str, prefix: str = prefix) -> int:
+            if prefix:
+                return count_tokens(f"{prefix}\n\n{body}")
             return count_tokens(body)
 
         body_target = max(32, CHUNK_TARGET_MAX - sep_tokens)

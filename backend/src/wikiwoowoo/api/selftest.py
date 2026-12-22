@@ -22,7 +22,7 @@ from psycopg import AsyncConnection
 
 from wikiwoowoo.api.deps import StateDep
 from wikiwoowoo.api.sse import SSE_HEADERS, format_sse_frame
-from wikiwoowoo.core.config import load_settings
+from wikiwoowoo.core.config import load_settings, reveal
 from wikiwoowoo.core.errors import NotFoundError
 from wikiwoowoo.core.metrics import wk_stream_selftest_ok
 from wikiwoowoo.db.repos.limits import TokenBucketLimiter
@@ -113,11 +113,7 @@ def verify_selftest_header(
 @router.get("/v1/_selftest/stream")
 async def selftest_stream(request: Request, state: StateDep) -> StreamingResponse:
     """Send three events two seconds apart; a bad signature gets a 404."""
-    selftest_key = (
-        state.settings.secrets.selftest_key.get_secret_value()
-        if state.settings.secrets.selftest_key is not None
-        else None
-    )
+    selftest_key = reveal(state.settings.secrets.selftest_key)
     if not verify_selftest_header(request.headers.get(SELFTEST_HEADER), selftest_key):
         raise NotFoundError("Not found.")
 

@@ -46,7 +46,8 @@ from wikiwoowoo.db.repos import runs as runs_repo
 from wikiwoowoo.llm.gateway import ModelGateway
 from wikiwoowoo.llm.presets import load_presets_config
 from wikiwoowoo.llm.pricing import load_pricing_config
-from wikiwoowoo.sources.wikimedia import LookupEntry, SearchCandidate, SearchResult, WikimediaError
+from wikiwoowoo.sources.wiki_http import WikimediaError
+from wikiwoowoo.sources.wikimedia import LookupEntry, SearchCandidate, SearchResult
 
 pytestmark = pytest.mark.integration
 

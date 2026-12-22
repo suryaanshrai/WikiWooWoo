@@ -9,7 +9,7 @@ from contextlib import suppress
 import structlog
 
 from wikiwoowoo.agent.runner import build_default_agent_runner
-from wikiwoowoo.core.config import Settings
+from wikiwoowoo.core.config import Settings, reveal
 from wikiwoowoo.core.metrics import start_metrics_server
 from wikiwoowoo.db.pools import (
     DatabasePools,
@@ -34,11 +34,7 @@ async def run_worker_service(
     metrics_port: int | None = None,
 ) -> None:
     """Run until SIGTERM or SIGINT, then finish the open work for up to 30 seconds."""
-    db_url = (
-        settings.secrets.db_app_url.get_secret_value()
-        if settings.secrets.db_app_url is not None
-        else ""
-    )
+    db_url = reveal(settings.secrets.db_app_url)
     if metrics_port is not None:
         start_metrics_server(metrics_port)
 

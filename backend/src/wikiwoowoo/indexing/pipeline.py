@@ -20,7 +20,8 @@ from wikiwoowoo.core.metrics import wk_article_reuse_total
 from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.indexing.chunker import chunk_sections
 from wikiwoowoo.llm.embeddings import EmbeddingClient, EmbeddingError
-from wikiwoowoo.sources.wikimedia import WikimediaClient, WikimediaError
+from wikiwoowoo.sources.wiki_http import WikimediaError
+from wikiwoowoo.sources.wikimedia import WikimediaClient
 
 logger = get_logger(__name__)
 
@@ -45,6 +46,44 @@ class IngestOutcome:
     truncated: bool = False
     waited: bool = False
     budget_consumed: bool = False
+
+
+@dataclass(slots=True)
+class _Job:
+    run_id: UUID
+    page_id: int
+    rev_id: int
+    title: str
+    canonical_url: str
+    length_bytes: int | None
+    waited: bool = False
+
+    def outcome(
+        self, status: Literal["failed", "skipped"], reason: str, *, budget_consumed: bool = False
+    ) -> IngestOutcome:
+        return IngestOutcome(
+            status=status,
+            page_id=self.page_id,
+            title=self.title,
+            url=self.canonical_url,
+            rev_id=self.rev_id,
+            reason=reason,
+            waited=self.waited,
+            budget_consumed=budget_consumed,
+        )
+
+
+def _reused(article: collection_repo.ArticleStatus, *, waited: bool = False) -> IngestOutcome:
+    return IngestOutcome(
+        status="reused",
+        page_id=article.page_id,
+        title=article.title,
+        url=article.canonical_url,
+        rev_id=article.rev_id,
+        chunk_count=article.chunk_count or 0,
+        truncated=article.truncated,
+        waited=waited,
+    )
 
 
 class IngestionPipeline:
@@ -181,50 +220,6 @@ class IngestionPipeline:
         on_waiting: Callable[[int], Awaitable[None]] | None = None,
     ) -> IngestOutcome:
         """Reuse the article if it is fresh; else download it, or wait for the run that does."""
-        waited = False
-
-        def reused(st: collection_repo.ArticleStatus) -> IngestOutcome:
-            return IngestOutcome(
-                status="reused",
-                page_id=st.page_id,
-                title=st.title,
-                url=st.canonical_url,
-                rev_id=st.rev_id,
-                chunk_count=st.chunk_count or 0,
-                truncated=st.truncated,
-                waited=waited,
-            )
-
-        async def failed(reason: str, *, budget_consumed: bool = False) -> IngestOutcome:
-            """Release the claim if this run holds it, and record the visible outcome."""
-            async with self._pool.connection() as conn:
-                await collection_repo.mark_article_failed(
-                    conn, page_id=page_id, run_id=run_id, reason=reason
-                )
-                await collection_repo.link_run_article(
-                    conn,
-                    run_id=run_id,
-                    page_id=page_id,
-                    relation="failed",
-                    title=title,
-                    url=canonical_url,
-                    rev_id=rev_id,
-                    reason=reason,
-                )
-                await conn.commit()
-            if settle_fetch is not None and budget_consumed:
-                await settle_fetch(False, reason)
-            return IngestOutcome(
-                status="failed",
-                page_id=page_id,
-                title=title,
-                url=canonical_url,
-                rev_id=rev_id,
-                reason=reason,
-                waited=waited,
-                budget_consumed=budget_consumed,
-            )
-
         async with self._pool.connection() as conn:
             reusable = await collection_repo.get_reusable_article(
                 conn, page_id=page_id, run_id=run_id
@@ -232,143 +227,173 @@ class IngestionPipeline:
             await conn.commit()
         if reusable is not None:
             wk_article_reuse_total.labels(outcome="reused").inc()
-            return reused(reusable)
+            return _reused(reusable)
 
+        job = _Job(run_id, page_id, rev_id, title, canonical_url, length_bytes)
         # Claim again once if the run we waited for failed for a reason that may pass.
         for _attempt in range(2):
-            async with self._pool.connection() as conn:
-                claimed = await collection_repo.try_claim_article(
-                    conn,
-                    page_id=page_id,
-                    title=title,
-                    canonical_url=canonical_url,
-                    run_id=run_id,
-                    lease_seconds=LEASE_SECONDS,
-                )
-                await conn.commit()
-            if claimed:
-                break
-
-            waited = True
-            wait_res, st = await self._wait_for_owner(
-                page_id=page_id,
-                run_id=run_id,
-                on_waiting=on_waiting,
+            if await self._claim(job):
+                return await self._download(job, reserve_fetch, settle_fetch)
+            job.waited = True
+            result, article = await self._wait_for_owner(
+                page_id=page_id, run_id=run_id, on_waiting=on_waiting
             )
-            if wait_res == "reused" and st is not None:
+            if result == "reused" and article is not None:
                 wk_article_reuse_total.labels(outcome="waited_reused").inc()
-                return reused(st)
-            if wait_res == "definitive_fail" and st is not None:
-                return await failed(st.last_error or "upstream_error")
-            if wait_res == "timeout":
-                return await failed("waiting_timeout")
-        else:
-            return await failed("upstream_error")
+                return _reused(article, waited=True)
+            if result == "definitive_fail" and article is not None:
+                return await self._fail(job, article.last_error or "upstream_error")
+            if result == "timeout":
+                return await self._fail(job, "waiting_timeout")
+        return await self._fail(job, "upstream_error")
 
-        stop_hb = asyncio.Event()
-        hb_task = asyncio.create_task(
-            self._heartbeat_loop(page_id=page_id, run_id=run_id, stop_event=stop_hb)
-        )
-        budget_reserved = False
-        try:
-            budget_reserved = reserve_fetch is None or await reserve_fetch()
-            if not budget_reserved:
-                await self._release_claim(page_id, run_id, "budget_exhausted")
-                return IngestOutcome(
-                    status="skipped",
-                    page_id=page_id,
-                    title=title,
-                    url=canonical_url,
-                    rev_id=rev_id,
-                    reason="budget_exhausted",
-                    waited=waited,
-                )
-
-            fetch_res = await self._wikimedia.fetch_article(
-                page_id=page_id,
-                rev_id=rev_id,
-                title=title,
-                canonical_url=canonical_url,
-                length_bytes=length_bytes,
-                run_id=run_id,
+    async def _claim(self, job: _Job) -> bool:
+        async with self._pool.connection() as conn:
+            claimed = await collection_repo.try_claim_article(
+                conn,
+                page_id=job.page_id,
+                title=job.title,
+                canonical_url=job.canonical_url,
+                run_id=job.run_id,
+                lease_seconds=LEASE_SECONDS,
             )
+            await conn.commit()
+        return claimed
 
-            chunk_out = await asyncio.to_thread(chunk_sections, fetch_res.article.sections)
-            if not chunk_out.chunks:
-                raise WikimediaError("empty_content", "Article produced zero chunks")
+    async def _download(
+        self,
+        job: _Job,
+        reserve_fetch: Callable[[], Awaitable[bool]] | None,
+        settle_fetch: Callable[[bool, str | None], Awaitable[None]] | None,
+    ) -> IngestOutcome:
+        """Fetch, index and publish the claimed article, and settle the budget either way."""
+        reserved = False
 
-            texts = [
-                f"{c.context_prefix}\n\n{c.text}" if c.context_prefix else c.text
-                for c in chunk_out.chunks
-            ]
-            titles = [fetch_res.article.title for _ in chunk_out.chunks]
-            vectors = await self._embeddings.embed_documents(texts, titles=titles, run_id=run_id)
+        async def fail(reason: str) -> IngestOutcome:
+            outcome = await self._fail(job, reason, budget_consumed=reserved)
+            if settle_fetch is not None and reserved:
+                await settle_fetch(False, reason)
+            return outcome
 
-            writes = [
-                collection_repo.ChunkWrite(
-                    section_index=c.section_index,
-                    ordinal=c.ordinal,
-                    context_prefix=c.context_prefix,
-                    text=c.text,
-                    token_count=c.token_count,
-                    embedding=vec,
-                )
-                for c, vec in zip(chunk_out.chunks, vectors, strict=True)
-            ]
-
-            async with self._pool.connection() as conn:
-                published = await collection_repo.publish_article(
-                    conn,
-                    article=fetch_res.article,
-                    sections=fetch_res.article.sections,
-                    chunks=writes,
-                    raw_html=fetch_res.raw_html,
-                    embedding_model=self._embeddings.model_id,
-                    run_id=run_id,
-                    index_ttl=self._index_ttl,
-                    truncated=chunk_out.truncated,
-                )
-                await conn.commit()
-
-            if not published:
-                return await failed("lease_lost", budget_consumed=True)
-
+        stop_heartbeat = asyncio.Event()
+        heartbeat = asyncio.create_task(
+            self._heartbeat_loop(page_id=job.page_id, run_id=job.run_id, stop_event=stop_heartbeat)
+        )
+        try:
+            reserved = reserve_fetch is None or await reserve_fetch()
+            if not reserved:
+                await self._release_claim(job.page_id, job.run_id, "budget_exhausted")
+                return job.outcome("skipped", "budget_exhausted")
+            outcome = await self._fetch_and_publish(job)
+            if outcome is None:
+                return await fail("lease_lost")
             if settle_fetch is not None:
                 await settle_fetch(True, None)
             wk_article_reuse_total.labels(outcome="fetched").inc()
-            return IngestOutcome(
-                status="added",
-                page_id=fetch_res.article.page_id,
-                title=fetch_res.article.title,
-                url=fetch_res.article.canonical_url,
-                rev_id=fetch_res.article.rev_id,
-                chunk_count=len(writes),
-                truncated=bool(fetch_res.article.truncated or chunk_out.truncated),
-                waited=waited,
-                budget_consumed=True,
-            )
+            return outcome
         except WikimediaError as exc:
-            return await failed(exc.reason, budget_consumed=budget_reserved)
+            return await fail(exc.reason)
         except EmbeddingError:
-            return await failed("embedding_unavailable", budget_consumed=budget_reserved)
+            return await fail("embedding_unavailable")
         except asyncio.CancelledError:
             # Run cancelled or worker shutting down: let waiting runs take over now.
             with contextlib.suppress(Exception):
-                await self._release_claim(page_id, run_id, "cancelled")
+                await self._release_claim(job.page_id, job.run_id, "cancelled")
             raise
         except Exception as exc:
             logger.exception(
                 "article_ingest_unexpected_error",
-                page_id=page_id,
-                run_id=str(run_id),
+                page_id=job.page_id,
+                run_id=str(job.run_id),
                 error_type=type(exc).__name__,
             )
-            return await failed("upstream_error", budget_consumed=budget_reserved)
+            return await fail("upstream_error")
         finally:
-            stop_hb.set()
-            hb_task.cancel()
+            stop_heartbeat.set()
+            heartbeat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await hb_task
+                await heartbeat
+
+    async def _fetch_and_publish(self, job: _Job) -> IngestOutcome | None:
+        """Return ``None`` if another run has taken over the claim in the meantime."""
+        fetched = await self._wikimedia.fetch_article(
+            page_id=job.page_id,
+            rev_id=job.rev_id,
+            title=job.title,
+            canonical_url=job.canonical_url,
+            length_bytes=job.length_bytes,
+            run_id=job.run_id,
+        )
+        article = fetched.article
+        chunked = await asyncio.to_thread(chunk_sections, article.sections)
+        if not chunked.chunks:
+            raise WikimediaError("empty_content", "Article produced zero chunks")
+        vectors = await self._embeddings.embed_documents(
+            [
+                f"{c.context_prefix}\n\n{c.text}" if c.context_prefix else c.text
+                for c in chunked.chunks
+            ],
+            titles=[article.title] * len(chunked.chunks),
+            run_id=job.run_id,
+        )
+        chunks = [
+            collection_repo.ChunkWrite(
+                section_index=c.section_index,
+                ordinal=c.ordinal,
+                context_prefix=c.context_prefix,
+                text=c.text,
+                token_count=c.token_count,
+                embedding=vector,
+            )
+            for c, vector in zip(chunked.chunks, vectors, strict=True)
+        ]
+        async with self._pool.connection() as conn:
+            published = await collection_repo.publish_article(
+                conn,
+                article=article,
+                sections=article.sections,
+                chunks=chunks,
+                raw_html=fetched.raw_html,
+                embedding_model=self._embeddings.model_id,
+                run_id=job.run_id,
+                index_ttl=self._index_ttl,
+                truncated=chunked.truncated,
+            )
+            await conn.commit()
+        if not published:
+            return None
+        return IngestOutcome(
+            status="added",
+            page_id=article.page_id,
+            title=article.title,
+            url=article.canonical_url,
+            rev_id=article.rev_id,
+            chunk_count=len(chunks),
+            truncated=article.truncated or chunked.truncated,
+            waited=job.waited,
+            budget_consumed=True,
+        )
+
+    async def _fail(
+        self, job: _Job, reason: str, *, budget_consumed: bool = False
+    ) -> IngestOutcome:
+        """Release the claim if this run holds it, and record the visible outcome."""
+        async with self._pool.connection() as conn:
+            await collection_repo.mark_article_failed(
+                conn, page_id=job.page_id, run_id=job.run_id, reason=reason
+            )
+            await collection_repo.link_run_article(
+                conn,
+                run_id=job.run_id,
+                page_id=job.page_id,
+                relation="failed",
+                title=job.title,
+                url=job.canonical_url,
+                rev_id=job.rev_id,
+                reason=reason,
+            )
+            await conn.commit()
+        return job.outcome("failed", reason, budget_consumed=budget_consumed)
 
     async def _release_claim(self, page_id: int, run_id: UUID, reason: str) -> None:
         async with self._pool.connection() as conn:

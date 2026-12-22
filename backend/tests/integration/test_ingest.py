@@ -29,12 +29,8 @@ from wikiwoowoo.retrieval.strategies import build_retriever
 from wikiwoowoo.sources.extractor import extract_parsoid_html
 from wikiwoowoo.sources.limiter import WikiLimiter, release_permit, try_acquire_permit_and_token
 from wikiwoowoo.sources.tavily import TAVILY_SEARCH_URL, TavilySearchClient, reserve_tavily_credit
-from wikiwoowoo.sources.wikimedia import (
-    REST_REVISION_HTML_TMPL,
-    FetchResult,
-    WikimediaClient,
-    WikimediaError,
-)
+from wikiwoowoo.sources.wiki_http import WikimediaError
+from wikiwoowoo.sources.wikimedia import REST_REVISION_HTML_TMPL, FetchResult, WikimediaClient
 
 pytestmark = pytest.mark.integration
 

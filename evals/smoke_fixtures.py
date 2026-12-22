@@ -12,13 +12,8 @@ from typing import Any
 from wikiwoowoo.llm.gateway import GatewayResult
 from wikiwoowoo.llm.usage import TokenUsage
 from wikiwoowoo.sources.extractor import ExtractedArticle, ExtractedSection
-from wikiwoowoo.sources.wikimedia import (
-    FetchResult,
-    LookupEntry,
-    SearchCandidate,
-    SearchResult,
-    WikimediaError,
-)
+from wikiwoowoo.sources.wiki_http import WikimediaError
+from wikiwoowoo.sources.wikimedia import FetchResult, LookupEntry, SearchCandidate, SearchResult
 
 
 def _wiki_url(title: str) -> str:
@@ -611,7 +606,6 @@ class ScriptedSmokeWikimedia:
             query=query,
             route="action",
             candidates=tuple(self._fixture.candidates),
-            total_hits=len(self._fixture.candidates),
         )
 
     async def lookup_titles(self, titles: list[str], **_kwargs: Any) -> list[LookupEntry]:
@@ -626,11 +620,11 @@ class ScriptedSmokeWikimedia:
     ) -> FetchResult:
         if page_id is not None and page_id in self._fixture.articles:
             art = self._fixture.articles[page_id]
-            return FetchResult(article=art, raw_html=b"<html></html>", raw_bytes=13)
+            return FetchResult(article=art, raw_html=b"<html></html>")
         if title is not None:
             for art in self._fixture.articles.values():
                 if art.title.lower() == title.lower():
-                    return FetchResult(article=art, raw_html=b"<html></html>", raw_bytes=13)
+                    return FetchResult(article=art, raw_html=b"<html></html>")
         raise WikimediaError("not_found", f"Article not in fixture: {page_id or title}")
 
 

@@ -17,13 +17,12 @@ from wikiwoowoo.sources.tavily import (
     TavilySearchClient,
     map_wikipedia_url_to_title,
 )
+from wikiwoowoo.sources.wiki_http import WikimediaError, build_user_agent, refuse_other_hosts
 from wikiwoowoo.sources.wikimedia import (
     ACTION_API_URL,
     REST_REVISION_HTML_TMPL,
     REST_SEARCH_URL,
     WikimediaClient,
-    WikimediaError,
-    build_user_agent,
 )
 
 pytestmark = pytest.mark.unit
@@ -162,7 +161,6 @@ async def test_search_and_fetch_use_their_backups_and_report_errors() -> None:
                 length_bytes=2_000_000,
             )
         assert exc_big.value.reason == "too_large"
-        assert exc_big.value.attempts == 0
 
         # No HTML: the plain text API is used.
         respx.get(REST_REVISION_HTML_TMPL.format(rev_id=555)).mock(
@@ -198,7 +196,7 @@ async def test_search_and_fetch_use_their_backups_and_report_errors() -> None:
 
         # Only Wikipedia hosts may be called.
         with pytest.raises(WikimediaError) as exc_host:
-            client._assert_allowed_url("https://evil.example.com/wiki/Foo")
+            refuse_other_hosts("https://evil.example.com/wiki/Foo")
         assert exc_host.value.reason == "off_wiki"
 
         respx.post(TAVILY_SEARCH_URL).mock(

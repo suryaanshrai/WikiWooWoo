@@ -21,13 +21,8 @@ from wikiwoowoo.llm.gateway import GatewayResult
 from wikiwoowoo.llm.usage import TokenUsage
 from wikiwoowoo.retrieval.strategies import HybridRrfRetriever
 from wikiwoowoo.sources.extractor import ExtractedArticle, ExtractedSection
-from wikiwoowoo.sources.wikimedia import (
-    FetchResult,
-    LookupEntry,
-    SearchCandidate,
-    SearchResult,
-    WikimediaError,
-)
+from wikiwoowoo.sources.wiki_http import WikimediaError
+from wikiwoowoo.sources.wikimedia import FetchResult, LookupEntry, SearchCandidate, SearchResult
 from wikiwoowoo.worker.runner import RunExecutionContext
 
 
@@ -73,9 +68,7 @@ class FakeWikimedia:
     async def search(self, query: str, **_kwargs: Any) -> SearchResult:
         self.search_calls.append(query)
         found = self._results.get(query, self._candidates)
-        return SearchResult(
-            query=query, route="action", candidates=tuple(found), total_hits=len(found)
-        )
+        return SearchResult(query=query, route="action", candidates=tuple(found))
 
     async def lookup_titles(self, titles: list[str], **_kwargs: Any) -> list[LookupEntry]:
         self.lookup_calls.append(list(titles))
@@ -86,7 +79,7 @@ class FakeWikimedia:
         if page_id in self._fail_page_ids:
             raise WikimediaError("upstream_error", f"Simulated failure for {page_id}")
         art = self._articles[page_id]
-        return FetchResult(article=art, raw_html=b"<html></html>", raw_bytes=13)
+        return FetchResult(article=art, raw_html=b"<html></html>")
 
 
 class FakeGateway:

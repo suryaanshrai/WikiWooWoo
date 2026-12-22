@@ -50,7 +50,6 @@ def record_audit(
     command: str,
     args: dict[str, Any] | None = None,
     result: dict[str, Any] | None = None,
-    actor: str | None = None,
 ) -> None:
     conn.execute(
         """
@@ -58,7 +57,7 @@ def record_audit(
         VALUES (%s, %s, %s::jsonb, %s::jsonb)
         """,
         (
-            actor or current_actor(),
+            current_actor(),
             command,
             json.dumps(args or {}, default=str),
             json.dumps(result or {}, default=str),
