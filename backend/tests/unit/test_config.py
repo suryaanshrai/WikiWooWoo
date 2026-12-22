@@ -1,7 +1,8 @@
-"""Settings and secrets."""
+"""Settings and secrets, and the paths the README names."""
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -155,3 +156,20 @@ def test_load_secrets_rejects_world_readable_on_posix(tmp_path: Path) -> None:
     ):
         with pytest.raises(ConfigError, match="overly permissive mode"):
             load_secrets_from_dir(tmp_path, enforce_permissions=True)
+
+
+@pytest.mark.unit
+def test_readme_names_only_files_and_functions_that_exist() -> None:
+    root = Path(__file__).parents[3]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    links = re.findall(r"\[([^\]]+)\]\((?!https?://)([^)#]+)[^)]*\)", readme)
+    spans = re.findall(r"`(\.?\w[\w.-]*(?:/[\w.-]+)+/?|[\w-]+\.(?:py|md|ya?ml|tsx?))`", readme)
+    assert links and spans
+    source = root / "backend/src/wikiwoowoo"
+    folders = (root, source, source / "agent")
+    paths = {path for _, path in links}
+    paths |= {span for span in spans if not any((folder / span).exists() for folder in folders)}
+    assert [path for path in sorted(paths) if not (root / path).exists()] == []
+    for name, path in links:
+        if re.fullmatch(r"`\w+`", name):
+            assert name.strip("`") in (root / path).read_text(encoding="utf-8"), (name, path)
