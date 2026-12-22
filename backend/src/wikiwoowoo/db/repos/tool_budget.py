@@ -52,14 +52,7 @@ async def reserve_search(
     conn: AsyncConnection[Any], *, run_id: UUID, unit_key: str
 ) -> UnitReservation:
     """Reserve one search. A failed search still counts."""
-    await _lock_run(conn, run_id)
-    existing = await _find_unit(conn, run_id, "search", unit_key)
-    if existing is not None:
-        return existing
-    used = await _count_units(conn, run_id, "search")
-    if used >= MAX_SEARCHES_PER_RUN:
-        return _denied(unit_key, "search_budget_exhausted")
-    return await _insert_unit(conn, run_id, "search", unit_key, used=used + 1)
+    return await _reserve_counted(conn, run_id, "search", unit_key, MAX_SEARCHES_PER_RUN)
 
 
 async def reserve_lookup(
@@ -67,14 +60,25 @@ async def reserve_lookup(
 ) -> UnitReservation:
     """Reserve one title lookup. A failed lookup still counts."""
     unit_key = compute_lookup_unit_key(titles)
+    return await _reserve_counted(conn, run_id, "lookup", unit_key, MAX_LOOKUPS_PER_RUN)
+
+
+async def _reserve_counted(
+    conn: AsyncConnection[Any], run_id: UUID, kind: UnitKind, unit_key: str, limit: int
+) -> UnitReservation:
     await _lock_run(conn, run_id)
-    existing = await _find_unit(conn, run_id, "lookup", unit_key)
+    existing = await _find_unit(conn, run_id, kind, unit_key)
     if existing is not None:
         return existing
-    used = await _count_units(conn, run_id, "lookup")
-    if used >= MAX_LOOKUPS_PER_RUN:
-        return _denied(unit_key, "lookup_budget_exhausted")
-    return await _insert_unit(conn, run_id, "lookup", unit_key, used=used + 1)
+    cur = await conn.execute(
+        "SELECT count(*) AS used FROM budget_ledger WHERE run_id = %s AND kind = %s",
+        (run_id, kind),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    if row["used"] >= limit:
+        return _denied(unit_key, f"{kind}_budget_exhausted")
+    return await _insert_unit(conn, run_id, kind, unit_key, used=row["used"] + 1)
 
 
 async def reserve_fetch(
@@ -109,28 +113,36 @@ async def reserve_fetch(
     return await _insert_unit(conn, run_id, "fetch", unit_key, used=counts["used"] + 1)
 
 
-async def settle_search(
+async def settle_unit(
     conn: AsyncConnection[Any],
     *,
     run_id: UUID,
+    kind: UnitKind,
     unit_key: str,
     succeeded: bool,
     result: dict[str, Any] | None = None,
     reason: str | None = None,
 ) -> None:
-    await _settle_unit(conn, run_id, "search", unit_key, succeeded, result, reason)
-
-
-async def settle_lookup(
-    conn: AsyncConnection[Any],
-    *,
-    run_id: UUID,
-    unit_key: str,
-    succeeded: bool,
-    result: dict[str, Any] | None = None,
-    reason: str | None = None,
-) -> None:
-    await _settle_unit(conn, run_id, "lookup", unit_key, succeeded, result, reason)
+    """Record how a search or lookup ended; fetches go through ``settle_fetch``."""
+    await conn.execute(
+        """
+        UPDATE budget_ledger
+        SET state = %s,
+            reason = %s,
+            result = %s,
+            attempts = attempts + 1,
+            settled_at = now()
+        WHERE run_id = %s AND kind = %s AND unit_key = %s
+        """,
+        (
+            "succeeded" if succeeded else "failed",
+            reason,
+            Jsonb(result) if result is not None else None,
+            run_id,
+            kind,
+            unit_key,
+        ),
+    )
 
 
 async def settle_fetch(
@@ -148,7 +160,15 @@ async def settle_fetch(
     existing = await _find_unit(conn, run_id, "fetch", unit_key)
     if existing is None or existing.state != "reserved":
         return
-    await _settle_unit(conn, run_id, "fetch", unit_key, succeeded, result, reason)
+    await settle_unit(
+        conn,
+        run_id=run_id,
+        kind="fetch",
+        unit_key=unit_key,
+        succeeded=succeeded,
+        result=result,
+        reason=reason,
+    )
     if not succeeded:
         await conn.execute(
             """
@@ -192,16 +212,6 @@ async def _find_unit(
     )
 
 
-async def _count_units(conn: AsyncConnection[Any], run_id: UUID, kind: UnitKind) -> int:
-    cur = await conn.execute(
-        "SELECT count(*) AS used FROM budget_ledger WHERE run_id = %s AND kind = %s",
-        (run_id, kind),
-    )
-    row = await cur.fetchone()
-    assert row is not None
-    return int(row["used"])
-
-
 def _denied(unit_key: str, reason: str) -> UnitReservation:
     return UnitReservation(
         allowed=False, unit_key=unit_key, state="denied", is_replay=False, reason=reason
@@ -220,33 +230,3 @@ async def _insert_unit(
     )
     await conn.execute(_SET_USED_SQL[kind], (used, run_id))
     return UnitReservation(allowed=True, unit_key=unit_key, state="reserved", is_replay=False)
-
-
-async def _settle_unit(
-    conn: AsyncConnection[Any],
-    run_id: UUID,
-    kind: UnitKind,
-    unit_key: str,
-    succeeded: bool,
-    result: dict[str, Any] | None,
-    reason: str | None,
-) -> None:
-    await conn.execute(
-        """
-        UPDATE budget_ledger
-        SET state = %s,
-            reason = %s,
-            result = %s,
-            attempts = attempts + 1,
-            settled_at = now()
-        WHERE run_id = %s AND kind = %s AND unit_key = %s
-        """,
-        (
-            "succeeded" if succeeded else "failed",
-            reason,
-            Jsonb(result) if result is not None else None,
-            run_id,
-            kind,
-            unit_key,
-        ),
-    )
