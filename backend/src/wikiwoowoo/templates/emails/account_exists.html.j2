@@ -1,0 +1,9 @@
+{% extends "base.html.j2" %}
+{% set button_label = "Sign in" %}
+{% block preview %}Someone tried to register with this address. You can sign in instead.{% endblock %}
+{% block headline %}You already have an account{% endblock %}
+{% block content %}
+<p style="margin: 0 0 16px;">Someone tried to register a WikiWooWoo account with this email address, but an account already exists.</p>
+<p style="margin: 0;">If it was you, sign in. If you forgot your password, <a class="link" href="{{ forgot_link }}" style="color: #2148c7;">choose a new one</a>.</p>
+{% endblock %}
+{% block footer %}If it was not you, ignore this email. Your account has not changed.{% endblock %}

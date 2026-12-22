@@ -1,13 +1,49 @@
-<!doctype html>
-<html lang="en">
-  <body>
-    <h2>{{ headline }}</h2>
-    <p><strong>Question:</strong> {{ question_preview }}</p>
-    {% if summary_text %}
-    <p>{{ summary_text }}</p>
-    {% endif %}
-    <p><a href="{{ target_url }}">Open research run</a></p>
-    <hr>
-    <p><small>WikiWooWoo live Wikipedia research agent</small></p>
-  </body>
-</html>
+{% extends "base.html.j2" %}
+{% set button_label = "Read the full answer" if finished else "Open the chat" %}
+{% set label = "margin: 0 0 6px; color: #4b5884; font-size: 13px;" %}
+{% block preview %}{{ summary or explanation or question }}{% endblock %}
+{% block headline %}{{ headline }}{% endblock %}
+{% block content %}
+<p class="muted" style="{{ label }}">You asked</p>
+<p style="margin: 0; font-family: {{ serif }}; font-size: 24px; line-height: 1.25;">{{ question }}</p>
+{% if explanation %}
+<p style="margin: 20px 0 0;">{{ explanation }}</p>
+{% endif %}
+{% if summary or sources %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top: 28px; table-layout: fixed;">
+  <tr>
+    <td style="padding-left: 20px; border-left: 4px solid #ffe14d;">
+      {% if summary %}
+      <p class="muted" style="{{ label }}">In short</p>
+      <p style="margin: 0; font-family: {{ serif }}; font-size: 19px; line-height: 1.45;">{{ summary }}</p>
+      {% endif %}
+      {% if sources %}
+      <p class="muted" style="{{ label }}{{ ' margin-top: 24px;' if summary }}">Sources on Wikipedia</p>
+      {% for source in sources %}
+      <p style="margin: 0 0 4px; font-family: {{ serif }}; font-size: 18px; line-height: 1.35;">
+        {% if source.url %}
+        <a class="link" href="{{ source.url }}" style="color: #2148c7;">{{ source.title }}</a>
+        {% else %}
+        {{ source.title }}
+        {% endif %}
+      </p>
+      {% endfor %}
+      {% endif %}
+    </td>
+  </tr>
+</table>
+{% endif %}
+{% if gaps %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top: 28px; table-layout: fixed;">
+  <tr>
+    <td class="box" style="padding: 16px 20px; border: 1px dashed #6f7ca8;">
+      <p style="margin: 0; font-weight: 600;">What is missing</p>
+      {% for gap in gaps %}
+      <p style="margin: 8px 0 0; font-size: 15px;">{{ gap }}</p>
+      {% endfor %}
+    </td>
+  </tr>
+</table>
+{% endif %}
+{% endblock %}
+{% block footer %}You get this email because no open WikiWooWoo tab showed you the result.{% endblock %}

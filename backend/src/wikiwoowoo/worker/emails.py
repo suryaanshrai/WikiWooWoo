@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from email.message import EmailMessage
+from email.utils import formataddr, parseaddr
 from typing import Any
 from urllib.parse import urlparse
 
@@ -67,7 +68,8 @@ def _build_email_message(
     body_html: str | None = None,
 ) -> EmailMessage:
     msg = EmailMessage()
-    msg["From"] = settings.SMTP_FROM
+    sender_name, sender_address = parseaddr(settings.SMTP_FROM)
+    msg["From"] = formataddr((sender_name or "WikiWooWoo", sender_address))
     msg["To"] = to_address
     msg["Subject"] = subject
     msg["Message-ID"] = f"<email-{email_id}@{_message_id_domain(settings)}>"

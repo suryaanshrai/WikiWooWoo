@@ -32,7 +32,6 @@ from wikiwoowoo.api.schemas import (
     VerifyEmailRequest,
     serialize_user,
 )
-from wikiwoowoo.auth import mail_texts
 from wikiwoowoo.auth.ip import hash_identifier
 from wikiwoowoo.auth.passwords import (
     hash_password,
@@ -148,7 +147,12 @@ async def _start_session(
 
 
 async def _mail_verification_link(
-    conn: AsyncConnection[Any], state: AppState, *, user_id: uuid.UUID, email: str, text: str
+    conn: AsyncConnection[Any],
+    state: AppState,
+    *,
+    user_id: uuid.UUID,
+    email: str,
+    new_account: bool,
 ) -> None:
     token = generate_url_token()
     await users_repo.create_email_verification(
@@ -159,8 +163,12 @@ async def _mail_verification_link(
         user_id=user_id,
         kind="verify_email",
         to_address=email,
-        subject=mail_texts.VERIFY_SUBJECT,
-        body_text=text.format(link=f"{state.settings.PUBLIC_BASE_URL}/verify?token={token}"),
+        subject="Verify your WikiWooWoo email address",
+        template="verify_address",
+        context={
+            "link": f"{state.settings.PUBLIC_BASE_URL}/verify?token={token}",
+            "new_account": new_account,
+        },
     )
 
 
@@ -200,18 +208,16 @@ async def register(
                 user_id=existing["id"] if existing else None,
                 kind="verify_email",
                 to_address=email,
-                subject=mail_texts.ACCOUNT_EXISTS_SUBJECT,
-                body_text=mail_texts.ACCOUNT_EXISTS.format(
-                    login_url=f"{state.settings.PUBLIC_BASE_URL}/login"
-                ),
+                subject="You already have a WikiWooWoo account",
+                template="account_exists",
+                context={
+                    "link": f"{state.settings.PUBLIC_BASE_URL}/login",
+                    "forgot_link": f"{state.settings.PUBLIC_BASE_URL}/forgot-password",
+                },
             )
         elif must_verify:
             await _mail_verification_link(
-                conn,
-                state,
-                user_id=created["id"],
-                email=email,
-                text=mail_texts.VERIFY_NEW_ACCOUNT,
+                conn, state, user_id=created["id"], email=email, new_account=True
             )
         await conn.commit()
 
@@ -308,7 +314,7 @@ async def resend_verification(
         limit.raise_if_limited("Too many verification email requests. Please try again later.")
 
         await _mail_verification_link(
-            conn, state, user_id=ctx.user_id, email=user["email"], text=mail_texts.VERIFY_AGAIN
+            conn, state, user_id=ctx.user_id, email=user["email"], new_account=False
         )
         await conn.commit()
 
@@ -491,14 +497,14 @@ async def password_reset_request(
             await users_repo.create_password_reset(
                 conn, user_id=user["id"], token_hash=sha256_bytes(token), ttl_hours=1
             )
-            link = f"{state.settings.PUBLIC_BASE_URL}/reset-password?token={token}"
             await outbox_repo.enqueue_email(
                 conn,
                 user_id=user["id"],
                 kind="password_reset",
                 to_address=user["email"],
-                subject=mail_texts.RESET_SUBJECT,
-                body_text=mail_texts.RESET.format(link=link),
+                subject="Reset your WikiWooWoo password",
+                template="reset_password",
+                context={"link": f"{state.settings.PUBLIC_BASE_URL}/reset-password?token={token}"},
             )
         await conn.commit()
 
@@ -525,14 +531,18 @@ async def password_reset_confirm(
         tokens = await tokens_repo.list_personal_tokens(conn, ctx)
         user = await users_repo.get_user_by_id(conn, user_id)
         if user is not None and tokens:
-            listing = "\n".join(f"- {t['name']} (prefix: wwt_{t['prefix']}_...)" for t in tokens)
             await outbox_repo.enqueue_email(
                 conn,
                 user_id=user_id,
                 kind="password_reset",
                 to_address=user["email"],
-                subject=mail_texts.TOKENS_STILL_ACTIVE_SUBJECT,
-                body_text=mail_texts.TOKENS_STILL_ACTIVE.format(tokens=listing),
+                subject="Your WikiWooWoo password was changed",
+                template="password_changed",
+                context={
+                    "tokens": tokens,
+                    "link": f"{state.settings.PUBLIC_BASE_URL}/settings",
+                    "forgot_link": f"{state.settings.PUBLIC_BASE_URL}/forgot-password",
+                },
             )
         await conn.commit()
 

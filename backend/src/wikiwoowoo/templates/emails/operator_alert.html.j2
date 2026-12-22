@@ -1,14 +1,17 @@
-<!doctype html>
-<html lang="en">
-  <body>
-    <h2>ALERT: {{ alert_name }}</h2>
-    <p>{{ summary }}</p>
-    {% if details %}
-    <ul>
-      {% for key, value in details.items() %}
-      <li><strong>{{ key }}:</strong> {{ value }}</li>
-      {% endfor %}
-    </ul>
-    {% endif %}
-  </body>
-</html>
+{% extends "base.html.j2" %}
+{% block preview %}{{ summary }}{% endblock %}
+{% block headline %}Alert: {{ alert_name }}{% endblock %}
+{% block content %}
+<p style="margin: 0;">{{ summary }}</p>
+{% if details %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top: 20px;">
+  {% for key, value in details.items() %}
+  <tr>
+    <td class="box muted" width="35%" valign="top" style="padding: 8px 12px 8px 0; border-top: 1px solid #c9d0e6; color: #4b5884; font-size: 14px;">{{ key }}</td>
+    <td class="box" valign="top" style="padding: 8px 0; border-top: 1px solid #c9d0e6; font-size: 14px;">{{ value }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% endblock %}
+{% block footer %}Sent to the operator address of this WikiWooWoo server.{% endblock %}

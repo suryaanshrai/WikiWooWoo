@@ -1,0 +1,66 @@
+{% set sans = "Geist, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" %}
+{% set serif = "Libertinus, 'Linux Libertine', Georgia, 'Times New Roman', serif" %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="supported-color-schemes" content="light dark">
+  <title>WikiWooWoo</title>
+  <style>
+    :root { color-scheme: light dark; }
+    @media (max-width: 480px) {
+      .pad { padding-left: 20px !important; padding-right: 20px !important; }
+    }
+    @media (prefers-color-scheme: dark) {
+      .page { background-color: #0a1033 !important; }
+      .field { background-color: #18349b !important; }
+      .paper { background-color: #131b49 !important; color: #e9eefc !important; }
+      .muted { color: #a7b3dc !important; }
+      .link { color: #a3bbff !important; }
+      .box { border-color: #6c79ad !important; }
+    }
+  </style>
+</head>
+<body class="page" style="margin: 0; padding: 0; background-color: #f5f8ff;">
+  <div style="display: none; max-height: 0; overflow: hidden;">{% block preview %}{% endblock %}</div>
+  <table role="presentation" class="page" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f5f8ff" style="background-color: #f5f8ff;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width: 100%; max-width: 600px; table-layout: fixed; text-align: left;">
+          <tr>
+            <td class="field pad" bgcolor="#2148c7" style="padding: 28px 40px 36px; background-color: #2148c7; color: #ffffff; font-family: {{ serif }};">
+              <p style="margin: 0 0 40px; font-size: 24px; line-height: 1;">WikiWooWoo</p>
+              <h1 style="margin: 0; font-size: 38px; line-height: 1.05; font-weight: 400; letter-spacing: -0.02em;">{% block headline %}{% endblock %}</h1>
+            </td>
+          </tr>
+          <tr>
+            <td class="paper pad" bgcolor="#ffffff" style="padding: 32px 40px 36px; background-color: #ffffff; color: #0e1a42; font-family: {{ sans }}; font-size: 16px; line-height: 1.5; word-wrap: break-word; overflow-wrap: anywhere;">
+              {% block content %}{% endblock %}
+              {% if link is defined %}
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 28px 0 20px;">
+                <tr>
+                  <td bgcolor="#ffe14d" style="border-radius: 999px; background-color: #ffe14d; mso-padding-alt: 14px 28px;">
+                    <a href="{{ link }}" style="display: inline-block; padding: 14px 28px; color: #0e1a42; font-family: {{ sans }}; font-size: 16px; line-height: 20px; font-weight: 600; text-decoration: none;">{{ button_label }}</a>
+                  </td>
+                </tr>
+              </table>
+              <p class="muted" style="margin: 0; color: #4b5884; font-size: 13px;">
+                Button not working? Copy this link into your browser:<br>
+                <a class="link" href="{{ link }}" style="color: #2148c7; word-break: break-all;">{{ link }}</a>
+              </p>
+              {% endif %}
+            </td>
+          </tr>
+          <tr>
+            <td class="muted pad" style="padding: 20px 40px 40px; color: #4b5884; font-family: {{ sans }}; font-size: 13px; line-height: 1.5;">
+              {% block footer %}{% endblock %}
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
