@@ -1,9 +1,10 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useDismiss } from '../../app/hooks'
 import type { Answer, Citation } from '../../lib/types'
 
 const WIKI = 'https://en.wikipedia.org/'
 /** Defense in depth: only render links that point at English Wikipedia. */
-const safe = (u: string) => (u.startsWith(WIKI) ? u : undefined)
+export const safe = (u: string) => (u.startsWith(WIKI) ? u : undefined)
 
 /** Display only: extracted passages carry spaces before punctuation ("Mars . The"). */
 const tidy = (s: string) => s.replace(/\s+([.,;:!?)\]]|['’]s\b)/g, '$1').replace(/([([])\s+/g, '$1')
@@ -11,7 +12,7 @@ const tidy = (s: string) => s.replace(/\s+([.,;:!?)\]]|['’]s\b)/g, '$1').repla
 const sectionLabel = (c: Citation) => c.section_path.filter((p) => p !== c.title).join(' › ')
 
 /** The article's own lead image, linked to the page that names its author and licence. */
-function LeadPicture({ c }: { c: Citation }) {
+export function LeadPicture({ c }: { c: Citation }) {
   const [broken, setBroken] = useState(false)
   if (!c.picture?.url.startsWith('https://upload.wikimedia.org/') || !safe(c.picture.page_url) || broken) return null
   const { url, width, height, page_url } = c.picture
@@ -45,22 +46,7 @@ function CitationChip({ c, claim, onActive, onPinned }: ChipProps) {
   const hot = () => ({ no: c.citation_no, claim, chip: chip.current! })
   const toggle = (v: boolean) => (setOpen(v), onPinned(v ? hot() : null))
 
-  useEffect(() => {
-    if (!open) return
-    const onDoc = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && toggle(false)
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      if (ref.current?.contains(document.activeElement)) chip.current?.focus()
-      toggle(false)
-    }
-    document.addEventListener('mousedown', onDoc)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDoc)
-      document.removeEventListener('keydown', onKey)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
+  useDismiss(ref, open, useCallback(() => (setOpen(false), onPinned(null)), [onPinned]))
 
   // Below the chip and left aligned, unless that leaves the viewport: then shift left or flip above.
   useLayoutEffect(() => {

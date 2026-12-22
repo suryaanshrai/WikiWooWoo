@@ -4,6 +4,7 @@ import { get, ApiError } from '../../lib/api/client'
 import type { ChatDetail } from '../../lib/types'
 import { RunBlock } from '../runs/RunBlock'
 import { HomeFact } from '../facts/HomeFact'
+import { ChatArticles } from './ChatArticles'
 import { Composer } from './Composer'
 import { Threads } from './Threads'
 
@@ -49,7 +50,10 @@ export function ChatPage() {
       <div className="thread">
         <h1 className={repeats(data.title, runs[0]?.question) ? 'sr-only' : 'chat-heading'}>{data.title}</h1>
         {runs.map((r, i) => (
-          <RunBlock key={r.id} runId={r.id} showNotifyPrompt={i === 0 && sp.get('run') === r.id} scrollTo={sp.get('run') === r.id} />
+          <RunBlock
+            key={r.id} runId={r.id} showNotifyPrompt={i === 0 && sp.get('run') === r.id} scrollTo={sp.get('run') === r.id}
+            meta={i === 0 && <ChatArticles runIds={runs.map((run) => run.id)} />}
+          />
         ))}
       </div>
       {data.status === 'archived' ? <p className="archived">This chat is archived. {hasMap && <Link to={`/chats/${chatId}/map`}>Research map</Link>}</p> : <Composer chatId={chatId} hasMap={hasMap} />}

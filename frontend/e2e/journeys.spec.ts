@@ -36,8 +36,11 @@ test('register, verify, ask, live timeline, answer with citations and gaps', asy
   await axe(page)
   await page.keyboard.press('Escape')
 
-  // Sidebar lists the chat; the desktop-notification toast arrives and the run was ACKed.
+  // The top row shows the articles of the chat, the sidebar the chat; the desktop-notification toast arrives and the run was ACKed.
   await expect(page.getByRole('navigation', { name: 'Chat list' }).getByRole('link')).toHaveCount(1)
+  await page.getByRole('button', { name: /in this chat/ }).hover()
+  await expect(page.getByRole('dialog', { name: 'Articles in this chat' })).toContainText('Alan Turing')
+  await axe(page)
   await expect(page.getByText(/Research finished/).first()).toBeVisible()
   await expect(page.getByText('Notification delivered in the browser')).toBeVisible({ timeout: 15_000 })
   // The toast must not sit on the composer.

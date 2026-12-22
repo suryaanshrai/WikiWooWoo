@@ -106,7 +106,7 @@ function Meter({ label, used, max }: { label: string; used: number; max: number 
   )
 }
 
-export function RunBlock({ runId, showNotifyPrompt, scrollTo }: { runId: string; showNotifyPrompt?: boolean; scrollTo?: boolean }) {
+export function RunBlock({ runId, showNotifyPrompt, scrollTo, meta }: { runId: string; showNotifyPrompt?: boolean; scrollTo?: boolean; meta?: React.ReactNode }) {
   const qc = useQueryClient()
   const setDraft = useDraft((s) => s.setDraft)
   const { detail, events, liveState, error } = useRun(runId)
@@ -171,6 +171,7 @@ export function RunBlock({ runId, showNotifyPrompt, scrollTo }: { runId: string;
         <span>{detail.mode === 'fast' ? 'Fast mode' : 'Detailed mode'}</span>
         <Meter label="Searches" used={b.searches_used} max={b.searches_max} />
         <Meter label="Articles" used={b.fetches_used} max={b.fetches_max} />
+        {meta}
         {terminal && detail.notification && notificationText(detail.notification) && <span>{notificationText(detail.notification)}</span>}
         {queued && <span>Queued{detail.queue_position ? ` (position ${detail.queue_position})` : ''}</span>}
         {liveState === 'reconnecting' && <span>Reconnecting…</span>}
