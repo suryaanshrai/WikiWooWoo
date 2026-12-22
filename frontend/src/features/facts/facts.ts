@@ -14,7 +14,6 @@ export const FACTS = [
   { claim: 'A Möbius strip has only one side.', title: 'Möbius strip', quote: '…when embedded into Euclidean space, the Möbius strip has only one side.', ask: 'What makes a Möbius strip one-sided?' },
 
   { claim: 'An octopus has three hearts.', title: 'Octopus', quote: 'They have three hearts…', ask: 'Why does an octopus need three hearts?' },
-  { claim: 'Wombats leave cube-shaped droppings.', title: 'Wombat', quote: 'Wombats leave distinctive cube-shaped faeces.', ask: 'Why are wombat droppings cube-shaped?' },
   { claim: 'Butterflies taste with their feet.', title: 'Butterfly', quote: 'Taste receptors are located on the palps and on the feet.', ask: 'How do butterflies taste with their feet?' },
   { claim: 'Sea otters have the densest fur of any animal.', title: 'Sea otter', quote: '…its fur is the densest of any animal.', ask: 'Why do sea otters need such dense fur?' },
   { claim: 'Flamingos turn pink because of what they eat.', title: 'Flamingo', quote: 'The pink or reddish colour of flamingos comes from carotenoids in their diet…', ask: 'What in their food turns flamingos pink?' },
