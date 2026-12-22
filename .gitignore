@@ -17,6 +17,7 @@ dist/
 !.env.example
 /secrets/
 /config/app.env
+/logs/
 
 # Eval outputs
 evals/reports/
