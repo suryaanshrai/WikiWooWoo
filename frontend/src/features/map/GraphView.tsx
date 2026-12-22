@@ -71,7 +71,7 @@ export function GraphView({ map, selected, hovered, showRelations, found, onSele
   const fitZoom = () => Math.min(1, view.current!.clientWidth / graph.width, (view.current!.clientHeight - TOOLS_HEIGHT) / graph.height)
 
   // Open with the whole map in view.
-  useLayoutEffect(() => {
+  const showWholeMap = useEffectEvent(() => {
     const el = view.current!
     const fit = fitZoom()
     setZoom(fit)
@@ -80,8 +80,8 @@ export function GraphView({ map, selected, hovered, showRelations, found, onSele
       el.scrollLeft = (graph.width * fit - el.clientWidth) / 2
       el.scrollTop = (graph.height * fit + TOOLS_HEIGHT - el.clientHeight) / 2
     })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  })
+  useLayoutEffect(() => showWholeMap(), [])
 
   const showSelected = useEffectEvent((id: string) => {
     const node = graph.nodes.find((n) => n.id === id)

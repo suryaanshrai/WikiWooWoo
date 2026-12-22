@@ -43,6 +43,7 @@ export function CommandPalette({ onSignOut }: { onSignOut: () => void }) {
     else (opener.current as HTMLElement | null)?.focus?.()
   }, [open])
   const cmds = useMemo<Cmd[]>(() => {
+    if (!open) return [] // each opening reads the chats anew
     const chats = qc.getQueryData<{ items: ChatSummary[] }>(['chats'])?.items ?? []
     return [
       { id: 'new', label: 'New question', run: () => nav('/') },
@@ -52,7 +53,6 @@ export function CommandPalette({ onSignOut }: { onSignOut: () => void }) {
       { id: 'theme', label: 'Toggle theme', run: toggleTheme },
       { id: 'out', label: 'Sign out', run: onSignOut },
     ]
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, qc, nav, onSignOut])
   const shown = cmds.filter((c) => c.label.toLowerCase().includes(q.toLowerCase()))
   const selected = shown[sel]?.id

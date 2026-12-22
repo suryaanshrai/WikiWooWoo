@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { get } from '../../lib/api/client'
 import { fetchStream } from '../../lib/sse/fetchStream'
@@ -32,6 +32,15 @@ export function useRun(runId: string) {
   const startSeq = useRef<number | null>(null)
   if (detail && startSeq.current === null) startSeq.current = detail.last_event_seq
 
+  const notifyFinished = useEffectEvent((id: string, headline?: string | null) =>
+    handleNotification({
+      id,
+      title: headline ?? 'Research finished',
+      body: detail?.question.slice(0, 120) ?? '',
+      targetPath: `/chats/${detail?.chat_id}?run=${runId}`,
+    }),
+  )
+
   useEffect(() => {
     if (!streaming) return
     const ctl = new AbortController()
@@ -55,12 +64,7 @@ export function useRun(runId: string) {
         setLive((l) => (l.some((x) => x.seq === ev.seq) ? l : [...l, ev]))
         refresh()
         if (ev.type === 'run.finished' && typeof ev.payload.notification_id === 'string') {
-          void handleNotification({
-            id: ev.payload.notification_id,
-            title: ev.headline ?? 'Research finished',
-            body: detail?.question.slice(0, 120) ?? '',
-            targetPath: `/chats/${detail?.chat_id}?run=${runId}`,
-          })
+          void notifyFinished(ev.payload.notification_id, ev.headline)
         }
       },
       isDone: (m) => TERMINAL_EVENTS.includes(m.event),
@@ -70,8 +74,7 @@ export function useRun(runId: string) {
       clearTimeout(timer)
     }
     // Re-open only when streaming toggles; seq continuity is carried by startSeq/Last-Event-ID.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [streaming, runId])
+  }, [streaming, runId, qc])
 
   const events = useMemo(() => {
     const m = new Map<number, RunEvent>()

@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { RouterProvider } from 'react-router'
+import { RouterProvider } from 'react-router/dom'
 import { boot, useAuth } from './lib/auth/authStore'
 import { applyTheme, currentTheme } from './features/settings/theme'
 import { router } from './app/router'

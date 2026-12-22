@@ -92,6 +92,28 @@ describe('finish notification', () => {
   })
 })
 
+describe('live events', () => {
+  it('keeps one stream open when the run detail is fetched again', async () => {
+    authed()
+    let fetches = 0
+    let streams = 0
+    const event = { seq: 3, type: 'stage.started', visibility: 'headline', headline: 'Reading', payload: {} }
+    server.use(
+      http.get('/v1/runs/r1', () => HttpResponse.json({ ...detail, status: 'running', end_reason: null, error: null, last_event_seq: 2 + fetches++ })),
+      http.get('/v1/runs/r1/events', () => {
+        streams++
+        const body = new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode(`id: 3\nevent: stage.started\ndata: ${JSON.stringify(event)}\n\n`)) })
+        return new HttpResponse(body, { headers: { 'Content-Type': 'text/event-stream' } })
+      }),
+    )
+    const { unmount } = render(wrap(<RunBlock runId="r1" />))
+    await vi.waitFor(() => expect(fetches).toBe(2))
+    await new Promise((r) => setTimeout(r, 100)) // time for a wrong second stream to open
+    expect(streams).toBe(1)
+    unmount()
+  })
+})
+
 describe('clarification', () => {
   it('sends the chosen option and shows why a reply was refused', async () => {
     authed()
