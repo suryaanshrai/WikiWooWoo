@@ -31,4 +31,6 @@ async def architecture_page(name: str = "index") -> FileResponse:
     # Compared with the names that exist, so a request can never form a path.
     if name not in {page.stem for page in PAGES.glob("*.html")}:
         raise HTTPException(status_code=404)
-    return FileResponse(PAGES / f"{name}.html", headers={"Content-Security-Policy": PAGE_CSP})
+    # "no-cache" lets browsers keep a page but ask first, so nobody sees an outdated diagram.
+    headers = {"Content-Security-Policy": PAGE_CSP, "Cache-Control": "no-cache"}
+    return FileResponse(PAGES / f"{name}.html", headers=headers)

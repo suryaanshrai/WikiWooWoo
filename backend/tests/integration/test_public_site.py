@@ -54,6 +54,7 @@ async def test_architecture_pages_are_public(
             page = await c.get(url)
             assert page.status_code == 200, url
             assert page.headers["content-type"].startswith("text/html")
+            assert page.headers["cache-control"] == "no-cache"
             csp = page.headers["content-security-policy"]
             assert "default-src 'none'" in csp and "script-src 'unsafe-inline'" in csp
         assert (await c.get("/architecture/nope")).status_code == 404
