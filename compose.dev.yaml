@@ -16,9 +16,6 @@ x-app: &app
     SMTP_PORT: "1025"
     SMTP_FROM: noreply@example.com
     SMTP_TLS_MODE: none
-    CAPTCHA_ENABLED: "false"
-    LANGFUSE_ENABLED: "false"
-    TAVILY_FALLBACK_ENABLED: "false"
   volumes:
     - app_secrets:/run/secrets:ro
 

@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { api, post, ApiError } from '../../lib/api/client'
 import { setSession } from '../../lib/auth/authStore'
 import { Icon, Wordmark } from '../../app/Icon'
 import { Specimen } from '../facts/Specimen'
-import { Turnstile, loadConfig, useSiteKey } from './Turnstile'
+import { loadConfig } from './publicConfig'
 
 function Card({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -96,12 +96,9 @@ export function Register() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [name, setName] = useState('')
-  const [token, setToken] = useState<string>()
   const [sent, setSent] = useState(false)
-  const onToken = useCallback((t: string | undefined) => setToken(t), [])
-  const siteKey = useSiteKey()
   const { error, busy, submit } = useSubmit(async () => {
-    await post('/v1/auth/register', { email, password, display_name: name || undefined, turnstile_token: token })
+    await post('/v1/auth/register', { email, password, display_name: name || undefined })
     if ((await loadConfig()).email_verification) return setSent(true)
     await signIn(email, password)
     nav('/', { replace: true })
@@ -118,9 +115,8 @@ export function Register() {
         <Field label="Name (optional)" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} />
         <Field label="Email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
         <Field label="Password (10+ characters)" type="password" autoComplete="new-password" minLength={10} required value={password} onChange={(e) => setPassword(e.target.value)} />
-        <Turnstile onToken={onToken} />
         <Err text={error} />
-        <button className="btn primary" disabled={busy || (!!siteKey && !token)}>{busy ? 'Creating account…' : 'Create account'}</button>
+        <button className="btn primary" disabled={busy}>{busy ? 'Creating account…' : 'Create account'}</button>
       </form>
       <p className="auth-links"><span>Already registered? <Link to="/login">Sign in</Link></span></p>
     </Card>
@@ -167,12 +163,9 @@ export function Verify() {
 
 export function Forgot() {
   const [email, setEmail] = useState('')
-  const [token, setToken] = useState<string>()
   const [sent, setSent] = useState(false)
-  const onToken = useCallback((t: string | undefined) => setToken(t), [])
-  const siteKey = useSiteKey()
   const { error, busy, submit } = useSubmit(async () => {
-    await post('/v1/auth/password-reset/request', { email, turnstile_token: token })
+    await post('/v1/auth/password-reset/request', { email })
     setSent(true)
   })
   return (
@@ -182,9 +175,8 @@ export function Forgot() {
       ) : (
         <form className="stack" onSubmit={submit}>
           <Field label="Email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
-          <Turnstile onToken={onToken} />
           <Err text={error} />
-          <button className="btn primary" disabled={busy || (!!siteKey && !token)}>{busy ? 'Sending…' : 'Send reset link'}</button>
+          <button className="btn primary" disabled={busy}>{busy ? 'Sending…' : 'Send reset link'}</button>
         </form>
       )}
       <p className="auth-links"><Link to="/login">Back to sign in</Link></p>

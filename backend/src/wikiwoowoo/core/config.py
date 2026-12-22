@@ -27,10 +27,6 @@ SECRET_NAMES: tuple[str, ...] = (
     "openai_api_key",
     "gemini_api_key",
     "smtp_password",
-    "tavily_api_key",
-    "langfuse_public_key",
-    "langfuse_secret_key",
-    "turnstile_secret_key",
 )
 
 
@@ -76,10 +72,6 @@ class SecretsBundle(BaseModel):
     openai_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
     smtp_password: SecretStr | None = None
-    tavily_api_key: SecretStr | None = None
-    langfuse_public_key: SecretStr | None = None
-    langfuse_secret_key: SecretStr | None = None
-    turnstile_secret_key: SecretStr | None = None
 
     def __repr__(self) -> str:
         loaded = [name for name in SECRET_NAMES if getattr(self, name) is not None]
@@ -159,9 +151,7 @@ class Settings(BaseSettings):
     REGISTER_PER_IP_HOUR: int = Field(default=5, ge=1)
     REGISTER_GLOBAL_HOUR: int = Field(default=100, ge=1)
     REGISTRATION_MODE: Literal["open", "domain_allowlist", "invite_only", "closed"] = "open"
-    CAPTCHA_ENABLED: bool = True
     EMAIL_VERIFICATION_ENABLED: bool = True
-    TURNSTILE_SITE_KEY: str = ""
     FORWARDED_ALLOW_IPS: str = "127.0.0.1"
 
     EMBEDDING_MODEL: str = "openai:text-embedding-3-small"
@@ -179,10 +169,6 @@ class Settings(BaseSettings):
     MAX_ARTICLE_WIKITEXT_BYTES: int = Field(default=1_000_000, ge=1024)
     MAX_ARTICLE_HTML_BYTES: int = Field(default=10_000_000, ge=1024)
 
-    TAVILY_FALLBACK_ENABLED: bool = True
-    TAVILY_FALLBACK_WAIT_SECONDS: int = Field(default=5, ge=1)
-    TAVILY_DAILY_CREDIT_CAP: int = Field(default=500, ge=0)
-
     LLM_MAX_CONCURRENCY_ANTHROPIC: int = Field(default=15, ge=1)
     LLM_MAX_CONCURRENCY_OPENAI: int = Field(default=20, ge=1)
     LLM_MAX_CONCURRENCY_GOOGLE: int = Field(default=15, ge=1)
@@ -195,9 +181,6 @@ class Settings(BaseSettings):
     SMTP_USERNAME: str = ""
     SMTP_TLS_MODE: Literal["starttls", "smtps", "none"] = "starttls"
     EMAIL_INCLUDE_ANSWER_SUMMARY: bool = True
-
-    LANGFUSE_ENABLED: bool = True
-    LANGFUSE_HOST: str = "https://cloud.langfuse.com"
 
     OPS_ALERT_EMAIL: str = ""
     OPS_WEBHOOK_URL: str = ""
@@ -247,15 +230,6 @@ class Settings(BaseSettings):
                     missing.append(req)
             if self.SMTP_USERNAME and self.secrets.smtp_password is None:
                 missing.append("smtp_password")
-            if self.TAVILY_FALLBACK_ENABLED and self.secrets.tavily_api_key is None:
-                missing.append("tavily_api_key")
-            if self.LANGFUSE_ENABLED:
-                if self.secrets.langfuse_public_key is None:
-                    missing.append("langfuse_public_key")
-                if self.secrets.langfuse_secret_key is None:
-                    missing.append("langfuse_secret_key")
-            if self.CAPTCHA_ENABLED and self.secrets.turnstile_secret_key is None:
-                missing.append("turnstile_secret_key")
 
         if missing:
             raise ConfigError(

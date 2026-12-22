@@ -1,13 +1,11 @@
-"""Passwords, tokens, captcha, client addresses and page cursors."""
+"""Passwords, tokens, client addresses and page cursors."""
 
 from __future__ import annotations
 
 import time
 import uuid
 
-import httpx
 import pytest
-import respx
 from starlette.requests import Request
 
 from wikiwoowoo.api.middleware import CSP_POLICY
@@ -27,7 +25,6 @@ from wikiwoowoo.auth.tokens import (
     parse_personal_token,
     verify_personal_secret,
 )
-from wikiwoowoo.auth.turnstile import TURNSTILE_VERIFY_URL, TurnstileVerifier
 from wikiwoowoo.core.errors import BadRequestError, UnauthorizedError, ValidationAppError
 from wikiwoowoo.db.cursor import decode_cursor, encode_cursor
 from wikiwoowoo.db.repos.limits import TokenBucketLimiter
@@ -129,44 +126,6 @@ def test_personal_token_hmac_roundtrip() -> None:
 
 
 @pytest.mark.unit
-@respx.mock
-async def test_turnstile_verifier_and_kill_switch() -> None:
-    client = httpx.AsyncClient()
-    verifier = TurnstileVerifier(secret_key="test-secret", env_enabled=True, http_client=client)
-
-    async def verify(token: str) -> None:
-        await verifier.verify(token, remote_ip="198.51.100.10", db_flag_enabled=True)
-
-    route = respx.post(TURNSTILE_VERIFY_URL).mock(
-        return_value=httpx.Response(200, json={"success": True})
-    )
-    await verify("good-token")
-    assert route.called
-
-    respx.post(TURNSTILE_VERIFY_URL).mock(
-        return_value=httpx.Response(200, json={"success": False, "error-codes": ["invalid-input"]})
-    )
-    with pytest.raises(BadRequestError) as exc_info:
-        await verify("bad-token")
-    assert exc_info.value.code == "captcha_failed"
-
-    with pytest.raises(BadRequestError) as exc_info:
-        await verify("")
-    assert exc_info.value.code == "captcha_failed"
-
-    respx.post(TURNSTILE_VERIFY_URL).mock(return_value=httpx.Response(502))
-    with pytest.raises(BadRequestError) as exc_info:
-        await verify("any-token")
-    assert exc_info.value.code == "captcha_failed"
-
-    # Either switch turns the check off.
-    await verifier.verify(None, remote_ip="198.51.100.10", db_flag_enabled=False)
-    disabled = TurnstileVerifier(secret_key="", env_enabled=False, http_client=client)
-    await disabled.verify(None, remote_ip="198.51.100.10", db_flag_enabled=True)
-    await client.aclose()
-
-
-@pytest.mark.unit
 def test_client_ip_extraction_and_rate_bucket() -> None:
     def make_request(peer: str, xff: str | None = None) -> Request:
         headers = [(b"x-forwarded-for", xff.encode())] if xff else []
@@ -211,7 +170,7 @@ def test_chat_cursor_and_csp_policy() -> None:
         decode_cursor("!!!invalid!!!")
     assert exc_info.value.code == "invalid_cursor"
 
-    assert "https://challenges.cloudflare.com" in CSP_POLICY
+    assert "script-src 'self';" in CSP_POLICY
     assert "frame-ancestors 'none'" in CSP_POLICY
     assert "object-src 'none'" in CSP_POLICY
     assert "img-src 'self' data: https://upload.wikimedia.org;" in CSP_POLICY

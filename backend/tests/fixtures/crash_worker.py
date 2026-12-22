@@ -37,8 +37,6 @@ async def main(mode: str, ready: Path) -> None:
         SMTP_PORT=1025,
         SMTP_FROM="n@example.com",
         SMTP_TLS_MODE="none",
-        CAPTCHA_ENABLED=False,
-        LANGFUSE_ENABLED=False,
         RUN_HEARTBEAT_SECONDS=1,
         secrets=SecretsBundle(db_app_url=url),
     )

@@ -25,10 +25,8 @@ from wikiwoowoo.llm.errors import InvalidModelOutputError, ProviderUnavailableEr
 from wikiwoowoo.llm.gateway import ModelGateway, make_embedding_usage_recorder
 from wikiwoowoo.llm.presets import drop_models_without_key, load_presets_config
 from wikiwoowoo.llm.pricing import load_pricing_config
-from wikiwoowoo.llm.tracing import LangfuseTracer
 from wikiwoowoo.retrieval.strategies import build_retriever
 from wikiwoowoo.sources.limiter import WikiLimiter
-from wikiwoowoo.sources.tavily import TavilySearchClient, reserve_tavily_credit
 from wikiwoowoo.sources.wikimedia import WikimediaClient
 from wikiwoowoo.worker.runner import RunExecutionContext
 
@@ -180,33 +178,6 @@ class AgentRunner:
             await run_endings.delete_checkpoint_thread(conn, run_id)
             await conn.commit()
 
-    def _build_run_config(
-        self,
-        ctx: RunExecutionContext,
-        *,
-        trace_handler: Any | None,
-    ) -> dict[str, Any]:
-        # LangGraph ignores recursion_limit anywhere but at the top level.
-        cfg: dict[str, Any] = {
-            "configurable": {
-                "thread_id": str(ctx.run_id),
-                "worker_id": ctx.worker_id,
-            },
-            "recursion_limit": RECURSION_LIMIT,
-        }
-        if self._deps.tracer is not None:
-            cfg["metadata"] = self._deps.tracer.trace_metadata(
-                run_id=ctx.run_id,
-                chat_id=uuid.UUID(str(ctx.run_row["chat_id"])),
-                user_id=uuid.UUID(str(ctx.run_row["user_id"])),
-                mode=str(ctx.run_row["mode"]),
-                preset_id=str(ctx.run_row["preset_id"]),
-                flow_version=FLOW_VERSION,
-            )
-        if trace_handler is not None:
-            cfg["callbacks"] = [trace_handler]
-        return cfg
-
     async def _stream_graph(
         self,
         graph: Any,
@@ -266,17 +237,11 @@ class AgentRunner:
         )
         graph = self._select_graph(mode)
 
-        trace_handler: Any | None = None
-        if self._deps.tracer is not None:
-            trace_handler = self._deps.tracer.create_callback_handler(
-                run_id=ctx.run_id,
-                chat_id=uuid.UUID(str(ctx.run_row["chat_id"])),
-                user_id=uuid.UUID(str(ctx.run_row["user_id"])),
-                mode=mode,
-                preset_id=str(ctx.run_row["preset_id"]),
-                flow_version=FLOW_VERSION,
-            )
-        config = self._build_run_config(ctx, trace_handler=trace_handler)
+        # LangGraph ignores recursion_limit anywhere but at the top level.
+        config: dict[str, Any] = {
+            "configurable": {"thread_id": str(ctx.run_id), "worker_id": ctx.worker_id},
+            "recursion_limit": RECURSION_LIMIT,
+        }
 
         try:
             graph_input: Any = None
@@ -323,9 +288,6 @@ class AgentRunner:
                 code="recursion_limit_exceeded",
                 message="Research exceeded the maximum step limit.",
             )
-        finally:
-            if self._deps.tracer is not None:
-                self._deps.tracer.flush_safely()
 
 
 def build_default_agent_runner(
@@ -340,22 +302,6 @@ def build_default_agent_runner(
     )
     pricing = load_pricing_config(settings.PRICING_CONFIG_PATH)
 
-    tavily_key = reveal(settings.secrets.tavily_api_key)
-    tavily_client: TavilySearchClient | None = None
-    tavily_credit_check = None
-    if settings.TAVILY_FALLBACK_ENABLED and tavily_key:
-        tavily_client = TavilySearchClient(api_key=tavily_key)
-
-        async def _check_tavily_credit() -> bool:
-            async with app_pool.connection() as conn:
-                allowed = await reserve_tavily_credit(
-                    conn, daily_cap=settings.TAVILY_DAILY_CREDIT_CAP
-                )
-                await conn.commit()
-                return allowed
-
-        tavily_credit_check = _check_tavily_credit
-
     limiter = WikiLimiter(
         app_pool,
         db_url=db_url,
@@ -364,13 +310,10 @@ def build_default_agent_runner(
     wikimedia = WikimediaClient(
         user_agent_contact=settings.WIKIMEDIA_USER_AGENT_CONTACT,
         limiter=limiter,
-        tavily_client=tavily_client,
-        tavily_credit_check=tavily_credit_check,
         search_candidates=settings.SEARCH_CANDIDATES,
         overview_chars=settings.OVERVIEW_CHARS,
         max_wikitext_bytes=settings.MAX_ARTICLE_WIKITEXT_BYTES,
         max_html_bytes=settings.MAX_ARTICLE_HTML_BYTES,
-        tavily_fallback_wait_seconds=float(settings.TAVILY_FALLBACK_WAIT_SECONDS),
     )
 
     embedding_provider = settings.EMBEDDING_MODEL.partition(":")[0]
@@ -412,13 +355,6 @@ def build_default_agent_runner(
         global_daily_cap_usd=Decimal(str(settings.GLOBAL_DAILY_SPEND_CAP_USD)),
     )
 
-    tracer = LangfuseTracer(
-        enabled=settings.LANGFUSE_ENABLED,
-        host=settings.LANGFUSE_HOST,
-        public_key=reveal(settings.secrets.langfuse_public_key) or None,
-        secret_key=reveal(settings.secrets.langfuse_secret_key) or None,
-    )
-
     checkpointer = AsyncPostgresSaver(cp_pool)
     deps = AgentDeps(
         pool=app_pool,
@@ -429,7 +365,6 @@ def build_default_agent_runner(
         retriever_detailed=retriever_detailed,
         gateway=gateway,
         settings=settings,
-        tracer=tracer,
         checkpointer=checkpointer,
     )
     return AgentRunner(deps, checkpointer=checkpointer), wikimedia

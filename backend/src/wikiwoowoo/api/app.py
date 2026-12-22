@@ -7,7 +7,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-import httpx
 from alembic.config import Config as AlembicConfig
 from alembic.script import ScriptDirectory
 from fastapi import FastAPI, HTTPException
@@ -30,7 +29,6 @@ from wikiwoowoo.api.routes import (
 from wikiwoowoo.api.routes import config as config_routes
 from wikiwoowoo.api.sse import EventHub
 from wikiwoowoo.auth.tokens import JWTManager, RevocationCache
-from wikiwoowoo.auth.turnstile import TurnstileVerifier
 from wikiwoowoo.core.config import Settings, load_settings, reveal
 from wikiwoowoo.core.logging import configure_logging
 from wikiwoowoo.db.pools import DatabasePools, create_app_pool
@@ -67,11 +65,7 @@ def _mount_spa(app: FastAPI) -> None:
         return FileResponse(index)
 
 
-def create_app(
-    settings: Settings | None = None,
-    *,
-    turnstile_client: httpx.AsyncClient | None = None,
-) -> FastAPI:
+def create_app(settings: Settings | None = None) -> FastAPI:
     """Build and configure the FastAPI application."""
     cfg = settings if settings is not None else load_settings()
     configure_logging()
@@ -89,18 +83,11 @@ def create_app(
         event_hub.start()
         await event_hub.wait_ready()
 
-        owned_client = turnstile_client is None
-        http_client = turnstile_client or httpx.AsyncClient(timeout=5.0)
         app.state.wk = AppState(
             settings=cfg,
             pools=pools,
             jwt_manager=JWTManager(jwt_key),
             revocation_cache=RevocationCache(),
-            turnstile=TurnstileVerifier(
-                secret_key=reveal(cfg.secrets.turnstile_secret_key),
-                env_enabled=cfg.CAPTCHA_ENABLED,
-                http_client=http_client,
-            ),
             read_limiter=TokenBucketLimiter(capacity=120, window_seconds=60),
             expected_alembic_head=_resolve_alembic_head(),
             event_hub=event_hub,
@@ -109,8 +96,6 @@ def create_app(
             yield
         finally:
             await event_hub.stop()
-            if owned_client:
-                await http_client.aclose()
             await pools.close()
 
     app = FastAPI(

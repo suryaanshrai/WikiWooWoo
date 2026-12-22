@@ -12,8 +12,8 @@ Files: `database.sql` (database and roles), `../compose.yaml` (api, worker, `ops
    host  wikiwoowoo  wk_migrate  172.30.0.0/24  scram-sha-256
    local wikiwoowoo  wk_backup                  scram-sha-256
    ```
-2. `cp config/app.env.example config/app.env`; edit `PUBLIC_BASE_URL`, `WIKIMEDIA_USER_AGENT_CONTACT`, `SMTP_*`, `GLOBAL_DAILY_SPEND_CAP_USD`, `TURNSTILE_SITE_KEY`, `OPS_WEBHOOK_URL`, `OPS_ALERT_EMAIL`, `HEARTBEAT_URL`.
-3. Secrets: one file per name in `./secrets` (`db_app_url`, `db_migrate_url`, `jwt_signing_key`, `token_pepper`, `selftest_key`, `anthropic_api_key`, `openai_api_key`, `gemini_api_key`, `smtp_password`, `tavily_api_key`, `langfuse_public_key`, `langfuse_secret_key`, `turnstile_secret_key`). Of the three model keys, only the one for `EMBEDDING_MODEL` is required (OpenAI by default); models without a key are left out. DB URLs use host `host.docker.internal`. Then `chown -R 10001:10001 secrets && chmod 700 secrets && chmod 400 secrets/*`.
+2. `cp config/app.env.example config/app.env`; edit `PUBLIC_BASE_URL`, `WIKIMEDIA_USER_AGENT_CONTACT`, `SMTP_*`, `GLOBAL_DAILY_SPEND_CAP_USD`, `OPS_WEBHOOK_URL`, `OPS_ALERT_EMAIL`, `HEARTBEAT_URL`.
+3. Secrets: one file per name in `./secrets` (`db_app_url`, `db_migrate_url`, `jwt_signing_key`, `token_pepper`, `selftest_key`, `anthropic_api_key`, `openai_api_key`, `gemini_api_key`, `smtp_password`). Of the three model keys, only the one for `EMBEDDING_MODEL` is required (OpenAI by default); models without a key are left out. DB URLs use host `host.docker.internal`. Then `chown -R 10001:10001 secrets && chmod 700 secrets && chmod 400 secrets/*`.
 4. Install a proxy snippet from `proxy/` (streaming buffering is OFF for SSE paths; keep it that way).
 5. `docker compose build && docker compose run --rm cli config check --role api && docker compose run --rm cli config check --role worker`.
 
@@ -23,10 +23,10 @@ Then `docker compose up -d api worker` (one worker; add `--scale worker=2` only 
 
 ## 3. Smoke test
 Until the smoke passes, restrict the site at the proxy (IP allowlist or basic auth) so nobody else can register.
-- `curl -fsS https://HOST/readyz` returns `ready`; the SPA loads at `/`; `GET /v1/config` shows the Turnstile key.
+- `curl -fsS https://HOST/readyz` returns `ready`; the SPA loads at `/`.
 - `docker compose run --rm cli selftest stream --long` passes (HTTPS, no buffering, no gzip, keepalive).
 - `docker compose run --rm cli alert test` reaches both webhook and email.
-- Register an operator account, verify via email, run one Fast and one Detailed question; check the answer, citations, notification, and the trace in Langfuse Cloud.
+- Register an operator account, verify via email, run one Fast and one Detailed question; check the answer, citations and notification.
 - `docker compose run --rm cli report spend --today`.
 
 ## 4. Open registration

@@ -1329,7 +1329,7 @@
      "config"
     ],
     "summary": "Public Config",
-    "description": "Turnstile site key (empty = captcha off), registration mode, verification flag.",
+    "description": "What the sign-up page needs to know.",
     "operationId": "public_config_v1_config_get",
     "responses": {
      "200": {
@@ -2380,17 +2380,6 @@
      "email": {
       "type": "string",
       "title": "Email"
-     },
-     "turnstile_token": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "title": "Turnstile Token"
      }
     },
     "additionalProperties": false,
@@ -2535,10 +2524,6 @@
    },
    "PublicConfig": {
     "properties": {
-     "turnstile_site_key": {
-      "type": "string",
-      "title": "Turnstile Site Key"
-     },
      "registration_mode": {
       "type": "string",
       "title": "Registration Mode"
@@ -2550,7 +2535,6 @@
     },
     "type": "object",
     "required": [
-     "turnstile_site_key",
      "registration_mode",
      "email_verification"
     ],
@@ -2649,17 +2633,6 @@
        }
       ],
       "title": "Display Name"
-     },
-     "turnstile_token": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "title": "Turnstile Token"
      }
     },
     "additionalProperties": false,

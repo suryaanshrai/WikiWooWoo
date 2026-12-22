@@ -27,9 +27,7 @@ BASE_URL = "https://research.example.com"
 CSRF_HEADERS = {"X-WK-CSRF": "1", "Origin": BASE_URL}
 
 
-def _make_settings(
-    db_url: str, *, captcha_enabled: bool = True, email_verification: bool = True
-) -> Settings:
+def _make_settings(db_url: str, *, email_verification: bool = True) -> Settings:
     return Settings(
         PUBLIC_BASE_URL=BASE_URL,
         GLOBAL_DAILY_SPEND_CAP_USD=Decimal("10.00"),
@@ -38,10 +36,7 @@ def _make_settings(
         SMTP_PORT=MAILPIT_SMTP_PORT,
         SMTP_FROM="noreply@wikiwoowoo.test",
         SMTP_TLS_MODE="none",
-        CAPTCHA_ENABLED=captcha_enabled,
         EMAIL_VERIFICATION_ENABLED=email_verification,
-        TAVILY_FALLBACK_ENABLED=False,
-        LANGFUSE_ENABLED=False,
         FORWARDED_ALLOW_IPS="127.0.0.1,172.30.0.1,testclient",
         MODEL_PRESETS_PATH=Path("/nonexistent/model-presets.yaml"),
         PRICING_CONFIG_PATH=Path("/nonexistent/pricing.yaml"),
@@ -50,18 +45,8 @@ def _make_settings(
             jwt_signing_key="test-jwt-signing-key-at-least-32-bytes!",
             token_pepper="test-token-pepper-secret",
             selftest_key="test-selftest-key",
-            turnstile_secret_key="test-turnstile-secret",
         ),
     )
-
-
-def _mock_turnstile_client() -> httpx.AsyncClient:
-    def handler(request: httpx.Request) -> httpx.Response:
-        body = request.content.decode("utf-8")
-        ok = "response=valid-turnstile" in body
-        return httpx.Response(200, json={"success": ok})
-
-    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
 async def _flush_emails(app: Any, settings: Settings) -> int:
@@ -98,8 +83,6 @@ def _restore_flags(db_conn: psycopg.Connection[dict[str, object]]) -> None:
         WHERE key IN ('spend_capped', 'admission_paused');
         UPDATE service_flags SET value = '"open"'::jsonb, updated_at = now()
         WHERE key = 'registration_mode';
-        UPDATE service_flags SET value = 'true'::jsonb, updated_at = now()
-        WHERE key = 'captcha_enabled';
         """
     )
 
@@ -124,13 +107,11 @@ async def api_env(
     test_db_url: str,
 ) -> AsyncIterator[tuple[Any, httpx.AsyncClient, Settings]]:
     settings = _make_settings(test_db_url)
-    turnstile_client = _mock_turnstile_client()
-    app = create_app(settings, turnstile_client=turnstile_client)
+    app = create_app(settings)
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
             yield app, client, settings
-    await turnstile_client.aclose()
 
 
 async def _register_and_verify(
@@ -149,7 +130,6 @@ async def _register_and_verify(
             "email": email,
             "password": password,
             "display_name": display_name,
-            "turnstile_token": "valid-turnstile",
         },
         headers={"X-Forwarded-For": ip},
     )
@@ -182,7 +162,6 @@ async def test_account_from_registration_to_logout(
             "email": email,
             "password": pw,
             "display_name": "Ada",
-            "turnstile_token": "valid-turnstile",
         },
     )
     assert reg.status_code == 202
@@ -199,7 +178,7 @@ async def test_account_from_registration_to_logout(
     # A known address gets the same reply, so nobody can test who has an account.
     dup = await client.post(
         "/v1/auth/register",
-        json={"email": email, "password": pw, "turnstile_token": "valid-turnstile"},
+        json={"email": email, "password": pw},
     )
     assert dup.status_code == 202
     assert dup.json() == reg.json()
@@ -277,23 +256,10 @@ async def test_account_from_registration_to_logout(
 
 
 @pytest.mark.integration
-async def test_captcha_is_enforced_and_unknown_fields_are_refused(
+async def test_unknown_fields_are_refused(
     api_env: tuple[Any, httpx.AsyncClient, Settings],
-    db_conn: psycopg.Connection[dict[str, object]],
 ) -> None:
     _, client, _ = api_env
-
-    bad = await client.post(
-        "/v1/auth/register",
-        json={
-            "email": "bot@example.com",
-            "password": "valid-password-12345",
-            "turnstile_token": "bad-token",
-        },
-        headers={"X-Forwarded-For": "203.0.113.20"},
-    )
-    assert bad.status_code == 400
-    assert bad.json()["error"]["code"] == "captcha_failed"
 
     extra = await client.post(
         "/v1/auth/register",
@@ -305,15 +271,6 @@ async def test_captcha_is_enforced_and_unknown_fields_are_refused(
     )
     assert extra.status_code == 422
     assert extra.json()["error"]["code"] == "validation_error"
-
-    # The operator can switch the captcha off.
-    db_conn.execute("UPDATE service_flags SET value = 'false'::jsonb WHERE key = 'captcha_enabled'")
-    bypass = await client.post(
-        "/v1/auth/register",
-        json={"email": "human@example.com", "password": "valid-password-12345"},
-        headers={"X-Forwarded-For": "203.0.113.21"},
-    )
-    assert bypass.status_code == 202
 
 
 @pytest.mark.integration
@@ -327,7 +284,6 @@ async def test_personal_tokens_need_a_verified_user_and_respect_scopes(
         json={
             "email": "unver@example.com",
             "password": "valid-password-12345",
-            "turnstile_token": "valid-turnstile",
         },
         headers={"X-Forwarded-For": "203.0.113.30"},
     )
@@ -409,7 +365,6 @@ async def test_password_reset_ends_sessions_but_keeps_personal_tokens(
             json={
                 "email": f"rl{i}@example.com",
                 "password": "valid-password-12345",
-                "turnstile_token": "valid-turnstile",
             },
             headers={"X-Forwarded-For": "203.0.113.55"},
         )
@@ -420,7 +375,6 @@ async def test_password_reset_ends_sessions_but_keeps_personal_tokens(
         json={
             "email": "rl5@example.com",
             "password": "valid-password-12345",
-            "turnstile_token": "valid-turnstile",
         },
         headers={"X-Forwarded-For": "203.0.113.55"},
     )
@@ -440,7 +394,7 @@ async def test_password_reset_ends_sessions_but_keeps_personal_tokens(
 
     req = await client.post(
         "/v1/auth/password-reset/request",
-        json={"email": "reset@example.com", "turnstile_token": "valid-turnstile"},
+        json={"email": "reset@example.com"},
         headers={"X-Forwarded-For": "203.0.113.56"},
     )
     assert req.status_code == 202
@@ -481,12 +435,11 @@ async def test_password_reset_also_verifies_the_address(
         json={
             "email": email,
             "password": "correct-horse-battery-staple",
-            "turnstile_token": "valid-turnstile",
         },
     )
     await client.post(
         "/v1/auth/password-reset/request",
-        json={"email": email, "turnstile_token": "valid-turnstile"},
+        json={"email": email},
     )
     await _flush_emails(app, settings)
     token = _extract_token_param(await _latest_mailpit_text(email))
@@ -624,7 +577,7 @@ async def test_health_checks_and_security_headers(
 async def test_verification_disabled_registers_active_user(
     test_db_url: str, db_conn: psycopg.Connection[dict[str, object]]
 ) -> None:
-    settings = _make_settings(test_db_url, captcha_enabled=False, email_verification=False)
+    settings = _make_settings(test_db_url, email_verification=False)
     app = create_app(settings)
     creds = {"email": "noverify@example.com", "password": "valid-password-12345"}
     async with app.router.lifespan_context(app):
@@ -675,9 +628,8 @@ async def test_mailed_links_expire_and_work_once(
 ) -> None:
     app, client, settings = api_env
     email = "links@example.com"
-    captcha = {"turnstile_token": "valid-turnstile"}
     reg = await client.post(
-        "/v1/auth/register", json={"email": email, "password": "old-password-12345", **captcha}
+        "/v1/auth/register", json={"email": email, "password": "old-password-12345"}
     )
     assert reg.status_code == 202
     await _flush_emails(app, settings)
@@ -689,7 +641,7 @@ async def test_mailed_links_expire_and_work_once(
     db_conn.execute("UPDATE email_verifications SET expires_at = now() + interval '1 hour'")
     assert (await client.post("/v1/auth/verify", json={"token": token})).status_code == 200
 
-    asked = await client.post("/v1/auth/password-reset/request", json={"email": email, **captcha})
+    asked = await client.post("/v1/auth/password-reset/request", json={"email": email})
     assert asked.status_code == 202
     await _flush_emails(app, settings)
     reset = _extract_token_param(await _latest_mailpit_text(email))

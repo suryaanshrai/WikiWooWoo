@@ -323,7 +323,6 @@ async def test_cost_caps_stop_the_run_and_then_all_new_runs(test_db_url: str) ->
                 tokens=TokenUsage(1000, 0, 0, 500, 0),
                 pricing_version="2026-01-01T00:00:00Z",
                 latency_ms=1234,
-                trace_id=str(run_id),
                 global_daily_cap_usd=daily_cap,
                 day=test_day,
             )

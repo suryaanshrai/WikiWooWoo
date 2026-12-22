@@ -13,7 +13,7 @@ An interactive version of the diagrams is served by the app itself at `/architec
 
 The API and the worker are separate processes from one Docker image. They share nothing but the database, and `NOTIFY` wakes the other side when something changed. More than one worker can run; the limits below live in the database, so they still hold.
 
-Outside services: Wikipedia (search and article HTML), a model provider (Anthropic, OpenAI or Google) for text and embeddings, an SMTP server for email. Tavily (search fallback), Langfuse (traces) and Turnstile (captcha) are optional.
+Outside services: Wikipedia (search and article HTML), a model provider (Anthropic, OpenAI or Google) for text and embeddings, an SMTP server for email.
 
 ## Life of a run
 
@@ -111,4 +111,4 @@ When a run finishes, open tabs of the user get a message and confirm it. Without
 - Passwords are hashed with argon2id. Access tokens live 10 minutes; the refresh token is an HttpOnly cookie that changes on every use.
 - Every query for private data filters by the signed-in user. Other users' runs answer with 404.
 - Article text is untrusted. It is passed to models as marked data, the set of actions is fixed, and limits are enforced in code, so text in an article cannot make the app do anything else.
-- Secrets are read from files, never from the repository, and are removed from logs and traces.
+- Secrets are read from files, never from the repository, and are removed from logs.

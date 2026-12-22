@@ -91,7 +91,6 @@ async def call_model[T: BaseModel](
         preset_id=state["preset_id"],
         is_pre_write=not answering,
         cost_cap_usd=Decimal(str(deps.settings.RUN_COST_CAP_USD)),
-        trace_id=state["run_id"],
     )
 
 
@@ -357,7 +356,6 @@ def make_shared_nodes(deps: AgentDeps, *, mode: Literal["fast", "detailed"]) -> 
             deps,
             run_id=run_id,
             page_id=branch_input["page_id"],
-            title=branch_input["title"],
             candidates=branch_input["candidates"],
         )
         return {"article_outcomes": [outcome]}

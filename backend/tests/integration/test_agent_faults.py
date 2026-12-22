@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -47,7 +46,7 @@ from wikiwoowoo.llm.gateway import ModelGateway
 from wikiwoowoo.llm.presets import load_presets_config
 from wikiwoowoo.llm.pricing import load_pricing_config
 from wikiwoowoo.sources.wiki_http import WikimediaError
-from wikiwoowoo.sources.wikimedia import LookupEntry, SearchCandidate, SearchResult
+from wikiwoowoo.sources.wikimedia import SearchCandidate, SearchResult
 
 pytestmark = pytest.mark.integration
 
@@ -209,13 +208,9 @@ async def test_fetch_refuses_disambiguation_and_unlisted_articles(
             "is_disambiguation": True,
         }
     ]
-    listed = await fetch_article(
-        deps, run_id=run["id"], page_id=601, title=None, candidates=candidates
-    )
+    listed = await fetch_article(deps, run_id=run["id"], page_id=601, candidates=candidates)
     assert (listed["status"], listed["reason"]) == ("skipped", "disambiguation")
-    unlisted = await fetch_article(
-        deps, run_id=run["id"], page_id=602, title=None, candidates=candidates
-    )
+    unlisted = await fetch_article(deps, run_id=run["id"], page_id=602, candidates=candidates)
     assert (unlisted["status"], unlisted["reason"]) == ("skipped", "not_in_candidates")
     assert wiki.fetch_calls == []
     async with agent_env["app_pool"].connection() as conn:
@@ -223,26 +218,21 @@ async def test_fetch_refuses_disambiguation_and_unlisted_articles(
     assert detail["budget"]["fetches_used"] == 0
 
 
-async def test_failed_fetch_is_a_headline_even_when_the_title_lookup_fails(
-    agent_env: dict[str, Any],
-) -> None:
-    hit = replace(GO[0], page_id=None, latest_rev_id=None)
+async def test_failed_fetch_is_a_headline(agent_env: dict[str, Any]) -> None:
     other = make_page(502, "Rust", "Rust is a programming language.")
-    wiki = go_wiki(search_candidates=[hit, other[0]], articles={502: other[2]}, fail_page_ids={502})
-
-    async def broken_lookup(_titles: list[str], **_kwargs: Any) -> list[LookupEntry]:
-        raise WikimediaError("timeout", "no answer")
-
-    wiki.lookup_titles = broken_lookup  # type: ignore[method-assign, assignment]
+    wiki = go_wiki(
+        search_candidates=[GO[0], other[0]],
+        articles={501: GO[2], 502: other[2]},
+        fail_page_ids={502},
+    )
     script = ScriptedModel(analyze=make_analysis(), write=make_answer())
     detail = await run_question(agent_env, wiki, script, question="Who designed Go?", mode="fast")
     failed = [
-        e
+        (e["headline"], e["visibility"])
         for e in await load_events(agent_env, detail["run_id"])
         if e["event_type"] == "fetch.failed"
     ]
-    assert {e["headline"] for e in failed} == {"Could not read 'Go'", "Could not read 'Rust'"}
-    assert {e["visibility"] for e in failed} == {"headline"}
+    assert failed == [("Could not read 'Rust'", "headline")]
 
 
 def _real_gateway(env: dict[str, Any], script: ScriptedModel) -> ModelGateway:
@@ -490,7 +480,7 @@ async def test_waiting_for_another_run_reading_the_article_is_shown(
 
     deps.ingestion = _BusyArticle()  # type: ignore[assignment]
     candidate = {"page_id": 501, "title": "Go", "latest_rev_id": 501, "url": "u"}
-    await fetch_article(deps, run_id=row["id"], page_id=501, title=None, candidates=[candidate])
+    await fetch_article(deps, run_id=row["id"], page_id=501, candidates=[candidate])
     waiting = [
         e for e in await load_events(agent_env, row["id"]) if e["event_type"] == "article.waiting"
     ]

@@ -12,11 +12,6 @@ import httpx
 import pytest
 import respx
 
-from wikiwoowoo.sources.tavily import (
-    TAVILY_SEARCH_URL,
-    TavilySearchClient,
-    map_wikipedia_url_to_title,
-)
 from wikiwoowoo.sources.wiki_http import WikimediaError, build_user_agent, refuse_other_hosts
 from wikiwoowoo.sources.wikimedia import (
     ACTION_API_URL,
@@ -26,18 +21,6 @@ from wikiwoowoo.sources.wikimedia import (
 )
 
 pytestmark = pytest.mark.unit
-
-
-def test_only_english_wikipedia_article_links_are_accepted() -> None:
-    assert map_wikipedia_url_to_title(
-        "https://en.wikipedia.org/wiki/Python_(programming_language)"
-    ) == ("Python (programming language)")
-    assert map_wikipedia_url_to_title("https://en.wikipedia.org/wiki/Caf%C3%A9") == "Café"
-    assert map_wikipedia_url_to_title("https://en.wikipedia.org/wiki/Special:Search") is None
-    assert map_wikipedia_url_to_title("https://en.wikipedia.org/wiki/Talk:Python") is None
-    assert map_wikipedia_url_to_title("https://fr.wikipedia.org/wiki/Python") is None
-    assert map_wikipedia_url_to_title("https://example.com/wiki/Python") is None
-    assert map_wikipedia_url_to_title("https://en.wikipedia.org/w/index.php?title=Foo") is None
 
 
 @respx.mock
@@ -198,26 +181,6 @@ async def test_search_and_fetch_use_their_backups_and_report_errors() -> None:
         with pytest.raises(WikimediaError) as exc_host:
             refuse_other_hosts("https://evil.example.com/wiki/Foo")
         assert exc_host.value.reason == "off_wiki"
-
-        respx.post(TAVILY_SEARCH_URL).mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "results": [
-                        {"url": "https://en.wikipedia.org/wiki/Special:Random", "content": "skip"},
-                        {
-                            "url": "https://en.wikipedia.org/wiki/Solar_power",
-                            "content": "Solar overview",
-                        },
-                        {"url": "https://de.wikipedia.org/wiki/Sonne", "content": "skip de"},
-                    ]
-                },
-            )
-        )
-        tav = TavilySearchClient(api_key="test-key", http_client=http_client)
-        hits = await tav.search("solar power")
-        assert len(hits) == 1
-        assert hits[0].title == "Solar power"
 
 
 # Real shape with errorformat=plaintext: HTTP 200 and an "errors" list, not "error".

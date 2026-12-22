@@ -12,6 +12,7 @@ import pytest
 from tests.integration.helpers import Env
 from wikiwoowoo.api.routes import auth as auth_routes
 from wikiwoowoo.api.routes import me as me_routes
+from wikiwoowoo.auth.passwords import hash_password
 from wikiwoowoo.auth.tokens import sha256_bytes
 from wikiwoowoo.db.repos import sessions as sessions_repo
 from wikiwoowoo.db.repos import users as users_repo
@@ -88,21 +89,20 @@ async def test_invalid_reset_token_costs_no_password_hash(
     assert resp.status_code == 400
 
 
-async def test_no_database_connection_is_held_during_the_captcha_call(
+async def test_no_database_connection_is_held_while_a_new_password_is_hashed(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     held: list[int] = []
 
-    async def slow_captcha(*_: Any, **__: Any) -> None:
+    def watched_hash(password: str) -> str:
         stats = env.pool.get_stats()
         held.append(stats["pool_size"] - stats["pool_available"])
+        return hash_password(password)
 
-    monkeypatch.setattr(env.app.state.wk.turnstile, "verify", slow_captcha)
-    reg = {"email": "new@example.com", "password": PASSWORD, "turnstile_token": "t"}
+    monkeypatch.setattr(auth_routes, "hash_password", watched_hash)
+    reg = {"email": "new@example.com", "password": PASSWORD}
     assert (await env.client.post("/v1/auth/register", json=reg)).status_code == 202
-    ask = {"email": "new@example.com", "turnstile_token": "t"}
-    assert (await env.client.post("/v1/auth/password-reset/request", json=ask)).status_code == 202
-    assert held == [0, 0]
+    assert held == [0]
 
 
 async def test_password_hashing_does_not_block_the_event_loop(
@@ -128,7 +128,7 @@ async def test_password_hashing_does_not_block_the_event_loop(
     c = env.client
     creds = {"email": "hash@example.com", "password": PASSWORD}
     assert (await c.post("/v1/auth/login", json=creds)).status_code == 200
-    reg = {"email": "h2@example.com", "password": PASSWORD, "turnstile_token": "t"}
+    reg = {"email": "h2@example.com", "password": PASSWORD}
     assert (await c.post("/v1/auth/register", json=reg)).status_code == 202
     change = {"current_password": PASSWORD, "new_password": "Another-Passphrase-9!"}
     assert (await c.post("/v1/me/password", headers=hdr, json=change)).status_code == 204
@@ -164,7 +164,7 @@ async def test_revocation_cache_loads_only_what_can_still_matter(env: Env) -> No
 @pytest.mark.parametrize("mode", ["invite_only", "domain_allowlist", "closed"])
 async def test_a_restricted_registration_mode_is_never_open(env: Env, mode: str) -> None:
     """Invites and domain lists are not built yet, so these modes must refuse, not let all in."""
-    reg = {"email": "x@example.com", "password": PASSWORD, "turnstile_token": "t"}
+    reg = {"email": "x@example.com", "password": PASSWORD}
     settings = env.app.state.wk.settings
     env.app.state.wk.settings = settings.model_copy(update={"REGISTRATION_MODE": mode})
     resp = await env.client.post("/v1/auth/register", json=reg)
