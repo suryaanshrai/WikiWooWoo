@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import re
 from pathlib import Path
 
@@ -61,6 +63,23 @@ async def test_architecture_pages_are_public(
         assert (await c.get("/architecture/..%5C..%5Capp")).status_code == 404
         assert not [p for p in app.openapi()["paths"] if p.startswith("/architecture")]
         assert "unsafe-inline" not in (await c.get("/v1/nope")).headers["content-security-policy"]
+
+
+async def test_api_docs_may_load_their_scripts(test_db_url: str) -> None:
+    app = create_app(make_settings(test_db_url))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        page = await c.get("/v1/docs")
+        assert page.status_code == 200
+        script_src = re.findall(r"script-src ([^;]+)", page.headers["content-security-policy"])[0]
+        assert "unsafe" not in script_src
+        for tag in re.findall(r"<script src=[^>]+>", page.text):
+            assert 'integrity="sha384-' in tag
+            assert re.findall(r'src="([^"]+)"', tag)[0] in script_src
+        inline = re.findall(r"<script>(.+?)</script>", page.text, re.S)
+        assert len(inline) == 1
+        digest = base64.b64encode(hashlib.sha256(inline[0].encode()).digest()).decode()
+        assert f"'sha256-{digest}'" in script_src
+        assert (await c.get("/openapi.json")).json()["info"]["title"] == "WikiWooWoo API"
 
 
 def test_diagram_sources_name_real_files_and_are_on_the_index() -> None:

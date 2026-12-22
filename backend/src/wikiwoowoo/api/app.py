@@ -17,6 +17,7 @@ from wikiwoowoo.api.deps import AppState
 from wikiwoowoo.api.errors import register_exception_handlers
 from wikiwoowoo.api.middleware import SecurityAndObservabilityMiddleware
 from wikiwoowoo.api.routes import (
+    api_docs,
     architecture,
     auth,
     chats,
@@ -102,7 +103,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="WikiWooWoo API",
         version="0.1.0",
-        docs_url="/v1/docs",
+        docs_url=None,  # served by api_docs, with a content policy of its own
         openapi_url="/openapi.json",
         lifespan=lifespan,
     )
@@ -120,5 +121,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(selftest.router)
     app.include_router(config_routes.router)
     app.include_router(architecture.router)
+    app.include_router(api_docs.router)
     _mount_spa(app)
     return app
