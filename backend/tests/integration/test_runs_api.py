@@ -258,3 +258,17 @@ async def test_long_question_keeps_its_lines_and_gets_a_one_line_title(env: Env)
         "/v1/runs", headers=hdr, json={"request_id": "long-2", "question": question + "a"}
     )
     assert too_long.status_code == 422
+
+
+async def test_articles_linked_at_the_same_time_keep_one_order(env: Env) -> None:
+    ctx, hdr = await env.user("order")
+    run = await env.run(ctx)
+    async with env.pool.connection() as conn:
+        for page_id in (9, 3, 7):
+            await conn.execute(
+                "INSERT INTO run_articles (run_id, page_id, relation, title, url) "
+                "VALUES (%s, %s, 'added', 'Title', 'https://en.wikipedia.org/')",
+                (run, page_id),
+            )
+    detail = (await env.client.get(f"/v1/runs/{run}", headers=hdr)).json()
+    assert [a["page_id"] for a in detail["articles"]] == [3, 7, 9]

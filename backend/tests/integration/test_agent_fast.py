@@ -16,6 +16,7 @@ from evals.fakes import (
     make_answer,
     make_article,
     make_decision,
+    make_meanings,
     make_page,
     make_runner,
     make_verdict,
@@ -160,8 +161,7 @@ async def test_fast_comparison_reads_and_retrieves_both_sides(agent_env: dict[st
     detail = await run_question(
         agent_env, wiki, script, question="How much taller is Mount Everest than K2?", mode="fast"
     )
-    assert {11, 12} <= set(wiki.fetch_calls)
-    assert len(wiki.fetch_calls) == 2
+    assert sorted(wiki.fetch_calls) == [11, 12, 20]  # the last place belongs to the search
     assert "8,849 metres" in script.prompts["write"][0]
     assert "8,611 metres" in script.prompts["write"][0]
     assert detail["budget"]["searches_used"] == 1
@@ -171,6 +171,49 @@ async def test_fast_comparison_reads_and_retrieves_both_sides(agent_env: dict[st
         if e["event_type"] == "retrieval.completed"
     ]
     assert queries[1:] == ["K2", "Mount Everest"]  # neither side can crowd out the other
+
+
+async def test_compared_subject_without_a_lookup_is_read_from_the_search(
+    agent_env: dict[str, Any],
+) -> None:
+    lhotse = make_page(13, "Lhotse", "Lhotse is 8,516 metres tall.")
+    wiki = _heights_wiki(
+        search_candidates=[_K2[0], lhotse[0]],
+        articles={11: _K2[2], 12: _EVEREST[2], 13: lhotse[2]},
+    )
+    script = ScriptedModel(
+        analyze=make_analysis(
+            question_type="comparison",
+            candidate_titles=["K2", "Mount Everest", "Lhotse (mountain)"],
+        ),
+        write=cite_by_title(("Lhotse is 8,516 metres tall.", "Lhotse")),
+    )
+    question = "How tall are K2, Mount Everest and Lhotse?"
+    detail = await run_question(agent_env, wiki, script, question=question, mode="fast")
+    assert sorted(wiki.fetch_calls) == [11, 12, 13]
+    assert [c["title"] for c in detail["answer"]["citations"]] == ["Lhotse"]
+
+
+async def test_third_meaning_is_not_read_when_the_top_two_are_answered(
+    agent_env: dict[str, Any],
+) -> None:
+    pages = [make_page(n, f"Mercury {n}", f"Mercury {n} is a thing.") for n in (1, 2, 3)]
+    wiki = FakeWikimedia(
+        search_candidates=[pages[2][0], pages[0][0]],
+        lookup_entries=[p[1] for p in pages],
+        articles={p[0].page_id: p[2] for p in pages},
+    )
+    script = ScriptedModel(
+        analyze=make_analysis(
+            ambiguity_suspected=True,
+            subject_term="Mercury 1",
+            candidate_titles=["Mercury 2", "Mercury 3"],
+        ),
+        score=make_meanings(("Mercury 1", 1, 0.4), ("Mercury 2", 2, 0.35), ("Mercury 3", 3, 0.25)),
+        write=cite_by_title(("Mercury 1 is a thing.", "Mercury 1")),
+    )
+    await run_question(agent_env, wiki, script, question="Tell me about Mercury", mode="fast")
+    assert sorted(wiki.fetch_calls) == [1, 2]
 
 
 async def test_out_of_scope_question_is_never_researched(agent_env: dict[str, Any]) -> None:
@@ -300,16 +343,30 @@ async def test_a_title_the_model_made_up_leaves_its_place_to_the_search(
     assert detail["status"] == "completed"
 
 
-async def test_empty_search_is_tried_again_with_the_bare_subject(agent_env: dict[str, Any]) -> None:
+@pytest.mark.parametrize(
+    "question",
+    ["How tall is Mount Everest?", "Mount Everest height in metres?", "Mount Everest"],
+)
+async def test_empty_search_is_tried_again_with_the_bare_subject(
+    agent_env: dict[str, Any], question: str
+) -> None:
     wiki = _heights_wiki(search_candidates=[])
     script = ScriptedModel(
         analyze=make_analysis(subject_term="Mount Everest"),
         write=cite_by_title(("Mount Everest is 8,849 metres tall.", "Mount Everest")),
     )
-    await run_question(agent_env, wiki, script, question="How tall is Mount Everest?", mode="fast")
+    await run_question(agent_env, wiki, script, question=question, mode="fast")
     assert wiki.search_calls == ["first query", "Mount Everest"]
     assert 12 in wiki.fetch_calls
     assert len(script.prompts["analyze"]) == 1
+
+
+async def test_a_question_cut_short_is_not_searched(agent_env: dict[str, Any]) -> None:
+    wiki = _heights_wiki(search_candidates=[])
+    script = ScriptedModel(analyze=make_analysis(), write=make_answer())
+    question = "How tall is the mountain that Hillary and Tenzing were the first to climb?"
+    await run_question(agent_env, wiki, script, question=question, mode="fast")
+    assert wiki.search_calls == ["first query"]
 
 
 async def test_another_article_is_read_in_place_of_a_disambiguation_page(

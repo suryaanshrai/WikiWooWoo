@@ -43,13 +43,12 @@ def _reading_order(state: ResearchState) -> list[int]:
         for c in unread(state.get("candidates") or [], state.get("article_outcomes") or [])
     }
     pinned = [pid for pid in state.get("pinned_page_ids") or [] if pid in eligible]
-    if len(pinned) >= 2 and not state.get("named_titles"):
-        return pinned  # compared subjects: anything else would only crowd them out
     if state.get("interpretation"):
         # The other looked-up pages are meanings that the question does not have.
         eligible = {
             pid: c for pid, c in eligible.items() if c.get("source") != "lookup" or pid in pinned
         }
+    # The search may have found a compared subject that the title lookup missed.
     ranked = [*pinned, *(state.get("found_page_ids") or []), *eligible]
     return [pid for pid in dict.fromkeys(ranked) if pid in eligible]
 
@@ -68,7 +67,8 @@ async def search(state: ResearchState, *, deps: AgentDeps) -> dict[str, Any]:
     if (
         not readable([*known, *found])
         and simpler not in ("", query)
-        and not state["question"].startswith(simpler)  # the plan named no subject
+        # A plan without a subject falls back to a question cut short, which is no useful query.
+        and (simpler == state["question"] or simpler != state["question"][:60])
     ):
         status, found, budget = await search_wikipedia(
             deps, run_id=run_id, unit_key="fast_s2", query=simpler

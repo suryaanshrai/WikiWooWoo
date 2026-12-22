@@ -177,7 +177,7 @@ async def _list_articles(conn: AsyncConnection[Any], run_id: uuid.UUID) -> list[
         FROM run_articles
         WHERE run_id = %s
         GROUP BY page_id, title, url, rev_id
-        ORDER BY min(created_at) ASC
+        ORDER BY min(created_at) ASC, page_id ASC
         """,
         (run_id,),
     )
