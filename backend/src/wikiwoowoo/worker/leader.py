@@ -117,7 +117,9 @@ class MaintenanceLeader:
             conn,
             browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS,
         )
-        await run_endings.cancel_waiting_runs_of_disabled_users(conn)
+        await run_endings.cancel_waiting_runs_of_disabled_users(
+            conn, browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS
+        )
         await conn.commit()  # freed slots must not depend on the sweeps below
         timed_out = await run_endings.fail_overdue_runs(
             conn,
