@@ -16,7 +16,7 @@ from wikiwoowoo.core.logging import get_logger
 logger = get_logger(__name__)
 
 MAX_EVENT_PAYLOAD_BYTES = 16 * 1024
-_LOGGED_CODES = ("status", "end_reason", "reason", "queued_reason", "mode", "verdict")
+MAX_LOGGED_CHARS = 200
 EventVisibility = Literal["headline", "detail"]
 
 _TERMINAL_END_REASONS_PLAIN: dict[str, str] = {
@@ -236,11 +236,13 @@ async def append_event(
         run_id=str(run_id),
         step=event_type,
         key=event_key,
-        # Only numbers and codes: other values can quote the question, the answer or an article.
+        headline=safe_headline,
         details={
-            name: value
+            name: sanitize_template_text(value, max_len=MAX_LOGGED_CHARS)
+            if isinstance(value, str)
+            else value
             for name, value in payload.items()
-            if isinstance(value, int | float) or name in _LOGGED_CODES
+            if isinstance(value, str | int | float)
         },
     )
 

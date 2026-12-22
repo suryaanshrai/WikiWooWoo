@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, SecretStr, field_validator, model_validat
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from wikiwoowoo.core.errors import ConfigError
+from wikiwoowoo.core.logging import never_show
 
 _DURATION_RE = re.compile(r"^\s*(\d+)\s*([smhd])\s*$", re.IGNORECASE)
 
@@ -27,6 +28,8 @@ SECRET_NAMES: tuple[str, ...] = (
     "openai_api_key",
     "gemini_api_key",
     "smtp_password",
+    "langfuse_public_key",
+    "langfuse_secret_key",
 )
 
 
@@ -72,6 +75,8 @@ class SecretsBundle(BaseModel):
     openai_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
     smtp_password: SecretStr | None = None
+    langfuse_public_key: SecretStr | None = None
+    langfuse_secret_key: SecretStr | None = None
 
     def __repr__(self) -> str:
         loaded = [name for name in SECRET_NAMES if getattr(self, name) is not None]
@@ -106,6 +111,7 @@ def load_secrets_from_dir(
                 )
         content = secret_path.read_text(encoding="utf-8").strip()
         if content:
+            never_show(content)
             values[name] = SecretStr(content)
     return SecretsBundle(**values)
 
@@ -179,6 +185,8 @@ class Settings(BaseSettings):
 
     # Empty: log to stdout only.
     LOG_DIR: str = ""
+    # Only used when both Langfuse keys are there.
+    LANGFUSE_BASE_URL: str = "https://cloud.langfuse.com"
     METRICS_PORT: int = Field(default=9090, ge=1, le=65535)
     SMTP_USERNAME: str = ""
     SMTP_TLS_MODE: Literal["starttls", "smtps", "none"] = "starttls"

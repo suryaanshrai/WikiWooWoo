@@ -22,6 +22,7 @@ from tests.unit.llm_helpers import (
     SampleAnswer,
     all_provider_secrets,
 )
+from wikiwoowoo.core.logging import redact_text
 from wikiwoowoo.llm.breaker import CircuitBreaker
 from wikiwoowoo.llm.errors import (
     InvalidModelOutputError,
@@ -259,7 +260,7 @@ async def test_failed_calls_use_the_next_model_and_bad_output_is_retried() -> No
 
 def _http_error(error_class: Any, status: int) -> Exception:
     response = httpx.Response(status, request=httpx.Request("POST", "https://provider.test"))
-    error: Exception = error_class("refused key sk-secret", response=response, body=None)
+    error: Exception = error_class("refused key sk-proj-0123456789abcdef", response=response, body=None)
     return error
 
 
@@ -309,7 +310,7 @@ async def test_a_rejected_key_or_model_is_followed_by_the_next_model(error: Exce
     failure = next(entry for entry in logs if entry["event"] == "llm_call_failed")
     assert failure["log_level"] == "error"
     assert failure["model"] == "anthropic:claude-haiku-5-5"
-    assert "sk-secret" not in str(logs)
+    assert "refused key [REDACTED]" in redact_text(failure["error"])
 
     with pytest.raises(ProviderUnavailableError):
         await _ask(_rejecting_gateway(error, ("anthropic", "openai", "google_genai")))

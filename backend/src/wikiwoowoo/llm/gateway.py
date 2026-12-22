@@ -262,8 +262,7 @@ class ModelGateway:
             stage=request.stage,
             model=model_spec,
             stop_reason=metadata.get("stop_reason") or metadata.get("finish_reason"),
-            # The message of the error quotes the answer.
-            error_type=type(first.parse_error).__name__,
+            error=f"{type(first.parse_error).__name__}: {str(first.parse_error)[:400]}",
             cost_usd=float(first.cost_usd),
         )
         _count_call(request.stage, model_spec, "parse_error")
@@ -431,7 +430,7 @@ class ModelGateway:
             stage=request.stage,
             model=model_spec,
             reason=reason,
-            error_type=type(exc).__name__,
+            error=f"{type(exc).__name__}: {str(exc)[:400]}",
             status_code=getattr(exc, "status_code", None),
         )
 

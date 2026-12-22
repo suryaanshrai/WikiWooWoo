@@ -28,6 +28,7 @@ def test_cli_has_all_operator_commands() -> None:
         "api",
         "worker",
         "migrate",
+        "runs",
         "health",
         "config",
         "collection",

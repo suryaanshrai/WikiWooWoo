@@ -448,7 +448,7 @@ class EmailDispatcher:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logger.warning("email_dispatcher_loop_error", error=type(exc).__name__)
+                logger.warning("email_dispatcher_loop_error", error=str(exc))
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=self._poll_interval)
             except TimeoutError:

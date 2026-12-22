@@ -54,7 +54,7 @@ class OverviewWriter:
                 if await self.run_once():
                     continue
             except Exception as exc:
-                logger.warning("overview_loop_error", error=type(exc).__name__)
+                logger.warning("overview_loop_error", error=str(exc))
             with suppress(TimeoutError):
                 await asyncio.wait_for(self._stop_event.wait(), timeout=self._poll_interval)
 
@@ -78,9 +78,7 @@ class OverviewWriter:
         try:
             content, cost, model = await self._write(job)
         except Exception as exc:
-            logger.warning(
-                "overview_failed", overview_id=str(job["id"]), error=type(exc).__name__
-            )
+            logger.warning("overview_failed", overview_id=str(job["id"]), error=str(exc))
         async with self._pool.connection() as conn, conn.transaction():
             await map_overviews.finish(
                 conn,

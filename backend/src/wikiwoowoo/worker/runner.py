@@ -195,7 +195,9 @@ class RunWorker:
         # This task belongs to one run, so the id reaches its log lines and no others.
         structlog.contextvars.bind_contextvars(run_id=str(run_id))
         attempt = int(run_row["attempts"])
-        logger.info("run_started", mode=run_row["mode"], attempt=attempt)
+        logger.info(
+            "run_started", mode=run_row["mode"], attempt=attempt, question=run_row["question"]
+        )
         started = time.monotonic()
         hb_task = asyncio.create_task(
             self._run_lease_heartbeat(run_id, cancel_event),
