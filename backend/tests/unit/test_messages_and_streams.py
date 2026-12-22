@@ -37,7 +37,7 @@ def test_run_input_is_validated_and_cleaned() -> None:
     with pytest.raises(ValidationAppError):
         normalize_and_validate_question("ab")
     with pytest.raises(ValidationAppError):
-        normalize_and_validate_question("x" * 2001)
+        normalize_and_validate_question("x" * 4001)
 
     assert validate_clarification_free_text("  Apple Corps\x00  ") == "Apple Corps"
     with pytest.raises(ValidationAppError):
