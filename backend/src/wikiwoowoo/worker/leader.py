@@ -6,7 +6,6 @@ import asyncio
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -23,6 +22,7 @@ from wikiwoowoo.core.metrics import (
     wk_runs_queued,
     wk_spend_capped,
 )
+from wikiwoowoo.core.tasks import stop_task, wait_for_event
 from wikiwoowoo.db.repos import events as events_repo
 from wikiwoowoo.db.repos import llm_costs, run_clarifications, run_endings, run_queue
 from wikiwoowoo.db.repos import notifications as notif_repo
@@ -56,16 +56,12 @@ class MaintenanceLeader:
 
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
-        self._is_leader = False
+        self.is_leader = False
         self._last_positions: dict[uuid.UUID, tuple[int | None, str | None]] = {}
         self._last_rollover_day: date | None = None
         self._last_daily_purge_day: date | None = None
         self._last_outbox_alert_ts: float = 0.0
         self._notifier = AlertNotifier(settings)
-
-    @property
-    def is_leader(self) -> bool:
-        return self._is_leader
 
     def start(self) -> None:
         if self._task is None:
@@ -74,12 +70,8 @@ class MaintenanceLeader:
 
     async def stop(self) -> None:
         self._stop_event.set()
-        if self._task is not None:
-            self._task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._task
-            self._task = None
-        self._is_leader = False
+        await stop_task(self._task)
+        self._task = None
 
     async def run_5s_jobs(self, conn: AsyncConnection[Any]) -> dict[str, int]:
         """Email overdue notifications and tell waiting users their new place in the queue."""
@@ -309,25 +301,20 @@ class MaintenanceLeader:
                     row = await cur.fetchone()
                     acquired = bool(row[0]) if row else False
                     if not acquired:
-                        self._is_leader = False
-                        with suppress(TimeoutError):
-                            await asyncio.wait_for(self._stop_event.wait(), timeout=5.0)
+                        await wait_for_event(self._stop_event, 5.0)
                         continue
 
-                    self._is_leader = True
+                    self.is_leader = True
                     backoff = 1.0
                     logger.info("maintenance_leader_elected", lock_key=LEADER_LOCK_KEY)
                     await self._run_elected_schedule(lock_conn)
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
-                self._is_leader = False
+                self.is_leader = False
                 logger.warning("maintenance_leader_error", error=type(exc).__name__)
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(self._stop_event.wait(), timeout=backoff)
+                await wait_for_event(self._stop_event, backoff)
                 backoff = min(10.0, backoff * 2)
             finally:
-                self._is_leader = False
+                self.is_leader = False
 
     async def _run_job(self, job: Callable[[AsyncConnection[Any]], Awaitable[Any]]) -> bool:
         """Run one job in its own transaction; a failing job must not stop the others."""
@@ -376,5 +363,4 @@ class MaintenanceLeader:
                 ):
                     self._last_daily_purge_day = now_utc.date()
 
-            with suppress(TimeoutError):
-                await asyncio.wait_for(self._stop_event.wait(), timeout=1.0)
+            await wait_for_event(self._stop_event, 1.0)

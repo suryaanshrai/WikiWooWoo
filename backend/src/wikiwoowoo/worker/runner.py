@@ -16,6 +16,7 @@ import psycopg
 import structlog
 
 from wikiwoowoo.core.config import Settings
+from wikiwoowoo.core.tasks import stop_task, wait_for_event
 from wikiwoowoo.db.repos import run_endings, run_queue
 
 logger = structlog.get_logger(__name__)
@@ -137,34 +138,17 @@ class RunWorker:
         self._stop_event.set()
         self._wake_event.set()
 
-        if self._admit_task is not None:
-            # Let a running admission finish: cancelled after its commit, the run would sit
-            # without a worker until its lease expires.
-            await asyncio.wait({self._admit_task}, timeout=5.0)
-            self._admit_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._admit_task
-            self._admit_task = None
-
-        if self._listen_task is not None:
-            self._listen_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._listen_task
-            self._listen_task = None
-
-        if self._hb_task is not None:
-            self._hb_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._hb_task
-            self._hb_task = None
+        # Let a running admission finish: cancelled after its commit, the run would sit
+        # without a worker until its lease expires.
+        await stop_task(self._admit_task, grace_seconds=5.0)
+        await stop_task(self._listen_task)
+        await stop_task(self._hb_task)
 
         running = list(self._active_tasks.items())
         if not running:
             return 0
 
-        tasks = [t for _, t in running]
-        done, pending = await asyncio.wait(tasks, timeout=timeout_seconds)
-        _ = done
+        _, pending = await asyncio.wait([t for _, t in running], timeout=timeout_seconds)
         if not pending:
             return 0
 
@@ -239,9 +223,7 @@ class RunWorker:
                     browser_ack_seconds=self._settings.BROWSER_ACK_SECONDS,
                 )
         finally:
-            hb_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await hb_task
+            await stop_task(hb_task)
             self._active_tasks.pop(run_id, None)
             self._cancel_events.pop(run_id, None)
             if not self._draining:
@@ -268,13 +250,9 @@ class RunWorker:
                 lease_until = asked_at + self._settings.RUN_LEASE_SECONDS
                 if cancel_requested:
                     cancel_event.set()
+                if cancel_requested or not still_owned:
                     self._cancel_task(run_id)
                     return
-                if not still_owned:
-                    self._cancel_task(run_id)
-                    return
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
                 logger.warning("run_lease_heartbeat_error", run_id=str(run_id), error=str(exc))
                 if clock() >= lease_until:
@@ -283,23 +261,15 @@ class RunWorker:
                     return
 
     async def _admission_loop(self) -> None:
-        while not self._stop_event.is_set() and not self._draining:
+        while not self._stop_event.is_set():
             # Cleared before looking, so a wake-up during the look is not lost.
             self._wake_event.clear()
             try:
-                while (
-                    not self._draining and len(self._active_tasks) < self._settings.WORKER_MAX_RUNS
-                ):
-                    admitted = await self.admit_once()
-                    if admitted is None:
-                        break
-            except asyncio.CancelledError:
-                raise
+                while await self.admit_once() is not None:
+                    pass
             except Exception as exc:
                 logger.warning("worker_admission_error", error=str(exc))
-
-            with suppress(TimeoutError):
-                await asyncio.wait_for(self._wake_event.wait(), timeout=self._poll_interval)
+            await wait_for_event(self._wake_event, self._poll_interval)
 
     async def _listen_loop(self) -> None:
         backoff = 0.5
@@ -319,12 +289,9 @@ class RunWorker:
                         elif notify.channel == "wk_cancel":
                             with suppress(ValueError):
                                 await self.request_local_cancel(uuid.UUID(notify.payload))
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
                 logger.warning("worker_listen_error", error=type(exc).__name__)
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(self._stop_event.wait(), timeout=backoff)
+                await wait_for_event(self._stop_event, backoff)
                 backoff = min(5.0, backoff * 2)
 
     async def _touch_heartbeat(self) -> None:
@@ -348,10 +315,6 @@ class RunWorker:
                 )
 
     async def _worker_heartbeat_loop(self) -> None:
-        await self._touch_heartbeat()
         while not self._stop_event.is_set():
-            with suppress(TimeoutError):
-                await asyncio.wait_for(self._stop_event.wait(), timeout=self._heartbeat_interval)
-            if self._stop_event.is_set():
-                break
             await self._touch_heartbeat()
+            await wait_for_event(self._stop_event, self._heartbeat_interval)

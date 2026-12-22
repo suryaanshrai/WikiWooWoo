@@ -261,8 +261,6 @@ class AgentRunner:
                     ctx.run_row, clarification_answer=reply, interpretation=interp
                 )
             await self._stream_graph(graph, graph_input, config, ctx)
-        except asyncio.CancelledError:
-            raise
         except ProviderUnavailableError:
             await self._safe_fail(
                 ctx,

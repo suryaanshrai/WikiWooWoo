@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
 from decimal import Decimal
 from typing import Any
 
@@ -11,6 +10,7 @@ import structlog
 
 from wikiwoowoo.agent.overview import OverviewOutput, build_overview_messages, check_overview
 from wikiwoowoo.core.errors import ServiceCapacityError
+from wikiwoowoo.core.tasks import stop_task, wait_for_event
 from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.repos import map_overviews
 from wikiwoowoo.db.repos.research_map import get_research_map
@@ -42,11 +42,7 @@ class OverviewWriter:
 
     async def stop(self, timeout_seconds: float = 30.0) -> None:
         self._stop_event.set()
-        if self._task is not None:
-            await asyncio.wait({self._task}, timeout=timeout_seconds)
-            self._task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._task
+        await stop_task(self._task, grace_seconds=timeout_seconds)
 
     async def _run_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -55,19 +51,18 @@ class OverviewWriter:
                     continue
             except Exception as exc:
                 logger.warning("overview_loop_error", error=str(exc))
-            with suppress(TimeoutError):
-                await asyncio.wait_for(self._stop_event.wait(), timeout=self._poll_interval)
+            await wait_for_event(self._stop_event, self._poll_interval)
 
     async def run_once(self) -> bool:
         """Write the next overview; false when none is waiting."""
         try:
-            async with self._pool.connection() as conn, conn.transaction():
+            async with self._pool.connection() as conn:
                 await map_overviews.fail_interrupted(conn, global_daily_cap_usd=self._daily_cap)
                 job = await map_overviews.start_next(
                     conn, reserved_usd=self._reserve, global_daily_cap_usd=self._daily_cap
                 )
         except ServiceCapacityError:
-            async with self._pool.connection() as conn, conn.transaction():
+            async with self._pool.connection() as conn:
                 await map_overviews.refuse_queued(conn)
             return False
         if job is None:
@@ -79,7 +74,7 @@ class OverviewWriter:
             content, cost, model = await self._write(job)
         except Exception as exc:
             logger.warning("overview_failed", overview_id=str(job["id"]), error=str(exc))
-        async with self._pool.connection() as conn, conn.transaction():
+        async with self._pool.connection() as conn:
             await map_overviews.finish(
                 conn,
                 job,

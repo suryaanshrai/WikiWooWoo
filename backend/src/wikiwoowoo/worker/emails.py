@@ -23,6 +23,7 @@ from wikiwoowoo.core.metrics import (
     wk_notification_delivery_seconds,
     wk_notifications_total,
 )
+from wikiwoowoo.core.tasks import stop_task, wait_for_event
 from wikiwoowoo.db.repos.notifications import render_operator_alert_email
 
 logger = structlog.get_logger(__name__)
@@ -416,15 +417,9 @@ class EmailDispatcher:
 
     async def stop(self) -> None:
         self._stop_event.set()
-        if self._task is not None:
-            # A mail the server already accepted would be sent again if we cut it off here.
-            await asyncio.wait({self._task}, timeout=SMTP_OPERATION_TIMEOUT_SECONDS)
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
-            self._task = None
+        # A mail the server already accepted would be sent again if we cut it off here.
+        await stop_task(self._task, grace_seconds=SMTP_OPERATION_TIMEOUT_SECONDS)
+        self._task = None
 
     async def run_once(self) -> dict[str, int]:
         async with self._pool.connection() as conn:
@@ -442,11 +437,6 @@ class EmailDispatcher:
                 stats = await self.run_once()
                 if stats["sent"] + stats["retry_wait"] + stats["failed"] > 0:
                     continue  # more may be waiting
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
                 logger.warning("email_dispatcher_loop_error", error=str(exc))
-            try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=self._poll_interval)
-            except TimeoutError:
-                continue
+            await wait_for_event(self._stop_event, self._poll_interval)

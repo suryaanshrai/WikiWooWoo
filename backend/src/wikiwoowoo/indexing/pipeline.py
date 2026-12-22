@@ -16,6 +16,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from wikiwoowoo.core.logging import get_logger
 from wikiwoowoo.core.metrics import wk_article_reuse_total
+from wikiwoowoo.core.tasks import stop_task
 from wikiwoowoo.db.repos import collection as collection_repo
 from wikiwoowoo.indexing.chunker import chunk_sections
 from wikiwoowoo.llm.embeddings import EmbeddingClient, EmbeddingError
@@ -283,9 +284,7 @@ class IngestionPipeline:
             )
             return await fail("upstream_error")
         finally:
-            heartbeat.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await heartbeat
+            await stop_task(heartbeat)
 
     async def _fetch_and_publish(self, job: _Job) -> IngestOutcome | None:
         """Return ``None`` if another run has taken over the claim in the meantime."""
