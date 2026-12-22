@@ -46,6 +46,15 @@ presets:
           - "openai:gpt-6-luna"
           - "anthropic:claude-haiku-5-5"
           - "google_genai:gemini-3.1-flash-lite"
+      overview: # the written overview of the research map
+        max_input_tokens: 20000
+        max_output_tokens: 2000
+        timeout_seconds: 45
+        prompt_cache: false
+        chain:
+          - "anthropic:claude-haiku-5-5"
+          - "openai:gpt-6-luna"
+          - "google_genai:gemini-3.1-flash-lite"
 
   detailed-p6-v1:
     mode: detailed

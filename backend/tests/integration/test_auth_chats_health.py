@@ -229,15 +229,16 @@ async def test_account_from_registration_to_logout(
     assert me_res.status_code == 200
     assert me_res.json()["email_verified"] is True
     assert me_res.json()["quota"]["daily_runs_limit"] == 20
+    assert me_res.json()["settings"]["default_mode"] == "fast"
 
     patch_res = await client.patch(
         "/v1/me",
-        json={"display_name": "Ada B.", "settings": {"default_mode": "fast", "theme": "dark"}},
+        json={"display_name": "Ada B.", "settings": {"default_mode": "detailed", "theme": "dark"}},
         headers={"Authorization": f"Bearer {a1}"},
     )
     assert patch_res.status_code == 200
     assert patch_res.json()["display_name"] == "Ada B."
-    assert patch_res.json()["settings"]["default_mode"] == "fast"
+    assert patch_res.json()["settings"]["default_mode"] == "detailed"
 
     no_csrf = await client.post("/v1/auth/refresh", cookies={"wk_refresh": r1})
     assert no_csrf.status_code == 403

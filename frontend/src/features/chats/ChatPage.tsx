@@ -43,18 +43,16 @@ export function ChatPage() {
       </div>
     )
   const runs = [...(data.runs ?? [])].sort((a, b) => a.chat_ordinal - b.chat_ordinal)
+  const hasMap = runs.some((r) => r.status === 'completed' || r.status === 'completed_with_gaps')
   return (
     <>
       <div className="thread">
-        <div className="chat-top">
-          <h1 className={repeats(data.title, runs[0]?.question) ? 'sr-only' : 'chat-heading'}>{data.title}</h1>
-          <Link to={`/chats/${chatId}/map`}>Map of this chat</Link>
-        </div>
+        <h1 className={repeats(data.title, runs[0]?.question) ? 'sr-only' : 'chat-heading'}>{data.title}</h1>
         {runs.map((r, i) => (
           <RunBlock key={r.id} runId={r.id} showNotifyPrompt={i === 0 && sp.get('run') === r.id} scrollTo={sp.get('run') === r.id} />
         ))}
       </div>
-      {data.status === 'archived' ? <p className="archived">This chat is archived.</p> : <Composer chatId={chatId} />}
+      {data.status === 'archived' ? <p className="archived">This chat is archived. {hasMap && <Link to={`/chats/${chatId}/map`}>Research map</Link>}</p> : <Composer chatId={chatId} hasMap={hasMap} />}
     </>
   )
 }

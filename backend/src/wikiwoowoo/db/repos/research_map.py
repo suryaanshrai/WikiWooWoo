@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from typing import Any
 
 from psycopg import AsyncConnection
@@ -11,6 +12,10 @@ from wikiwoowoo.db.context import UserContext
 from wikiwoowoo.db.repos import chats as chats_repo
 
 MAX_QUESTIONS = 50
+# Cosine similarity from which two answers count as related. Passages on different subjects stay
+# far below it, passages on one subject are above it.
+RELATED_FROM = 0.6
+MAX_RELATIONS_PER_QUESTION = 3
 
 
 async def get_research_map(
@@ -22,7 +27,7 @@ async def get_research_map(
 
     cur = await conn.execute(
         """
-        SELECT r.id AS run_id, r.chat_id, r.question, r.status, r.created_at, a.summary,
+        SELECT r.id AS run_id, r.chat_id, r.question, r.status, r.created_at, a.summary, a.gaps,
                count(*) OVER ()::int AS total
         FROM runs r
         JOIN answers a ON a.run_id = r.id
@@ -34,7 +39,13 @@ async def get_research_map(
         {"user_id": ctx.user_id, "chat_id": chat_id, "limit": MAX_QUESTIONS},
     )
     questions = {
-        row["run_id"]: {**row, "page_ids": [], "topic_ids": [], "claims": []}
+        row["run_id"]: {
+            **row,
+            "gaps": [gap["detail"] for gap in row["gaps"]],
+            "page_ids": [],
+            "topic_ids": [],
+            "claims": [],
+        }
         for row in await cur.fetchall()
     }
     run_ids = list(questions)
@@ -89,10 +100,88 @@ async def get_research_map(
         topics[row["id"]] = {"id": row["id"], "label": row["label"]}
         questions[row["run_id"]]["topic_ids"].append(row["id"])
 
+    scores = await _similarities(conn, run_ids)
     return {
         "chat_title": chat["title"] if chat else None,
+        "chat_archived": chat is not None and chat["status"] == "archived",
         "questions": list(questions.values()),
         "articles": list(articles.values()),
         "topics": list(topics.values()),
+        "relations": _strongest_relations(scores, questions),
+        "groups": [
+            {"label": _group_label(group, questions, articles, topics), "run_ids": group}
+            for group in _group_related(run_ids[::-1], scores)
+        ],
         "total_questions": next((q["total"] for q in questions.values()), 0),
     }
+
+
+type Pair = tuple[uuid.UUID, uuid.UUID]
+
+
+async def _similarities(conn: AsyncConnection[Any], run_ids: list[uuid.UUID]) -> dict[Pair, float]:
+    """How close in content the cited passages of each two answers are; the smaller id first."""
+    cur = await conn.execute(
+        """
+        SELECT a.run_id AS first, b.run_id AS second,
+               round((1 - (a.embedding <=> b.embedding))::numeric, 2)::float AS score
+        FROM answers a
+        JOIN answers b ON b.run_id > a.run_id
+        JOIN runs ra ON ra.id = a.run_id
+        JOIN runs rb ON rb.id = b.run_id
+        WHERE a.run_id = ANY(%(run_ids)s) AND b.run_id = ANY(%(run_ids)s)
+          AND a.embedding IS NOT NULL AND b.embedding IS NOT NULL
+          AND ra.embedding_model = rb.embedding_model
+        ORDER BY score DESC, first, second
+        """,
+        {"run_ids": run_ids},
+    )
+    return {(row["first"], row["second"]): row["score"] for row in await cur.fetchall()}
+
+
+def _strongest_relations(
+    scores: dict[Pair, float], questions: dict[uuid.UUID, dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The best pairs first; a pair with a common article is already linked on the map."""
+    relations = []
+    used: Counter[uuid.UUID] = Counter()
+    for (first, second), score in scores.items():
+        if score < RELATED_FROM:
+            break
+        if set(questions[first]["page_ids"]) & set(questions[second]["page_ids"]):
+            continue
+        if max(used[first], used[second]) < MAX_RELATIONS_PER_QUESTION:
+            used.update((first, second))
+            relations.append({"run_ids": (first, second), "score": score})
+    return relations
+
+
+def _group_related(run_ids: list[uuid.UUID], scores: dict[Pair, float]) -> list[list[uuid.UUID]]:
+    """Put each question into the group it is closest to on average, or start a new group."""
+
+    def closeness(run_id: uuid.UUID, group: list[uuid.UUID]) -> float:
+        pairs = [(min(run_id, other), max(run_id, other)) for other in group]
+        return sum(scores.get(pair, 0.0) for pair in pairs) / len(pairs)
+
+    groups: list[list[uuid.UUID]] = []
+    for run_id in run_ids:
+        best = max(groups, key=lambda group: closeness(run_id, group), default=None)
+        if best is not None and closeness(run_id, best) >= RELATED_FROM:
+            best.append(run_id)
+        else:
+            groups.append([run_id])
+    return [group for group in groups if len(group) > 1]
+
+
+def _group_label(
+    group: list[uuid.UUID],
+    questions: dict[uuid.UUID, dict[str, Any]],
+    articles: dict[int, dict[str, Any]],
+    topics: dict[uuid.UUID, dict[str, Any]],
+) -> str:
+    """Name a group after its most common topic, or its most cited article if no topic repeats."""
+    topic_counts = Counter(t for run_id in group for t in questions[run_id]["topic_ids"])
+    if topic_counts and topic_counts.most_common(1)[0][1] > 1:
+        return str(topics[topic_counts.most_common(1)[0][0]]["label"])
+    page_counts = Counter(p for run_id in group for p in questions[run_id]["page_ids"])
+    return str(articles[page_counts.most_common(1)[0][0]]["title"])

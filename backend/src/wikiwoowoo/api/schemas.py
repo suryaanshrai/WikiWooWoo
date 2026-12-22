@@ -55,7 +55,7 @@ class ChangePasswordRequest(StrictRequest):
 
 
 class UserSettings(BaseModel):
-    default_mode: Literal["fast", "detailed"] = "detailed"
+    default_mode: Literal["fast", "detailed"] = "fast"
     interactive_clarification: bool = True
     desktop_notifications: Literal["off", "background_only", "always"] = "background_only"
     theme: Literal["system", "light", "dark"] = "system"
@@ -200,6 +200,7 @@ class MapQuestion(BaseModel):
     page_ids: list[int]
     topic_ids: list[uuid.UUID]
     claims: list[MapClaim]
+    gaps: list[str]
 
 
 class MapArticle(BaseModel):
@@ -213,14 +214,51 @@ class MapTopic(BaseModel):
     label: str
 
 
+class MapRelation(BaseModel):
+    """Two questions that cite no common article, but passages with a similar content."""
+
+    run_ids: tuple[uuid.UUID, uuid.UUID]
+    score: float
+
+
+class MapGroup(BaseModel):
+    label: str
+    run_ids: list[uuid.UUID]
+
+
 class ResearchMapResponse(BaseModel):
     """The newest answered questions; `total_questions` also counts those left out."""
 
     chat_title: str | None = None
+    chat_archived: bool
     questions: list[MapQuestion]
     articles: list[MapArticle]
     topics: list[MapTopic]
+    relations: list[MapRelation]
+    groups: list[MapGroup]
     total_questions: int
+
+
+class OverviewStatement(BaseModel):
+    text: str
+    run_ids: list[uuid.UUID]
+
+
+class OverviewContent(BaseModel):
+    findings: list[OverviewStatement]
+    connections: list[OverviewStatement]
+    gaps: list[OverviewStatement]
+    next_questions: list[OverviewStatement]
+
+
+class MapOverviewResponse(BaseModel):
+    """`content` is the last text that succeeded, also while a new one is written."""
+
+    status: Literal["none", "queued", "writing", "ready", "failed"]
+    error: Literal["spend_capped", "failed"] | None = None
+    content: OverviewContent | None = None
+    covers_until: datetime | None = None
+    outdated: bool = False
 
 
 class HealthResponse(BaseModel):

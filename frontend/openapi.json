@@ -1098,6 +1098,105 @@
     }
    }
   },
+  "/v1/map/overview": {
+   "get": {
+    "tags": [
+     "map"
+    ],
+    "summary": "Get Overview",
+    "operationId": "get_overview_v1_map_overview_get",
+    "parameters": [
+     {
+      "name": "chat_id",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "uuid"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Chat Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MapOverviewResponse"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "map"
+    ],
+    "summary": "Request Overview",
+    "description": "Ask for an overview. The worker writes it; read it with GET.",
+    "operationId": "request_overview_v1_map_overview_post",
+    "parameters": [
+     {
+      "name": "chat_id",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "uuid"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Chat Id"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MapOverviewResponse"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/notifications/{notification_id}/ack": {
    "post": {
     "tags": [
@@ -1773,6 +1872,91 @@
     ],
     "title": "MapClaim"
    },
+   "MapGroup": {
+    "properties": {
+     "label": {
+      "type": "string",
+      "title": "Label"
+     },
+     "run_ids": {
+      "items": {
+       "type": "string",
+       "format": "uuid"
+      },
+      "type": "array",
+      "title": "Run Ids"
+     }
+    },
+    "type": "object",
+    "required": [
+     "label",
+     "run_ids"
+    ],
+    "title": "MapGroup"
+   },
+   "MapOverviewResponse": {
+    "properties": {
+     "status": {
+      "type": "string",
+      "enum": [
+       "none",
+       "queued",
+       "writing",
+       "ready",
+       "failed"
+      ],
+      "title": "Status"
+     },
+     "error": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "spend_capped",
+         "failed"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Error"
+     },
+     "content": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/OverviewContent"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "covers_until": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Covers Until"
+     },
+     "outdated": {
+      "type": "boolean",
+      "title": "Outdated",
+      "default": false
+     }
+    },
+    "type": "object",
+    "required": [
+     "status"
+    ],
+    "title": "MapOverviewResponse",
+    "description": "`content` is the last text that succeeded, also while a new one is written."
+   },
    "MapQuestion": {
     "properties": {
      "run_id": {
@@ -1823,6 +2007,13 @@
       },
       "type": "array",
       "title": "Claims"
+     },
+     "gaps": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Gaps"
      }
     },
     "type": "object",
@@ -1835,9 +2026,41 @@
      "summary",
      "page_ids",
      "topic_ids",
-     "claims"
+     "claims",
+     "gaps"
     ],
     "title": "MapQuestion"
+   },
+   "MapRelation": {
+    "properties": {
+     "run_ids": {
+      "prefixItems": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "string",
+        "format": "uuid"
+       }
+      ],
+      "type": "array",
+      "maxItems": 2,
+      "minItems": 2,
+      "title": "Run Ids"
+     },
+     "score": {
+      "type": "number",
+      "title": "Score"
+     }
+    },
+    "type": "object",
+    "required": [
+     "run_ids",
+     "score"
+    ],
+    "title": "MapRelation",
+    "description": "Two questions that cite no common article, but passages with a similar content."
    },
    "MapTopic": {
     "properties": {
@@ -2004,6 +2227,68 @@
      "status"
     ],
     "title": "NotificationAckResponse"
+   },
+   "OverviewContent": {
+    "properties": {
+     "findings": {
+      "items": {
+       "$ref": "#/components/schemas/OverviewStatement"
+      },
+      "type": "array",
+      "title": "Findings"
+     },
+     "connections": {
+      "items": {
+       "$ref": "#/components/schemas/OverviewStatement"
+      },
+      "type": "array",
+      "title": "Connections"
+     },
+     "gaps": {
+      "items": {
+       "$ref": "#/components/schemas/OverviewStatement"
+      },
+      "type": "array",
+      "title": "Gaps"
+     },
+     "next_questions": {
+      "items": {
+       "$ref": "#/components/schemas/OverviewStatement"
+      },
+      "type": "array",
+      "title": "Next Questions"
+     }
+    },
+    "type": "object",
+    "required": [
+     "findings",
+     "connections",
+     "gaps",
+     "next_questions"
+    ],
+    "title": "OverviewContent"
+   },
+   "OverviewStatement": {
+    "properties": {
+     "text": {
+      "type": "string",
+      "title": "Text"
+     },
+     "run_ids": {
+      "items": {
+       "type": "string",
+       "format": "uuid"
+      },
+      "type": "array",
+      "title": "Run Ids"
+     }
+    },
+    "type": "object",
+    "required": [
+     "text",
+     "run_ids"
+    ],
+    "title": "OverviewStatement"
    },
    "PaginatedChatsResponse": {
     "properties": {
@@ -2398,6 +2683,10 @@
       ],
       "title": "Chat Title"
      },
+     "chat_archived": {
+      "type": "boolean",
+      "title": "Chat Archived"
+     },
      "questions": {
       "items": {
        "$ref": "#/components/schemas/MapQuestion"
@@ -2419,6 +2708,20 @@
       "type": "array",
       "title": "Topics"
      },
+     "relations": {
+      "items": {
+       "$ref": "#/components/schemas/MapRelation"
+      },
+      "type": "array",
+      "title": "Relations"
+     },
+     "groups": {
+      "items": {
+       "$ref": "#/components/schemas/MapGroup"
+      },
+      "type": "array",
+      "title": "Groups"
+     },
      "total_questions": {
       "type": "integer",
       "title": "Total Questions"
@@ -2426,9 +2729,12 @@
     },
     "type": "object",
     "required": [
+     "chat_archived",
      "questions",
      "articles",
      "topics",
+     "relations",
+     "groups",
      "total_questions"
     ],
     "title": "ResearchMapResponse",
@@ -3228,7 +3534,7 @@
        "detailed"
       ],
       "title": "Default Mode",
-      "default": "detailed"
+      "default": "fast"
      },
      "interactive_clarification": {
       "type": "boolean",

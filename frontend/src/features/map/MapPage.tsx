@@ -1,32 +1,52 @@
-import { Link, useParams, useSearchParams } from 'react-router'
+import { useMemo, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { ApiError, get } from '../../lib/api/client'
 import type { ResearchMap } from '../../lib/types'
+import { useDraft } from '../runs/draftStore'
 import { GraphView } from './GraphView'
 import { ListView } from './ListView'
-import { MapDetails } from './MapDetails'
+import { Insights, MapDetails, type MapActions } from './MapDetails'
+import { MapSearch, findNodes } from './MapSearch'
+import { Overview } from './Overview'
 
 /** The research map of one chat, or of all chats when the address names none. */
 export function MapPage() {
   const { chatId } = useParams()
+  const nav = useNavigate()
+  const setDraft = useDraft((s) => s.setDraft)
   // The view and the selection live in the address, so Back returns to them.
   const [params, setParams] = useSearchParams()
   const asList = params.get('view') === 'list'
+  const showRelations = params.get('related') !== 'off'
   const selected = params.get('node')
+  const [hovered, setHovered] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
   const { data, error, refetch } = useQuery({
     queryKey: ['map', chatId ?? 'all'],
     queryFn: () => get<ResearchMap>(chatId ? `/v1/map?chat_id=${chatId}` : '/v1/map'),
   })
+  const found = useMemo(() => (data ? findNodes(data, query) : null), [data, query])
 
-  const setParam = (name: string, value: string | null) =>
+  const setParam = (changes: Record<string, string | null>) =>
     setParams((old) => {
-      if (value) old.set(name, value)
-      else old.delete(name)
+      for (const [name, value] of Object.entries(changes)) {
+        if (value) old.set(name, value)
+        else old.delete(name)
+      }
       return old
     }, { replace: true })
-  const select = (id: string | null) => {
-    document.getElementById(id ?? selected ?? '')?.focus({ preventScroll: true })
-    setParam('node', id)
+  const actions: MapActions = {
+    onSelect: (id) => {
+      document.getElementById(id ?? selected ?? '')?.focus({ preventScroll: true })
+      setQuery('')
+      setParam({ node: id, view: null })
+    },
+    onHover: setHovered,
+    onAsk: (text) => {
+      setDraft({ text })
+      nav(chatId && !data?.chat_archived ? `/chats/${chatId}` : '/')
+    },
   }
 
   let content
@@ -51,13 +71,24 @@ export function MapPage() {
         {chatId ? <Link to={`/chats/${chatId}`}>Back to the chat</Link> : <Link to="/">Ask a question</Link>}
       </div>
     )
-  } else if (asList) {
-    content = <ListView map={data} />
   } else {
-    content = (
+    const overview = <Overview map={data} chatId={chatId} {...actions} />
+    content = asList ? (
+      <ListView map={data}><Insights map={data} {...actions} />{overview}</ListView>
+    ) : (
       <div className="map-body">
-        <GraphView map={data} selected={selected} onSelect={select} />
-        <MapDetails map={data} selected={selected} onSelect={select} />
+        <div className="map-frame">
+          <div className="map-tools">
+            <MapSearch query={query} onQuery={setQuery} found={found} onPick={actions.onSelect} />
+            {data.relations.length > 0 && (
+              <button type="button" className="btn map-toggle" aria-pressed={showRelations} onClick={() => setParam({ related: showRelations ? 'off' : null })}>
+                <i className="dashes" /><span>Related{' '}<span className="wide">in content</span></span>
+              </button>
+            )}
+          </div>
+          <GraphView map={data} selected={selected} hovered={hovered} showRelations={showRelations} found={found} onSelect={actions.onSelect} onHover={setHovered} />
+        </div>
+        <MapDetails map={data} selected={selected} overview={overview} {...actions} />
       </div>
     )
   }
@@ -75,8 +106,8 @@ export function MapPage() {
         {chatId && <Link to="/map">Map of all chats</Link>}
         {shown > 0 && (
           <div className="seg" role="group" aria-label="View">
-            <button type="button" aria-pressed={!asList} onClick={() => setParam('view', null)}>Graph</button>
-            <button type="button" aria-pressed={asList} onClick={() => setParam('view', 'list')}>List</button>
+            <button type="button" aria-pressed={!asList} onClick={() => setParam({ view: null })}>Graph</button>
+            <button type="button" aria-pressed={asList} onClick={() => setParam({ view: 'list' })}>List</button>
           </div>
         )}
       </header>

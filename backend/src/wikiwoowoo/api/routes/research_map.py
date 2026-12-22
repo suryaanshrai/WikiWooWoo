@@ -1,16 +1,18 @@
-"""Route for the research map of one chat or of all chats."""
+"""Routes for the research map of one chat or of all chats, and its written overview."""
 
 from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter
+from fastapi import APIRouter, status
 
-from wikiwoowoo.api.deps import ReadCtxDep, StateDep
-from wikiwoowoo.api.schemas import ResearchMapResponse
-from wikiwoowoo.db.repos import research_map
+from wikiwoowoo.api.deps import ReadCtxDep, StateDep, VerifiedUserDep
+from wikiwoowoo.api.schemas import MapOverviewResponse, ResearchMapResponse
+from wikiwoowoo.db.repos import limits, llm_costs, map_overviews, research_map
 
 router = APIRouter(prefix="/v1/map", tags=["map"])
+
+OVERVIEWS_PER_HOUR = 10
 
 
 @router.get("", response_model=ResearchMapResponse)
@@ -24,3 +26,39 @@ async def get_research_map(
         result = await research_map.get_research_map(conn, ctx, chat_id)
         await conn.commit()
     return ResearchMapResponse(**result)
+
+
+@router.get("/overview", response_model=MapOverviewResponse)
+async def get_overview(
+    ctx: ReadCtxDep, state: StateDep, chat_id: uuid.UUID | None = None
+) -> MapOverviewResponse:
+    async with state.pools.app_pool.connection() as conn:
+        overview = await map_overviews.get_overview(conn, ctx, chat_id)
+        await conn.commit()
+    return MapOverviewResponse(**overview)
+
+
+@router.post("/overview", response_model=MapOverviewResponse, status_code=status.HTTP_202_ACCEPTED)
+async def request_overview(
+    ctx: VerifiedUserDep, state: StateDep, chat_id: uuid.UUID | None = None
+) -> MapOverviewResponse:
+    """Ask for an overview. The worker writes it; read it with GET."""
+    async with state.pools.app_pool.connection() as conn:
+        overview = await map_overviews.get_overview(conn, ctx, chat_id)
+        if overview["status"] not in ("queued", "writing"):
+            result = await limits.check_fixed_window(
+                conn,
+                subject=f"user:{ctx.user_id}",
+                bucket="map_overview",
+                limit=OVERVIEWS_PER_HOUR,
+                window_seconds=3600,
+            )
+            await conn.commit()  # A refused request counts too.
+            result.raise_if_limited("Too many overviews in one hour.")
+            await llm_costs.raise_if_daily_spend_capped(
+                conn, global_daily_cap_usd=state.settings.GLOBAL_DAILY_SPEND_CAP_USD
+            )
+            await map_overviews.request_overview(conn, ctx, chat_id)
+            overview = await map_overviews.get_overview(conn, ctx, chat_id)
+        await conn.commit()
+    return MapOverviewResponse(**overview)
