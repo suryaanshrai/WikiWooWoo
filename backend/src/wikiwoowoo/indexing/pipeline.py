@@ -12,7 +12,6 @@ from typing import Any, Literal
 from uuid import UUID
 
 import psycopg
-from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from wikiwoowoo.core.logging import get_logger
@@ -106,34 +105,33 @@ class IngestionPipeline:
         self._wait_timeout_seconds = wait_timeout_seconds
         self._poll_interval_seconds = poll_interval_seconds
 
-    async def _heartbeat_loop(
-        self,
-        *,
-        page_id: int,
-        run_id: UUID,
-        stop_event: asyncio.Event,
-    ) -> None:
-        while not stop_event.is_set():
-            try:
-                await asyncio.wait_for(stop_event.wait(), timeout=HEARTBEAT_SECONDS)
-                return
-            except TimeoutError:
-                pass
+    async def _heartbeat_loop(self, *, page_id: int, run_id: UUID) -> None:
+        still_owned = True
+        while still_owned:
+            await asyncio.sleep(HEARTBEAT_SECONDS)
             try:
                 async with self._pool.connection() as conn:
                     still_owned = await collection_repo.renew_article_lease(
-                        conn,
-                        page_id=page_id,
-                        run_id=run_id,
-                        lease_seconds=LEASE_SECONDS,
+                        conn, page_id=page_id, run_id=run_id, lease_seconds=LEASE_SECONDS
                     )
-                    await conn.commit()
-                    if not still_owned:
-                        return
             except Exception:
                 logger.warning(
                     "article_lease_heartbeat_failed", page_id=page_id, run_id=str(run_id)
                 )
+
+    async def _listen_for_articles(self) -> psycopg.AsyncConnection[Any] | None:
+        """Listen for finished articles; without a connection the caller only polls."""
+        if not self._db_url:
+            return None
+        conn: psycopg.AsyncConnection[Any] | None = None
+        try:
+            conn = await psycopg.AsyncConnection.connect(self._db_url, autocommit=True)
+            await conn.execute("LISTEN wk_article")
+        except psycopg.Error:
+            if conn is not None:
+                await conn.close()
+            return None
+        return conn
 
     async def _wait_for_owner(
         self,
@@ -149,58 +147,38 @@ class IngestionPipeline:
             await on_waiting(page_id)
 
         deadline = time.monotonic() + self._wait_timeout_seconds
-        notify_conn: psycopg.AsyncConnection[Any] | None = None
+        notify_conn = await self._listen_for_articles()
         try:
-            if self._db_url:
-                try:
-                    notify_conn = await psycopg.AsyncConnection.connect(
-                        self._db_url, autocommit=True, row_factory=dict_row
-                    )
-                    await notify_conn.execute("LISTEN wk_article")
-                except psycopg.Error:
-                    if notify_conn is not None:
-                        await notify_conn.close()
-                        notify_conn = None
-
             while True:
                 async with self._pool.connection() as conn:
                     # Status first: an article finishing between the reads is then reused below.
-                    st = await collection_repo.get_article_status(conn, page_id)
+                    article = await collection_repo.get_article_status(conn, page_id)
                     reusable = await collection_repo.get_reusable_article(
                         conn, page_id=page_id, run_id=run_id
                     )
-                    await conn.commit()
                 if reusable is not None:
                     return "reused", reusable
-
-                if st is not None:
-                    if st.status == "failed":
-                        if st.last_error in DEFINITIVE_FAILURE_REASONS:
-                            return "definitive_fail", st
-                        return "retry", st
-                    if st.status in ("purged", "ready"):
-                        # "ready" here means it expired between two polls: claim it again.
-                        return "retry", st
-                    if st.status == "ingesting" and st.lease_lapsed:
-                        # The owner died without releasing its claim.
-                        return "retry", st
+                if article is not None:
+                    if article.status == "failed" and (
+                        article.last_error in DEFINITIVE_FAILURE_REASONS
+                    ):
+                        return "definitive_fail", article
+                    # Not being read any more: it failed, expired, or its owner died.
+                    if article.status != "ingesting" or article.lease_lapsed:
+                        return "retry", article
 
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    return "timeout", st
-
+                    return "timeout", article
                 sleep_for = min(self._poll_interval_seconds, remaining)
-                if notify_conn is not None:
-                    try:
-                        async with asyncio.timeout(sleep_for):
-                            async for notify in notify_conn.notifies():
-                                if notify.payload == str(page_id):
-                                    break
-                    except TimeoutError:
-                        pass
-                    except psycopg.Error:
-                        await asyncio.sleep(sleep_for)
-                else:
+                if notify_conn is None:
+                    await asyncio.sleep(sleep_for)
+                    continue
+                try:
+                    async for notify in notify_conn.notifies(timeout=sleep_for):
+                        if notify.payload == str(page_id):
+                            break
+                except psycopg.Error:
                     await asyncio.sleep(sleep_for)
         finally:
             if notify_conn is not None:
@@ -224,7 +202,6 @@ class IngestionPipeline:
             reusable = await collection_repo.get_reusable_article(
                 conn, page_id=page_id, run_id=run_id
             )
-            await conn.commit()
         if reusable is not None:
             wk_article_reuse_total.labels(outcome="reused").inc()
             return _reused(reusable)
@@ -249,7 +226,7 @@ class IngestionPipeline:
 
     async def _claim(self, job: _Job) -> bool:
         async with self._pool.connection() as conn:
-            claimed = await collection_repo.try_claim_article(
+            return await collection_repo.try_claim_article(
                 conn,
                 page_id=job.page_id,
                 title=job.title,
@@ -257,8 +234,6 @@ class IngestionPipeline:
                 run_id=job.run_id,
                 lease_seconds=LEASE_SECONDS,
             )
-            await conn.commit()
-        return claimed
 
     async def _download(
         self,
@@ -275,9 +250,8 @@ class IngestionPipeline:
                 await settle_fetch(False, reason)
             return outcome
 
-        stop_heartbeat = asyncio.Event()
         heartbeat = asyncio.create_task(
-            self._heartbeat_loop(page_id=job.page_id, run_id=job.run_id, stop_event=stop_heartbeat)
+            self._heartbeat_loop(page_id=job.page_id, run_id=job.run_id)
         )
         try:
             reserved = reserve_fetch is None or await reserve_fetch()
@@ -309,7 +283,6 @@ class IngestionPipeline:
             )
             return await fail("upstream_error")
         finally:
-            stop_heartbeat.set()
             heartbeat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await heartbeat
@@ -336,30 +309,17 @@ class IngestionPipeline:
             titles=[article.title] * len(chunked.chunks),
             run_id=job.run_id,
         )
-        chunks = [
-            collection_repo.ChunkWrite(
-                section_index=c.section_index,
-                ordinal=c.ordinal,
-                context_prefix=c.context_prefix,
-                text=c.text,
-                token_count=c.token_count,
-                embedding=vector,
-            )
-            for c, vector in zip(chunked.chunks, vectors, strict=True)
-        ]
         async with self._pool.connection() as conn:
             published = await collection_repo.publish_article(
                 conn,
                 article=article,
-                sections=article.sections,
-                chunks=chunks,
+                chunked=chunked,
+                vectors=vectors,
                 raw_html=fetched.raw_html,
                 embedding_model=self._embeddings.model_id,
                 run_id=job.run_id,
                 index_ttl=self._index_ttl,
-                truncated=chunked.truncated,
             )
-            await conn.commit()
         if not published:
             return None
         return IngestOutcome(
@@ -368,7 +328,7 @@ class IngestionPipeline:
             title=article.title,
             url=article.canonical_url,
             rev_id=article.rev_id,
-            chunk_count=len(chunks),
+            chunk_count=len(chunked.chunks),
             truncated=article.truncated or chunked.truncated,
             waited=job.waited,
             budget_consumed=True,
@@ -392,7 +352,6 @@ class IngestionPipeline:
                 rev_id=job.rev_id,
                 reason=reason,
             )
-            await conn.commit()
         return job.outcome("failed", reason, budget_consumed=budget_consumed)
 
     async def _release_claim(self, page_id: int, run_id: UUID, reason: str) -> None:
@@ -400,4 +359,3 @@ class IngestionPipeline:
             await collection_repo.mark_article_failed(
                 conn, page_id=page_id, run_id=run_id, reason=reason
             )
-            await conn.commit()

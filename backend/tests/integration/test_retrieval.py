@@ -150,21 +150,12 @@ async def _index_articles(conn: psycopg.AsyncConnection[Any], run_id: UUID) -> N
         assert await collection_repo.try_claim_article(
             conn, page_id=page_id, title=title, canonical_url=article.canonical_url, run_id=run_id
         )
+        chunked = chunk_sections(article.sections)
         assert await collection_repo.publish_article(
             conn,
             article=article,
-            sections=article.sections,
-            chunks=[
-                collection_repo.ChunkWrite(
-                    section_index=c.section_index,
-                    ordinal=c.ordinal,
-                    context_prefix=c.context_prefix,
-                    text=c.text,
-                    token_count=c.token_count,
-                    embedding=make_vector(1),
-                )
-                for c in chunk_sections(article.sections).chunks
-            ],
+            chunked=chunked,
+            vectors=[make_vector(1)] * len(chunked.chunks),
             raw_html=None,
             embedding_model="openai:text-embedding-3-small",
             run_id=run_id,
