@@ -58,7 +58,7 @@ export const FACTS = [
 /** A question and four articles that lead from one to the next. */
 export const THREADS = [
   { q: 'How did a silk loom lead to the computer?', titles: ['Jacquard machine', 'Punched card', 'Analytical engine', 'Ada Lovelace'] },
-  { q: 'Why did tulips crash an economy?', titles: ['Tulip', 'Dutch Golden Age', 'Tulip mania', 'Economic bubble'] },
+  { q: 'Why did tulips crash an economy?', titles: ['Tulip', 'Tulip mania', 'Economic bubble', 'South Sea Company'] },
   { q: 'What does a cat have to do with quantum physics?', titles: ['Erwin Schrödinger', 'Quantum superposition', 'Schrödinger’s cat', 'Many-worlds interpretation'] },
   { q: 'How did a coffee house become an insurance giant?', titles: ['Coffee', 'Coffeehouse', 'Lloyd’s Coffee House', 'Lloyd’s of London'] },
   { q: 'How did a Viking king get into your headphones?', titles: ['Runes', 'Harald Bluetooth', 'Bluetooth', 'Headphones'] },
@@ -66,7 +66,7 @@ export const THREADS = [
   { q: 'How did one stone unlock ancient Egypt?', titles: ['Rosetta Stone', 'Jean-François Champollion', 'Egyptian hieroglyphs', 'Book of the Dead'] },
   { q: 'Can a butterfly change the weather?', titles: ['Edward Norton Lorenz', 'Butterfly effect', 'Chaos theory', 'Fractal'] },
   { q: 'How do birds find their way across the world?', titles: ['Arctic tern', 'Bird migration', 'Magnetoreception', 'Earth’s magnetic field'] },
-  { q: 'How did a sea snail dress emperors in purple?', titles: ['Bolinus brandaris', 'Tyrian purple', 'Toga', 'Roman emperor'] },
+  { q: 'How did a sea snail dress emperors in purple?', titles: ['Bolinus brandaris', 'Tyrian purple', 'Toga', 'Ancient Rome'] },
   { q: 'How was Neptune found with pen and paper?', titles: ['Uranus', 'Urbain Le Verrier', 'Neptune', 'Triton (moon)'] },
   { q: 'Did the ancient Greeks build a computer?', titles: ['Antikythera wreck', 'Antikythera mechanism', 'Orrery', 'Planetarium'] },
   { q: 'Why does the calendar need leap years?', titles: ['Julian calendar', 'Tropical year', 'Leap year', 'Gregorian calendar'] },
