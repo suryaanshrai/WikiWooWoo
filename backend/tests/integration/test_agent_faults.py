@@ -11,6 +11,7 @@ from evals.fakes import (
     FakeGateway,
     FakeWikimedia,
     ScriptedModel,
+    cite_by_title,
     make_agent_settings,
     make_analysis,
     make_answer,
@@ -240,7 +241,7 @@ async def test_shipped_fast_preset_serves_every_stage_the_graph_calls(
     )
     script = ScriptedModel(
         analyze=make_analysis(),
-        write=make_answer(("Go 0 is a thing.", "E1")),
+        write=cite_by_title(("Go 0 is a thing.", "Go 0")),
     )
     gateway = scripted_provider_gateway(agent_env["app_pool"], script)
     runner = make_runner(agent_env, wiki=wiki, gateway=gateway)
